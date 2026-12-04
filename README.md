@@ -1,0 +1,40 @@
+# Agent PokePets
+
+A desktop Pokémon that watches your coding agents, modeled on ChatGPT/Codex pets. It sits on your desktop, shows whether agents are working, need you, or are ready for review, and opens the exact thread when you click. It levels up from the tokens your agents burn.
+
+## What it reads
+
+| Source | How | Click opens |
+| --- | --- | --- |
+| T3 Code threads (any agent T3 runs) | T3's state database, read-only, every 2 s | The exact thread (`t3code://threads/<env>/<thread>`) |
+| Claude Code outside T3 | Hooks in `~/.claude/settings.json` | The terminal app it runs in |
+| Codex outside T3 | Hooks in `~/.codex/hooks.json` (approve them once in Codex's hook settings) | The app it runs in |
+| Tokens | `~/.claude/projects` and `~/.codex/sessions` transcripts | |
+
+Tokens are counted the way T3 Code's usage page counts them: fresh input + cache reads + cache writes + output, with Claude's repeated content blocks and Codex's repeated or forked events removed. Only usage after the first launch counts.
+
+## Game
+
+- Pick a starter. The pet on your desktop earns 1 XP per 25,000 tokens. Level = ∛XP, so Lv 16 ≈ 102M tokens and Lv 36 ≈ 1.17B.
+- A wild Pokémon appears and is caught every 100M tokens (Gen 1–2).
+- Level evolutions happen at their game level. Stone, trade and friendship evolutions use fixed levels (28, 34, 22). Branches like Eevee wait for you to pick. An Everstone stops evolution.
+- Thresholds are adjustable in Settings.
+
+## Use
+
+- Click the pet for the agent list, party and settings. Drag it anywhere. Control-Option-P hides or shows it.
+- Click the menu-bar Poké Ball for the same panel; right-click for the menu.
+
+## Develop
+
+```sh
+npm install
+npm test
+npm start                                  # uses ~/Library/Application Support/Agent PokePets
+POKEPETS_DATA_DIR=/tmp/pp POKEPETS_DEBUG=1 npm start   # throwaway data, adds "Add tokens" buttons
+npm run package && cp -R "dist/Agent PokePets-darwin-arm64/Agent PokePets.app" ~/Applications/
+```
+
+Hooks: `npm run hooks:install` (add `-- --remove-agentpet` to drop AgentPet's), `npm run hooks:uninstall`. Every change backs up the file next to it as `*.pokepets-backup-<time>`.
+
+Sprites come from [PokeAPI/sprites](https://github.com/PokeAPI/sprites) and are downloaded on first use. Pokémon is © Nintendo, Game Freak and The Pokémon Company. This is a personal project; don't redistribute it with the sprites.

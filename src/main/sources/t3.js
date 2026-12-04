@@ -58,6 +58,18 @@ function mapStatus(row) {
   return "stopped"; // cancelled / interrupted
 }
 
+/** Turns the start of a markdown message into one plain line for previews. */
+function plainText(md) {
+  if (!md) return null;
+  const text = String(md)
+    .replace(/```[\s\S]*?(```|$)/g, " ")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[*_`~>#|]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text || null;
+}
+
 function toSession(row, environmentId) {
   const status = mapStatus(row);
   return {
@@ -68,7 +80,7 @@ function toSession(row, environmentId) {
     project: row.project && row.project !== "No project" ? row.project : path.basename(row.cwd || "") || "",
     cwd: row.cwd || null,
     status,
-    detail: row.lastMessage ? row.lastMessage.replace(/\s+/g, " ").trim() : null,
+    detail: plainText(row.lastMessage),
     startedAt: Date.parse(row.requestedAt) || Date.now(),
     updatedAt: Date.parse(row.completedAt || row.requestedAt) || Date.now(),
     finishedAt: row.completedAt ? Date.parse(row.completedAt) : null,
@@ -150,4 +162,4 @@ class T3Source extends EventEmitter {
   }
 }
 
-module.exports = { T3Source, toSession, mapStatus, agentName, buildQuery };
+module.exports = { T3Source, toSession, mapStatus, agentName, buildQuery, plainText };

@@ -6,11 +6,11 @@
   "main": "src/main/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/",
+    "test": "node --test test/*.test.js",
     "build:pokedex": "node scripts/build-pokedex.mjs",
     "hooks:install": "node src/main/hooks-install.js install",
     "hooks:uninstall": "node src/main/hooks-install.js uninstall",
-    "package": "electron-packager . \"Agent PokePets\" --platform=darwin --out=dist --overwrite --icon=assets/icon.icns --ignore='^/dist' --ignore='^/test' --ignore='^/scripts' --extend-info=assets/extend-info.plist"
+    "package": "electron-packager . \"Agent PokePets\" --platform=darwin --out=dist --overwrite --icon=assets/icon.icns --ignore='^/dist' --ignore='^/test' --ignore='^/scripts' --extend-info=assets/extend-info.plist --app-bundle-id=com.osirispatience.agent-pokepets"
   },
   "license": "UNLICENSED",
   "devDependencies": {

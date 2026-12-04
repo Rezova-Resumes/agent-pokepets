@@ -61,7 +61,18 @@ window.PP = (() => {
     const url = await sprite(id, opts);
     if (img.dataset.want !== token) return;
     if (url) {
+      if (opts?.pixelScale) {
+        // BW stills are 96×96 frames; animated GIFs are tightly cropped. Scale both by the same
+        // factor so the Pokémon stays the same size when it starts or stops moving.
+        const k = opts.pixelScale;
+        img.onload = () => {
+          img.style.width = `${img.naturalWidth * k}px`;
+          img.style.height = `${img.naturalHeight * k}px`;
+          img.style.marginBottom = opts.animated ? `${Math.round(13 * k)}px` : "0px";
+        };
+      }
       if (img.src !== url) img.src = url;
+      else if (img.complete && img.onload) img.onload();
       img.classList.remove("missing");
     } else if (opts?.animated) {
       return setSprite(img, id, { ...opts, animated: false });

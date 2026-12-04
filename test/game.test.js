@@ -1,0 +1,102 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const game = require("../src/main/game");
+const POKEDEX = require("../data/pokedex.json");
+
+const settings = { tokensPerXp: 25_000, encounterEvery: 100_000_000 };
+const ctx = (rng = () => 0.5) => ({ pokedex: POKEDEX, settings, rng });
+const level = (s) => game.levelForXp(game.equipped(s).xp);
+
+function starter(id) {
+  const s = game.initialState();
+  game.chooseStarter(s, id, { settings, rng: () => 0.5 });
+  return s;
+}
+
+test("level curve: Lv 16 needs about 102M tokens at 25k/XP", () => {
+  assert.equal(game.levelForXp(4095), 15);
+  assert.equal(game.levelForXp(4096), 16);
+  assert.equal(game.xpForLevel(16) * settings.tokensPerXp, 102_400_000);
+});
+
+test("starter begins at Lv 5 and the first encounter is 100M away", () => {
+  const s = starter(4);
+  assert.equal(level(s), 5);
+  assert.equal(s.nextEncounterAt, 100_000_000);
+});
+
+test("crossing 100M gives exactly one encounter, and repeats don't re-award", () => {
+  const s = starter(4);
+  let events = game.addTokens(s, 99_999_999, ctx());
+  assert.equal(events.filter((e) => e.type === "encounter").length, 0);
+  events = game.addTokens(s, 1, ctx());
+  assert.equal(events.filter((e) => e.type === "encounter").length, 1);
+  assert.equal(s.pets.length, 2);
+  events = game.addTokens(s, 10, ctx());
+  assert.equal(events.filter((e) => e.type === "encounter").length, 0);
+  assert.equal(s.nextEncounterAt, 200_000_000);
+});
+
+test("Charmander auto-evolves through Charmeleon to Charizard", () => {
+  const s = starter(4);
+  const events = game.addTokens(s, game.xpForLevel(36) * settings.tokensPerXp, ctx());
+  const evolved = events.filter((e) => e.type === "evolved").map((e) => e.toId);
+  assert.deepEqual(evolved, [5, 6]);
+  assert.equal(game.equipped(s).speciesId, 6);
+});
+
+test("Everstone blocks evolution; removing it evolves", () => {
+  const s = starter(4);
+  const pet = game.equipped(s);
+  game.updatePet(s, pet.uid, { everstone: true }, ctx());
+  game.addTokens(s, game.xpForLevel(20) * settings.tokensPerXp, ctx());
+  assert.equal(pet.speciesId, 4);
+  const events = game.updatePet(s, pet.uid, { everstone: false }, ctx());
+  assert.equal(events[0].type, "evolved");
+  assert.equal(pet.speciesId, 5);
+});
+
+test("Eevee waits for a choice, and only eligible branches are offered", () => {
+  const s = starter(133);
+  const pet = game.equipped(s);
+  let events = game.addTokens(s, (game.xpForLevel(22) - pet.xp) * settings.tokensPerXp, ctx());
+  const choice = events.find((e) => e.type === "evolution-choice");
+  assert.deepEqual(choice.options.sort(), [196, 197]);
+  assert.throws(() => game.evolve(s, pet.uid, 134, ctx()));
+  events = game.evolve(s, pet.uid, 197, ctx());
+  assert.equal(pet.speciesId, 197);
+  assert.equal(pet.awaitingChoice, undefined);
+  // A choice is only announced once.
+  const s2 = starter(133);
+  game.addTokens(s2, game.xpForLevel(23) * settings.tokensPerXp, ctx());
+  const again = game.addTokens(s2, 1000, ctx());
+  assert.equal(again.filter((e) => e.type === "evolution-choice").length, 0);
+});
+
+test("only the equipped pet earns XP", () => {
+  const s = starter(1);
+  game.addTokens(s, 100_000_000, ctx());
+  const wild = s.pets[1];
+  const xp = wild.xp;
+  game.addTokens(s, 50_000_000, ctx());
+  assert.equal(wild.xp, xp);
+});
+
+test("encounters are base forms below their first evolution level", () => {
+  const s = starter(1);
+  for (let i = 0; i < 300; i++) {
+    const { species, level: lv } = game.rollEncounter(s, POKEDEX, Math.random);
+    const pre = species.evolvesFrom ? POKEDEX[species.evolvesFrom - 1] : null;
+    assert.ok(!pre || pre.baby, `${species.name} should be a base form`);
+    const first = Math.min(...species.evolvesTo.map((e) => e.level), Infinity);
+    assert.ok(lv < first, `${species.name} Lv ${lv} >= ${first}`);
+  }
+});
+
+test("changing the encounter threshold keeps proportional progress", () => {
+  const s = starter(1);
+  game.addTokens(s, 75_000_000, ctx());
+  game.retargetEncounters(s, 100_000_000, 200_000_000);
+  assert.equal(s.nextEncounterAt - s.lifetimeTokens, 50_000_000);
+});

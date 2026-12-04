@@ -1,0 +1,91 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { stripHandlers, withOurHooks, withoutOurHooks } = require("../src/main/hooks-install");
+const { HookSource } = require("../src/main/sources/hooks");
+const { mergeSessions, summarize } = require("../src/main/sessions");
+const { toSession } = require("../src/main/sources/t3");
+
+const settings = { sources: { t3: true, claude: true, codex: true }, showSubagents: true, readyRetentionMin: 60 };
+
+test("hook install keeps other hooks, adds ours once, optionally removes AgentPet", () => {
+  const config = {
+    model: "x",
+    hooks: {
+      Stop: [
+        { hooks: [{ type: "command", command: "node impeccable.mjs" }] },
+        { hooks: [{ type: "command", command: '"/Applications/AgentPet.app/Contents/MacOS/agentpet" hook --agent codex' }] },
+      ],
+      SubagentStop: [{ hooks: [{ type: "command", command: '"/Applications/AgentPet.app/Contents/MacOS/agentpet" hook' }] }],
+    },
+  };
+  const once = withOurHooks(config, "codex", { removeAgentPet: true });
+  const twice = withOurHooks(once, "codex", { removeAgentPet: true });
+  assert.deepEqual(once, twice);
+  assert.equal(once.model, "x");
+  assert.equal(once.hooks.Stop[0].hooks[0].command, "node impeccable.mjs"); // position kept (Codex trust is positional)
+  assert.equal(once.hooks.Stop.length, 2);
+  assert.ok(once.hooks.Stop[1].hooks[0].command.includes("/.agent-pokepets/hook.sh"));
+  assert.equal(once.hooks.SubagentStop, undefined);
+  const kept = withOurHooks(config, "codex");
+  assert.ok(JSON.stringify(kept).includes("AgentPet.app"));
+  const removed = withoutOurHooks(once);
+  assert.ok(!JSON.stringify(removed).includes("agent-pokepets"));
+  assert.equal(removed.hooks.Stop.length, 1);
+  assert.deepEqual(stripHandlers(undefined, () => true), {});
+});
+
+test("hook events: terminal sessions get status; T3-hosted ones only enrich T3", () => {
+  const h = new HookSource({ port: 0, token: "t", isT3Hosted: (env) => env.bundleId === "com.t3tools.t3code" });
+  const env = { t3ThreadId: "", bundleId: "com.apple.Terminal", termProgram: "Apple_Terminal", codexHome: "" };
+  h.ingest({ agent: "claude", env, payload: { hook_event_name: "UserPromptSubmit", session_id: "abc", cwd: "/x/proj", prompt: "Fix the login bug" } });
+  let [s] = h.list();
+  assert.equal(s.status, "working");
+  assert.equal(s.title, "Fix the login bug");
+  assert.equal(s.host, "Terminal");
+  h.ingest({ agent: "claude", env, payload: { hook_event_name: "Notification", session_id: "abc", notification_type: "permission_prompt" } });
+  assert.equal(h.list()[0].status, "waiting");
+  h.ingest({ agent: "claude", env, payload: { hook_event_name: "Stop", session_id: "abc" } });
+  [s] = h.list();
+  assert.equal(s.status, "ready");
+  assert.ok(s.reviewKey);
+  h.ingest({ agent: "claude", env, payload: { hook_event_name: "SessionEnd", session_id: "abc" } });
+  assert.equal(h.list().length, 1, "a finished session stays for review");
+  h.ingest({ agent: "claude", env, payload: { hook_event_name: "UserPromptSubmit", session_id: "q", prompt: "x" } });
+  h.ingest({ agent: "claude", env, payload: { hook_event_name: "SessionEnd", session_id: "q" } });
+  assert.equal(h.list().length, 1, "an abandoned session is removed");
+  h.sessions.clear();
+
+  h.ingest({ agent: "codex", env: { ...env, bundleId: "com.t3tools.t3code" }, payload: { hook_event_name: "PreToolUse", session_id: "z" } });
+  assert.equal(h.list().length, 0);
+  h.ingest({ agent: "codex", env: { ...env, t3ThreadId: "th1" }, payload: { hook_event_name: "PreToolUse", session_id: "z", tool_name: "Bash", tool_input: { command: "npm test" } } });
+  assert.equal(h.list().length, 0);
+  assert.equal(h.t3Detail("th1").detail, "Bash: npm test");
+});
+
+test("T3 rows map to sessions with exact thread links", () => {
+  const s = toSession({ threadId: "abc", runId: "r1", provider: "codex_5a", status: "waiting", requestedAt: "2026-12-04T10:00:00Z", completedAt: null, title: "T", project: "P", cwd: "/p", relationship: null, pendingRequests: 0, lastMessage: null }, "env1");
+  assert.equal(s.agent, "codex");
+  assert.equal(s.status, "waiting");
+  assert.equal(s.open.url, "t3code://threads/env1/abc");
+  const pending = toSession({ threadId: "b", runId: "r", provider: "claudeAgent", status: "running", requestedAt: "2026-12-04T10:00:00Z", pendingRequests: 1 }, "env1");
+  assert.equal(pending.status, "waiting");
+});
+
+test("merge: reviewed and stale finished sessions drop out; waiting sorts first", () => {
+  const now = Date.now();
+  const base = { source: "t3", agent: "codex", title: "x", subagent: false, updatedAt: now };
+  const t3 = [
+    { ...base, id: "t3:a", status: "working" },
+    { ...base, id: "t3:b", status: "ready", reviewKey: "rb", finishedAt: now },
+    { ...base, id: "t3:c", status: "ready", reviewKey: "rc", finishedAt: now - 2 * 3600_000 },
+    { ...base, id: "t3:d", status: "ready", reviewKey: "rd", finishedAt: now },
+    { ...base, id: "t3:e", status: "waiting" },
+    { ...base, id: "t3:f", status: "working", subagent: true },
+  ];
+  const out = mergeSessions({ t3, reviewed: { rd: now }, settings, now });
+  assert.deepEqual(out.map((s) => s.id), ["t3:e", "t3:a", "t3:f", "t3:b"]);
+  assert.equal(summarize(out).mood, "waiting");
+  const noSubs = mergeSessions({ t3, reviewed: {}, settings: { ...settings, showSubagents: false }, now });
+  assert.ok(!noSubs.some((s) => s.id === "t3:f"));
+});

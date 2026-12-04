@@ -29,10 +29,7 @@ body {
   overflow: hidden;
 }
 .avatar img {
-  width: 96px;
-  height: 96px;
-  object-fit: contain;
-  margin-top: -8px;
+  flex: none;
 }
 .trainer-info {
   flex: 1;
@@ -508,4 +505,8 @@ input[type="number"]:focus {
 .starter-grid .mon img {
   width: 72px;
   height: 72px;
+}
+
+body.starter-mode #app > :not(#starter) {
+  visibility: hidden;
 }

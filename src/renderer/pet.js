@@ -15,6 +15,8 @@ let shownSpecies = null;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const motion = () => state?.settings.animation ?? "calm";
+const SCALE = { small: 1, medium: 4 / 3, large: 2 };
+const pixelScale = () => SCALE[state?.settings.petSize] ?? 4 / 3;
 const equippedPet = () => state?.game.pets.find((p) => p.uid === state.game.equippedUid) ?? null;
 
 function hop() {
@@ -94,7 +96,7 @@ function renderSprite() {
   const mood = state.summary.mood;
   const animated = motion() === "lively" && (mood === "working" || mood === "waiting");
   shownSpecies = pet.speciesId;
-  PP.setSprite(sprite, pet.speciesId, { animated, shiny: pet.shiny });
+  PP.setSprite(sprite, pet.speciesId, { animated, shiny: pet.shiny, pixelScale: pixelScale() });
 }
 
 let initialized = false;
@@ -136,8 +138,8 @@ async function playEncounter(e) {
   const wild = $("wild");
   const ball = $("ball");
   const still = motion() === "still";
-  showTransient({ title: `A wild ${e.name} appeared!`, sub: `Lv ${e.level}${e.shiny ? " · ✨ shiny" : ""}`, color: "var(--accent)", action: "party" }, 6000);
   await PP.setSprite(wild, e.speciesId, { animated: !still, shiny: e.shiny });
+  showTransient({ title: `A wild ${e.name} appeared!`, sub: `Lv ${e.level}${e.shiny ? " · ✨ shiny" : ""}`, color: "var(--accent)", action: "party" }, 6000);
   wild.classList.remove("hidden", "caught");
   if (!still) {
     await sleep(1400);
@@ -167,7 +169,7 @@ async function playEvolution(e) {
     await sleep(2600);
   }
   const pet = state.game.pets.find((p) => p.uid === e.uid);
-  await PP.setSprite(sprite, e.toId, { animated: false, shiny: pet?.shiny });
+  await PP.setSprite(sprite, e.toId, { animated: false, shiny: pet?.shiny, pixelScale: pixelScale() });
   sprite.classList.remove("evolving");
   if (!still) {
     sprite.classList.add("reveal");

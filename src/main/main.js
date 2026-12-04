@@ -205,7 +205,11 @@ function openSession(id) {
     uiStore.saveSoon();
   }
   const target = s.open ?? { kind: "none" };
-  if (target.kind === "url") shell.openExternal(target.url);
+  if (target.kind === "url") {
+    shell.openExternal(target.url, { activate: true });
+    // T3 switches threads without always raising its window, so bring it forward too.
+    if (target.url.startsWith("t3code://")) execFile("/usr/bin/open", ["-b", "com.t3tools.t3code"], () => {});
+  }
   else if (target.kind === "app" && /^[\w.-]+$/.test(target.bundleId)) execFile("/usr/bin/open", ["-b", target.bundleId], () => {});
   else if (s.cwd && fs.existsSync(s.cwd)) shell.openPath(s.cwd);
   if (panelWin?.isVisible()) panelWin.hide();

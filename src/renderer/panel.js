@@ -25,7 +25,7 @@ function renderHeader() {
     $("encounter-text").textContent = "";
     return;
   }
-  setSprite($("hero-sprite"), pet.speciesId, { animated: state.settings.animation !== "still", shiny: pet.shiny });
+  setSprite($("hero-sprite"), pet.speciesId, { animated: state.settings.animation !== "still", shiny: pet.shiny, pixelScale: 1 });
   $("hero-name").textContent = `${pet.name}${pet.shiny ? " ✨" : ""}`;
   $("hero-level").textContent = pet.nickname ? `Lv ${pet.level} ${pet.species}` : `Lv ${pet.level}`;
   $("xp-fill").style.width = `${Math.round(pet.progress * 100)}%`;
@@ -375,6 +375,7 @@ function renderSettings() {
 
 function renderStarter() {
   const overlay = $("starter");
+  document.body.classList.toggle("starter-mode", state.game.needsStarter);
   if (!state.game.needsStarter) {
     overlay.classList.add("hidden");
     return;

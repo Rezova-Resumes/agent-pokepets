@@ -7,6 +7,7 @@ const http = require("node:http");
 const path = require("node:path");
 const os = require("node:os");
 const { EventEmitter } = require("node:events");
+const { plainText } = require("./t3");
 
 const MAX_BODY = 256 * 1024;
 const STALE_MS = 3 * 3600 * 1000;
@@ -66,6 +67,7 @@ class HookSource extends EventEmitter {
     this.t3Details = new Map(); // T3 thread id -> { detail, status, at }
     this.server = null;
     this.lastEventAt = null;
+    this.recent = [];
   }
 
   start() {
@@ -122,7 +124,7 @@ class HookSource extends EventEmitter {
     const status = statusFor(agent, event, payload);
     const detail =
       toolDetail(payload) ??
-      (typeof payload.last_assistant_message === "string" ? payload.last_assistant_message.slice(0, 280) : null);
+      (typeof payload.last_assistant_message === "string" ? plainText(payload.last_assistant_message.slice(0, 400)) : null);
 
     if (env.t3ThreadId) {
       this.t3Details.set(env.t3ThreadId, { detail, status, at: Date.now() });
@@ -134,8 +136,13 @@ class HookSource extends EventEmitter {
     const sessionId = String(payload.session_id || "");
     if (!sessionId) return;
     const id = `${agent}:${sessionId}`;
+    this.recent.push({ at: Date.now(), agent, event, id });
+    if (this.recent.length > 50) this.recent.shift();
     if (event === "SessionEnd") {
-      this.sessions.delete(id);
+      // A finished session stays until it's reviewed; anything else just ends.
+      const prev = this.sessions.get(id);
+      if (prev?.status === "ready") prev.ended = true;
+      else this.sessions.delete(id);
       this.emit("change");
       return;
     }

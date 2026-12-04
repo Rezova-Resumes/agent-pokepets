@@ -94,17 +94,26 @@ body[data-size="large"] {
   width: var(--size);
   height: var(--size);
 }
-#sprite {
+#sprite-wrap {
   position: absolute;
   inset: 0;
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  pointer-events: none;
+  z-index: 2;
+}
+#sprite {
+  pointer-events: auto;
   width: 100%;
   height: 100%;
-  object-fit: contain;
   transform-origin: 50% 85%;
   filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.25));
   z-index: 2;
 }
 #sprite.missing {
+  width: 100%;
+  height: 100%;
   background: radial-gradient(circle at 50% 50%, #fff 0 12%, #333 12% 16%, transparent 16%),
     linear-gradient(#e3350d 0 46%, #333 46% 54%, #f4f4f4 54%);
   clip-path: circle(28% at 50% 55%);
@@ -113,16 +122,16 @@ body[data-size="large"] {
   position: absolute;
   left: 30%;
   right: 30%;
-  bottom: 9%;
-  height: 7%;
+  bottom: 12%;
+  height: 6%;
   border-radius: 50%;
   background: rgba(0, 0, 0, 0.18);
   filter: blur(2px);
 }
 #badge {
   position: absolute;
-  right: 14%;
-  top: 22%;
+  right: 20%;
+  top: 30%;
   min-width: 14px;
   height: 14px;
   padding: 0 4px;
