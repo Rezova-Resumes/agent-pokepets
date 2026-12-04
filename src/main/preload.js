@@ -1,0 +1,35 @@
+"use strict";
+const { contextBridge, ipcRenderer } = require("electron");
+
+async function call(channel, ...args) {
+  const res = await ipcRenderer.invoke(channel, ...args);
+  if (!res.ok) throw new Error(res.error);
+  return res.value;
+}
+
+contextBridge.exposeInMainWorld("pokepets", {
+  state: () => call("state"),
+  pokedex: () => call("pokedex"),
+  sprite: (id, opts) => call("sprite", id, opts),
+  openSession: (id) => call("open-session", id),
+  dismissSession: (id) => call("dismiss-session", id),
+  clearFinished: () => call("clear-finished"),
+  chooseStarter: (id) => call("choose-starter", id),
+  equip: (uid) => call("equip", uid),
+  evolve: (uid, target) => call("evolve", uid, target),
+  updatePet: (uid, patch) => call("update-pet", uid, patch),
+  setSettings: (patch) => call("set-settings", patch),
+  installHooks: (opts) => call("install-hooks", opts),
+  uninstallHooks: () => call("uninstall-hooks"),
+  togglePanel: (tab) => call("toggle-panel", tab),
+  hidePanel: () => call("hide-panel"),
+  setPetVisible: (v) => call("set-pet-visible", v),
+  debugAddTokens: (n) => call("debug-add-tokens", n),
+  petHover: (over) => ipcRenderer.send("pet-hover", over),
+  petDragStart: () => ipcRenderer.send("pet-drag-start"),
+  petDragMove: () => ipcRenderer.send("pet-drag-move"),
+  petDragEnd: (what) => ipcRenderer.send("pet-drag-end", what),
+  onState: (fn) => ipcRenderer.on("state", (_e, v) => fn(v)),
+  onGameEvent: (fn) => ipcRenderer.on("game-event", (_e, v) => fn(v)),
+  onPanelTab: (fn) => ipcRenderer.on("panel-tab", (_e, v) => fn(v)),
+});

@@ -1,0 +1,446 @@
+"use strict";
+const api = window.pokepets;
+const { el, fmtTokens, ago, agentInfo, STATUS, setSprite } = PP;
+const $ = (id) => document.getElementById(id);
+
+let state = null;
+let tab = "agents";
+let selectedUid = null;
+let bannerDismissed = new Set();
+
+function equippedPet() {
+  return state.game.pets.find((p) => p.uid === state.game.equippedUid) ?? null;
+}
+
+// ---------- header ----------
+
+function renderHeader() {
+  const pet = equippedPet();
+  const g = state.game;
+  if (!pet) {
+    $("hero-name").textContent = "No partner yet";
+    $("hero-level").textContent = "";
+    $("xp-fill").style.width = "0%";
+    $("xp-text").textContent = "";
+    $("encounter-text").textContent = "";
+    return;
+  }
+  setSprite($("hero-sprite"), pet.speciesId, { animated: state.settings.animation !== "still", shiny: pet.shiny });
+  $("hero-name").textContent = `${pet.name}${pet.shiny ? " ✨" : ""}`;
+  $("hero-level").textContent = pet.nickname ? `Lv ${pet.level} ${pet.species}` : `Lv ${pet.level}`;
+  $("xp-fill").style.width = `${Math.round(pet.progress * 100)}%`;
+  $("xp-text").textContent = pet.level >= 100 ? "Max level" : `${fmtTokens(pet.tokensToNextLevel)} tokens to Lv ${pet.level + 1}`;
+  $("encounter-text").textContent = `Encounter in ${fmtTokens(g.tokensToEncounter)}`;
+  $("encounter-text").title = `One wild Pokémon every ${fmtTokens(g.encounterEvery)} tokens`;
+}
+
+function renderBanner() {
+  const banner = $("evolve-banner");
+  const pet = state.game.pets.find((p) => p.awaitingChoice && !p.everstone && !bannerDismissed.has(p.uid));
+  if (!pet) {
+    banner.classList.add("hidden");
+    return;
+  }
+  banner.classList.remove("hidden");
+  banner.replaceChildren(
+    el("p", {}, `${pet.name} is ready to evolve! Pick one:`),
+    el(
+      "div",
+      { class: "choices" },
+      pet.options.map((o) => el("button", { class: "btn primary", onclick: () => api.evolve(pet.uid, o.id) }, o.name)),
+      el("button", { class: "btn", onclick: () => (bannerDismissed.add(pet.uid), renderBanner()) }, "Not now"),
+    ),
+  );
+}
+
+// ---------- agents ----------
+
+function sessionRow(s, isChild) {
+  const st = STATUS[s.status] ?? STATUS.idle;
+  const a = agentInfo(s.agent);
+  const host = s.source === "t3" ? "T3" : s.host || "Terminal";
+  const finished = s.status === "ready" || s.status === "error";
+  return el(
+    "div",
+    {
+      class: `session${isChild ? " sub-agent" : ""}`,
+      role: "button",
+      tabindex: "0",
+      dataset: { status: s.status },
+      style: `--dot:${st.color}`,
+      title: s.open?.kind === "url" ? "Open this thread in T3 Code" : `Open ${host}`,
+      onclick: () => api.openSession(s.id),
+      onkeydown: (e) => e.key === "Enter" && api.openSession(s.id),
+    },
+    el("span", { class: "status-dot" }),
+    el(
+      "div",
+      { class: "body" },
+      el("div", { class: "title" }, s.title),
+      el(
+        "div",
+        { class: "sub" },
+        el("span", { class: "agent-tag", style: `background:${a.color}` }, a.label),
+        el("span", {}, [host, s.project].filter(Boolean).join(" · ")),
+        s.subagent ? el("span", {}, "· subagent") : null,
+      ),
+      s.detail ? el("div", { class: "detail" }, s.detail) : null,
+    ),
+    el("span", { class: "when" }, ago(s.status === "working" ? s.startedAt : s.updatedAt)),
+    finished
+      ? el(
+          "button",
+          {
+            class: "dismiss",
+            onclick: (e) => {
+              e.stopPropagation();
+              api.dismissSession(s.id);
+            },
+          },
+          "Dismiss",
+        )
+      : null,
+  );
+}
+
+function renderAgents() {
+  const root = $("tab-agents");
+  const { sessions } = state;
+  const counts = state.summary.counts;
+  const badge = $("agents-count");
+  const active = counts.waiting + counts.working;
+  badge.textContent = active ? String(active) : "";
+  badge.classList.toggle("alert", counts.waiting > 0);
+
+  if (sessions.length === 0) {
+    root.replaceChildren(
+      el(
+        "div",
+        { class: "empty" },
+        el("b", {}, "All quiet"),
+        "Start an agent in T3 Code, Claude Code or Codex and it shows up here. Click a row to jump to it.",
+      ),
+    );
+    return;
+  }
+  const ids = new Set(sessions.map((s) => s.id));
+  const children = new Map();
+  for (const s of sessions) {
+    if (s.parentId && ids.has(s.parentId)) {
+      if (!children.has(s.parentId)) children.set(s.parentId, []);
+      children.get(s.parentId).push(s);
+    }
+  }
+  const groups = [
+    ["waiting", "Needs you"],
+    ["working", "Working"],
+    ["finished", "Ready for review"],
+    ["idle", "Idle"],
+  ];
+  const groupOf = (s) => (s.status === "ready" || s.status === "error" ? "finished" : s.status);
+  const nodes = [];
+  for (const [key, label] of groups) {
+    const rows = sessions.filter((s) => groupOf(s) === key && !(s.parentId && ids.has(s.parentId) && groupOf(sessions.find((p) => p.id === s.parentId)) === key));
+    if (!rows.length) continue;
+    nodes.push(
+      el(
+        "div",
+        { class: "group-title" },
+        el("span", {}, `${label} · ${rows.length}`),
+        key === "finished" ? el("button", { onclick: () => api.clearFinished() }, "Clear all") : null,
+      ),
+    );
+    for (const s of rows) {
+      nodes.push(sessionRow(s, false));
+      for (const c of children.get(s.id) ?? []) if (groupOf(c) === key) nodes.push(sessionRow(c, true));
+    }
+  }
+  root.replaceChildren(...nodes);
+}
+
+// ---------- party ----------
+
+function monCard(p, { onclick, selected, equipped }) {
+  const img = el("img", { alt: "", draggable: "false", class: "sprite-px" });
+  setSprite(img, p.speciesId, { animated: false, shiny: p.shiny });
+  return el(
+    "button",
+    { class: `mon${selected ? " selected" : ""}`, onclick },
+    equipped ? el("span", { class: "flag" }, "Out") : null,
+    p.shiny ? el("span", { class: "shiny", title: "Shiny" }, "✨") : null,
+    img,
+    el("span", { class: "n" }, p.name),
+    el("span", { class: "l" }, `Lv ${p.level}`),
+  );
+}
+
+function evolutionLine(p) {
+  if (!p.nextEvolution.length) return "Fully evolved.";
+  if (p.everstone) return "Holding an Everstone, so it won't evolve.";
+  if (p.nextEvolution.length === 1) {
+    const e = p.nextEvolution[0];
+    const how = e.method === "level" ? "" : ` (${e.method.replace(/-/g, " ")} → Lv ${e.level} here)`;
+    return `Evolves into ${e.name} at Lv ${e.level}${how}.`;
+  }
+  return `Can evolve into ${p.nextEvolution.map((e) => `${e.name} (Lv ${e.level})`).join(", ")}. You pick.`;
+}
+
+function renderParty() {
+  const root = $("tab-party");
+  if (root.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
+  const g = state.game;
+  if (!g.pets.length) {
+    root.replaceChildren(el("div", { class: "empty" }, el("b", {}, "No Pokémon yet"), "Pick a starter to begin."));
+    return;
+  }
+  if (!g.pets.some((p) => p.uid === selectedUid)) selectedUid = g.equippedUid;
+  const sorted = [...g.pets].sort((a, b) => (b.uid === g.equippedUid) - (a.uid === g.equippedUid) || b.level - a.level);
+  const grid = el(
+    "div",
+    { class: "party-grid" },
+    sorted.map((p) =>
+      monCard(p, {
+        selected: p.uid === selectedUid,
+        equipped: p.uid === g.equippedUid,
+        onclick: () => {
+          selectedUid = p.uid;
+          renderParty();
+        },
+      }),
+    ),
+  );
+  const p = g.pets.find((x) => x.uid === selectedUid);
+  const nick = el("input", { type: "text", value: p.nickname ?? "", placeholder: p.species, maxlength: "24", style: "flex:1" });
+  const saveNick = () => api.updatePet(p.uid, { nickname: nick.value });
+  nick.addEventListener("keydown", (e) => e.key === "Enter" && (saveNick(), nick.blur()));
+  nick.addEventListener("blur", saveNick);
+  const everstone = el("input", { type: "checkbox", class: "switch", checked: p.everstone });
+  everstone.addEventListener("change", () => api.updatePet(p.uid, { everstone: everstone.checked }));
+
+  const detail = el(
+    "div",
+    { class: "detail-card" },
+    el("h3", {}, `${p.name}${p.nickname ? ` · ${p.species}` : ""}`),
+    el(
+      "p",
+      { class: "muted" },
+      `Lv ${p.level} · ${p.origin === "starter" ? "Your starter" : `Caught ${new Date(p.caughtAt).toLocaleDateString()}`}. ${evolutionLine(p)}`,
+    ),
+    el("div", { class: "field" }, el("span", { class: "label" }, "Nickname"), nick),
+    el(
+      "div",
+      { class: "field" },
+      el("span", { class: "label" }, "Everstone", el("small", {}, "Keeps it from evolving")),
+      everstone,
+    ),
+    el(
+      "div",
+      { class: "actions" },
+      p.uid === g.equippedUid
+        ? el("button", { class: "btn", disabled: true }, "On your desktop")
+        : el("button", { class: "btn primary", onclick: () => api.equip(p.uid) }, "Put on desktop"),
+      ...(p.awaitingChoice && !p.everstone ? p.options.map((o) => el("button", { class: "btn primary", onclick: () => api.evolve(p.uid, o.id) }, `Evolve → ${o.name}`)) : []),
+    ),
+  );
+  root.replaceChildren(
+    grid,
+    detail,
+    el("div", { class: "dex-line" }, `Pokédex ${g.dexCaught} / ${g.dexTotal} · ${fmtTokens(g.lifetimeTokens)} tokens since you started · Only the pet on your desktop earns XP`),
+  );
+}
+
+// ---------- settings ----------
+
+function seg(value, options, onchange) {
+  return el(
+    "div",
+    { class: "seg" },
+    options.map(([v, label]) => el("button", { class: v === value ? "on" : "", onclick: () => onchange(v) }, label)),
+  );
+}
+
+function toggle(checked, onchange) {
+  const input = el("input", { type: "checkbox", class: "switch", checked });
+  input.addEventListener("change", () => onchange(input.checked));
+  return input;
+}
+
+function numberField(value, { min, step, scale = 1, onchange }) {
+  const input = el("input", { type: "number", value: String(value / scale), min: String(min), step: String(step), style: "width:84px;text-align:right" });
+  const commit = () => {
+    const n = Number(input.value);
+    if (Number.isFinite(n) && n >= min) onchange(n * scale);
+  };
+  input.addEventListener("change", commit);
+  input.addEventListener("keydown", (e) => e.key === "Enter" && input.blur());
+  return input;
+}
+
+function field(label, hint, control) {
+  return el("div", { class: "field" }, el("span", { class: "label" }, label, hint ? el("small", {}, hint) : null), control);
+}
+
+function renderSettings() {
+  const root = $("tab-settings");
+  if (root.contains(document.activeElement) && document.activeElement.tagName === "INPUT" && document.activeElement.type !== "checkbox") return;
+  const s = state.settings;
+  const set = (patch) => api.setSettings(patch);
+  const hooks = state.health.hooks ?? {};
+  const hookLine = (h) => {
+    if (!h || h.error) return el("span", { class: "warn" }, "Unreadable");
+    if (h.installed) return el("span", { class: "ok" }, h.agentPet ? "Installed · AgentPet too" : "Installed");
+    return el("span", { class: "warn" }, "Not installed");
+  };
+  const needsInstall = !hooks.claude?.installed || !hooks.codex?.installed || hooks.claude?.agentPet || hooks.codex?.agentPet;
+
+  const nodes = [
+    el("div", { class: "settings-title" }, "Pet"),
+    el(
+      "div",
+      { class: "settings-group" },
+      field("Show pet", "Control-Option-P toggles it", toggle(s.petVisible, (v) => set({ petVisible: v }))),
+      field("Size", null, seg(s.petSize, [["small", "S"], ["medium", "M"], ["large", "L"]], (v) => set({ petSize: v }))),
+      field(
+        "Motion",
+        s.animation === "calm" ? "Gentle bob while agents work" : s.animation === "still" ? "No movement" : "Animated sprite while working",
+        seg(s.animation, [["still", "Still"], ["calm", "Calm"], ["lively", "Lively"]], (v) => set({ animation: v })),
+      ),
+      field(
+        "Speech bubbles",
+        s.bubbles === "important" ? "When an agent needs you or finishes" : s.bubbles === "all" ? "Also while agents work" : "Never",
+        seg(s.bubbles, [["off", "Off"], ["important", "Important"], ["all", "All"]], (v) => set({ bubbles: v })),
+      ),
+    ),
+    el("div", { class: "settings-title" }, "Agents"),
+    el(
+      "div",
+      { class: "settings-group" },
+      field("T3 Code", state.health.t3 ? "Reading T3's thread list" : "T3 Code not found", toggle(s.sources.t3, (v) => set({ sources: { t3: v } }))),
+      field("Claude Code (terminal)", null, toggle(s.sources.claude, (v) => set({ sources: { claude: v } }))),
+      field("Codex (terminal & app)", null, toggle(s.sources.codex, (v) => set({ sources: { codex: v } }))),
+      field("Show subagent threads", null, toggle(s.showSubagents, (v) => set({ showSubagents: v }))),
+      field("Keep finished agents for", "Minutes, unless you open or dismiss them", numberField(s.readyRetentionMin, { min: 5, step: 5, onchange: (v) => set({ readyRetentionMin: v }) })),
+      field("Notifications", "macOS alerts for agents that need you, encounters and evolutions", toggle(s.notifications, (v) => set({ notifications: v }))),
+    ),
+    el("div", { class: "settings-title" }, "Progress"),
+    el(
+      "div",
+      { class: "settings-group" },
+      field("Encounter every", "Million tokens (T3 Code's count, cache reads included)", numberField(s.encounterEvery, { min: 1, step: 10, scale: 1e6, onchange: (v) => set({ encounterEvery: v }) })),
+      field("Tokens per XP", "Higher means slower leveling. Lv 16 needs 4,096 XP", numberField(s.tokensPerXp, { min: 100, step: 1000, onchange: (v) => set({ tokensPerXp: v }) })),
+    ),
+    el("div", { class: "settings-title" }, "Hooks"),
+    el(
+      "div",
+      { class: "settings-group" },
+      field("Claude Code", hooks.claude?.file, hookLine(hooks.claude)),
+      field("Codex", "New Codex hooks need approval once in Codex's hook settings", hookLine(hooks.codex)),
+      el(
+        "div",
+        { class: "field" },
+        el("span", { class: "label" }, "Hooks show terminal sessions. T3 threads don't need them."),
+        needsInstall ? el("button", { class: "btn primary", onclick: () => api.installHooks({ removeAgentPet: true }) }, "Install") : el("button", { class: "btn", onclick: () => api.uninstallHooks() }, "Remove"),
+      ),
+    ),
+    el("div", { class: "settings-title" }, "App"),
+    el(
+      "div",
+      { class: "settings-group" },
+      field("Open at login", null, toggle(s.launchAtLogin, (v) => set({ launchAtLogin: v }))),
+    ),
+  ];
+  if (state.debug) {
+    nodes.push(
+      el("div", { class: "settings-title" }, "Debug"),
+      el(
+        "div",
+        { class: "settings-group" },
+        el(
+          "div",
+          { class: "field" },
+          el("span", { class: "label" }, "Add tokens"),
+          el(
+            "div",
+            { style: "display:flex;gap:6px" },
+            [1e6, 1e7, 1e8, 1e9].map((n) => el("button", { class: "btn", onclick: () => api.debugAddTokens(n) }, `+${fmtTokens(n)}`)),
+          ),
+        ),
+      ),
+    );
+  }
+  root.replaceChildren(...nodes);
+}
+
+// ---------- starter ----------
+
+function renderStarter() {
+  const overlay = $("starter");
+  if (!state.game.needsStarter) {
+    overlay.classList.add("hidden");
+    return;
+  }
+  if (!overlay.classList.contains("hidden")) return;
+  overlay.classList.remove("hidden");
+  overlay.replaceChildren(
+    el("h2", {}, "Choose your partner"),
+    el(
+      "p",
+      {},
+      "Your partner sits on your desktop and shows what your agents are doing. It earns XP from every token they burn, the same count T3 Code shows. A wild Pokémon appears every ",
+      fmtTokens(state.settings.encounterEvery),
+      " tokens.",
+    ),
+    el(
+      "div",
+      { class: "starter-grid" },
+      state.game.starters.map((s) => {
+        const img = el("img", { alt: "", draggable: "false", class: "sprite-px" });
+        setSprite(img, s.id, { animated: true });
+        return el("button", { class: "mon", onclick: () => api.chooseStarter(s.id) }, img, el("span", { class: "n" }, s.name));
+      }),
+    ),
+  );
+}
+
+// ---------- footer, tabs ----------
+
+function renderFooter() {
+  const today = state.usage.today;
+  const total = Object.values(today).reduce((a, b) => a + b, 0);
+  const parts = Object.entries(today)
+    .sort((a, b) => b[1] - a[1])
+    .map(([p, n]) => `${agentInfo(p).label} ${fmtTokens(n)}`);
+  $("footer").replaceChildren(
+    el("span", {}, `Today ${fmtTokens(total)} tokens${parts.length ? ` · ${parts.join(" · ")}` : ""}`),
+    el("span", { title: "Reading T3 Code's thread list" }, state.health.t3 ? "T3 ●" : "T3 ○"),
+  );
+}
+
+function setTab(next) {
+  tab = next;
+  for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("active", b.dataset.tab === tab);
+  for (const t of ["agents", "party", "settings"]) $(`tab-${t}`).classList.toggle("hidden", t !== tab);
+  render();
+}
+
+function render(next) {
+  if (next) state = next;
+  if (!state) return;
+  renderHeader();
+  renderBanner();
+  renderAgents();
+  if (tab === "party") renderParty();
+  if (tab === "settings") renderSettings();
+  renderFooter();
+  renderStarter();
+}
+
+document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
+document.addEventListener("keydown", (e) => e.key === "Escape" && api.hidePanel());
+api.onPanelTab((t) => setTab(t));
+api.onGameEvent((e) => {
+  if (e.type === "evolution-choice") bannerDismissed.delete(e.uid);
+});
+api.state().then((s) => render(s));
+api.onState((s) => render(s));
+setInterval(() => state && renderAgents(), 30_000); // keep "5m ago" fresh

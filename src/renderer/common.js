@@ -1,0 +1,89 @@
+"use strict";
+// Shared helpers for the pet and panel windows.
+window.PP = (() => {
+  const spriteCache = new Map();
+
+  function fmtTokens(n) {
+    n = Number(n) || 0;
+    if (n >= 1e9) return `${(n / 1e9).toFixed(n >= 1e10 ? 0 : 1)}B`;
+    if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e8 ? 0 : 1)}M`;
+    if (n >= 1e3) return `${Math.round(n / 1e3)}K`;
+    return String(Math.round(n));
+  }
+
+  function ago(ms) {
+    const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+    if (s < 45) return "just now";
+    const m = Math.round(s / 60);
+    if (m < 60) return `${m}m`;
+    const h = Math.round(m / 60);
+    if (h < 24) return `${h}h`;
+    return `${Math.round(h / 24)}d`;
+  }
+
+  const AGENTS = {
+    claude: { label: "Claude", color: "#d97757" },
+    codex: { label: "Codex", color: "#6b7280" },
+    kiro: { label: "Kiro", color: "#8b5cf6" },
+    cursor: { label: "Cursor", color: "#3b82f6" },
+    opencode: { label: "OpenCode", color: "#10b981" },
+    grok: { label: "Grok", color: "#111827" },
+    gemini: { label: "Gemini", color: "#4f8df7" },
+  };
+  const agentInfo = (a) => AGENTS[a] ?? { label: a ? a[0].toUpperCase() + a.slice(1) : "Agent", color: "#9ca3af" };
+
+  const STATUS = {
+    waiting: { label: "Needs you", color: "var(--amber)" },
+    working: { label: "Working", color: "var(--blue)" },
+    ready: { label: "Ready for review", color: "var(--green)" },
+    error: { label: "Failed", color: "var(--red)" },
+    idle: { label: "Idle", color: "var(--muted)" },
+  };
+
+  async function sprite(id, opts = {}) {
+    const key = `${id}:${opts.animated ? 1 : 0}:${opts.shiny ? 1 : 0}`;
+    if (!spriteCache.has(key)) {
+      spriteCache.set(
+        key,
+        window.pokepets.sprite(id, opts).catch(() => null).then((url) => {
+          if (!url) spriteCache.delete(key);
+          return url;
+        }),
+      );
+    }
+    return spriteCache.get(key);
+  }
+
+  /** Sets an <img> to a sprite, ignoring stale results if called again quickly. */
+  async function setSprite(img, id, opts) {
+    const token = `${id}:${JSON.stringify(opts)}`;
+    img.dataset.want = token;
+    const url = await sprite(id, opts);
+    if (img.dataset.want !== token) return;
+    if (url) {
+      if (img.src !== url) img.src = url;
+      img.classList.remove("missing");
+    } else if (opts?.animated) {
+      return setSprite(img, id, { ...opts, animated: false });
+    } else {
+      img.removeAttribute("src");
+      img.classList.add("missing");
+    }
+  }
+
+  function el(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v == null || v === false) continue;
+      if (k === "class") node.className = v;
+      else if (k === "style") node.style.cssText = v;
+      else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+      else if (k === "dataset") Object.assign(node.dataset, v);
+      else node.setAttribute(k, v === true ? "" : v);
+    }
+    for (const c of children.flat()) if (c != null && c !== false) node.append(c.nodeType ? c : document.createTextNode(String(c)));
+    return node;
+  }
+
+  return { fmtTokens, ago, agentInfo, STATUS, sprite, setSprite, el };
+})();

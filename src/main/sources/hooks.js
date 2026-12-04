@@ -1,0 +1,199 @@
+"use strict";
+// Receives Claude Code and Codex hook events for sessions run outside T3 (terminals, IDEs).
+// The hook script (assets/hook.sh) POSTs the hook's stdin JSON here with a few env values.
+// Events from T3-hosted agents carry T3CODE_THREAD_ID; they only enrich the T3 row.
+
+const http = require("node:http");
+const path = require("node:path");
+const os = require("node:os");
+const { EventEmitter } = require("node:events");
+
+const MAX_BODY = 256 * 1024;
+const STALE_MS = 3 * 3600 * 1000;
+
+const TERMINAL_NAMES = {
+  "com.apple.Terminal": "Terminal",
+  "com.googlecode.iterm2": "iTerm",
+  "com.mitchellh.ghostty": "Ghostty",
+  "com.microsoft.VSCode": "VS Code",
+  "com.todesktop.230313mzl4w4u92": "Cursor",
+  "dev.warp.Warp-Stable": "Warp",
+  "net.kovidgoyal.kitty": "kitty",
+  "com.github.wez.wezterm": "WezTerm",
+  "dev.zed.Zed": "Zed",
+};
+
+function statusFor(agent, event, payload) {
+  switch (event) {
+    case "SessionStart":
+      return "idle";
+    case "UserPromptSubmit":
+    case "PreToolUse":
+    case "PostToolUse":
+    case "SubagentStart":
+      return "working";
+    case "PermissionRequest":
+      return "waiting";
+    case "Notification":
+      // Claude: permission_prompt / elicitation need you; idle_prompt means it's done and waiting.
+      if (payload.notification_type === "idle_prompt") return "ready";
+      return "waiting";
+    case "Stop":
+      return "ready";
+    case "StopFailure":
+      return "error";
+    default:
+      return null;
+  }
+}
+
+function toolDetail(payload) {
+  const name = payload.tool_name;
+  if (!name) return null;
+  const input = payload.tool_input ?? {};
+  const arg = input.command ?? input.file_path ?? input.path ?? input.pattern ?? input.url ?? input.description;
+  const short = typeof arg === "string" ? arg.replace(/\s+/g, " ").slice(0, 80) : "";
+  return short ? `${name}: ${short}` : name;
+}
+
+class HookSource extends EventEmitter {
+  constructor({ port, token, isT3Hosted }) {
+    super();
+    this.port = port;
+    this.token = token;
+    this.isT3Hosted = isT3Hosted ?? (() => false);
+    this.sessions = new Map();
+    this.t3Details = new Map(); // T3 thread id -> { detail, status, at }
+    this.server = null;
+    this.lastEventAt = null;
+  }
+
+  start() {
+    this.server = http.createServer((req, res) => this.#handle(req, res));
+    this.server.on("error", (err) => this.emit("error", err));
+    this.server.listen(this.port, "127.0.0.1");
+    this.sweeper = setInterval(() => this.#sweep(), 60_000);
+  }
+
+  stop() {
+    clearInterval(this.sweeper);
+    this.server?.close();
+  }
+
+  #handle(req, res) {
+    const url = new URL(req.url, "http://127.0.0.1");
+    if (req.method !== "POST" || url.pathname !== "/hook" || req.headers["x-pokepets-token"] !== this.token) {
+      res.writeHead(404).end();
+      return;
+    }
+    let size = 0;
+    const chunks = [];
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > MAX_BODY) req.destroy();
+      else chunks.push(c);
+    });
+    req.on("end", () => {
+      res.writeHead(204).end();
+      let payload = {};
+      try {
+        payload = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+      } catch {
+        return;
+      }
+      this.ingest({
+        agent: url.searchParams.get("agent") === "codex" ? "codex" : "claude",
+        payload,
+        env: {
+          t3ThreadId: req.headers["x-t3-thread"] || "",
+          bundleId: req.headers["x-bundle-id"] || "",
+          termProgram: req.headers["x-term-program"] || "",
+          codexHome: req.headers["x-codex-home"] || "",
+        },
+      });
+    });
+  }
+
+  /** Exposed for tests. */
+  ingest({ agent, payload, env }) {
+    const event = payload.hook_event_name;
+    if (typeof event !== "string") return;
+    this.lastEventAt = Date.now();
+    const status = statusFor(agent, event, payload);
+    const detail =
+      toolDetail(payload) ??
+      (typeof payload.last_assistant_message === "string" ? payload.last_assistant_message.slice(0, 280) : null);
+
+    if (env.t3ThreadId) {
+      this.t3Details.set(env.t3ThreadId, { detail, status, at: Date.now() });
+      this.emit("change");
+      return;
+    }
+    if (this.isT3Hosted(env)) return; // T3's database already lists it
+
+    const sessionId = String(payload.session_id || "");
+    if (!sessionId) return;
+    const id = `${agent}:${sessionId}`;
+    if (event === "SessionEnd") {
+      this.sessions.delete(id);
+      this.emit("change");
+      return;
+    }
+    const now = Date.now();
+    const cwd = typeof payload.cwd === "string" ? payload.cwd : "";
+    const prev = this.sessions.get(id);
+    const prompt = event === "UserPromptSubmit" && typeof payload.prompt === "string" ? payload.prompt : null;
+    const bundleId = env.bundleId || prev?.open?.bundleId || "";
+    const session = {
+      id,
+      source: agent,
+      agent,
+      title: prompt ? prompt.replace(/\s+/g, " ").slice(0, 90) : (prev?.title ?? `${agent === "codex" ? "Codex" : "Claude"} session`),
+      project: path.basename(cwd) || prev?.project || "",
+      cwd: cwd || prev?.cwd || null,
+      status: status ?? prev?.status ?? "idle",
+      detail: detail ?? prev?.detail ?? null,
+      startedAt: prev?.startedAt ?? now,
+      updatedAt: now,
+      finishedAt: status === "ready" ? now : null,
+      subagent: false,
+      parentId: null,
+      reviewKey: status === "ready" ? `${id}:${now}` : prev?.reviewKey ?? null,
+      host: TERMINAL_NAMES[bundleId] || env.termProgram || "Terminal",
+      open: bundleId ? { kind: "app", bundleId } : { kind: "none" },
+    };
+    if (prompt || status === "working") session.reviewKey = null;
+    this.sessions.set(id, session);
+    this.emit("change");
+  }
+
+  list() {
+    return [...this.sessions.values()];
+  }
+
+  t3Detail(threadId) {
+    const d = this.t3Details.get(threadId);
+    return d && Date.now() - d.at < 10 * 60_000 ? d : null;
+  }
+
+  #sweep() {
+    const cutoff = Date.now() - STALE_MS;
+    let changed = false;
+    for (const [id, s] of this.sessions) {
+      if (s.updatedAt < cutoff) {
+        this.sessions.delete(id);
+        changed = true;
+      }
+    }
+    for (const [id, d] of this.t3Details) if (d.at < cutoff) this.t3Details.delete(id);
+    if (changed) this.emit("change");
+  }
+}
+
+/** T3 runs Codex with CODEX_HOME inside ~/.t3; its own bundle id identifies T3-launched Claude. */
+function defaultIsT3Hosted(env) {
+  const t3Home = path.join(os.homedir(), ".t3");
+  return env.bundleId === "com.t3tools.t3code" || (env.codexHome && env.codexHome.startsWith(t3Home));
+}
+
+module.exports = { HookSource, statusFor, defaultIsT3Hosted };

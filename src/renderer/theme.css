@@ -1,0 +1,55 @@
+:root {
+  color-scheme: light dark;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --fg: #1d1d1f;
+  --fg-2: rgba(29, 29, 31, 0.62);
+  --muted: rgba(29, 29, 31, 0.4);
+  --line: rgba(0, 0, 0, 0.08);
+  --card: rgba(255, 255, 255, 0.72);
+  --card-hover: rgba(255, 255, 255, 0.95);
+  --chip: rgba(0, 0, 0, 0.05);
+  --bubble-bg: rgba(255, 255, 255, 0.96);
+  --accent: #e3350d;
+  --blue: #2f7cf6;
+  --amber: #f59e0b;
+  --green: #22a559;
+  --red: #e5484d;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fg: #f5f5f7;
+    --fg-2: rgba(245, 245, 247, 0.66);
+    --muted: rgba(245, 245, 247, 0.4);
+    --line: rgba(255, 255, 255, 0.09);
+    --card: rgba(255, 255, 255, 0.06);
+    --card-hover: rgba(255, 255, 255, 0.12);
+    --chip: rgba(255, 255, 255, 0.08);
+    --bubble-bg: rgba(40, 40, 44, 0.96);
+  }
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--font);
+  font-size: 13px;
+  color: var(--fg);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  cursor: default;
+}
+button {
+  font: inherit;
+  color: inherit;
+}
+img.sprite-px,
+#sprite,
+#wild {
+  image-rendering: pixelated;
+}
+.hidden {
+  display: none !important;
+}

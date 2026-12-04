@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src file: data:;" />
+    <link rel="stylesheet" href="theme.css" />
+    <link rel="stylesheet" href="pet.css" />
+  </head>
+  <body>
+    <div id="root">
+      <button id="bubble" class="bubble hidden" type="button">
+        <span class="bubble-dot"></span>
+        <span class="bubble-text"><b id="bubble-title"></b><span id="bubble-sub"></span></span>
+      </button>
+      <div id="stage">
+        <div id="shadow"></div>
+        <img id="wild" class="hidden" alt="" draggable="false" />
+        <div id="ball" class="hidden"></div>
+        <img id="sprite" alt="" draggable="false" />
+        <div id="badge" class="hidden"></div>
+        <div id="float" class="hidden"></div>
+      </div>
+    </div>
+    <script src="common.js"></script>
+    <script src="pet.js"></script>
+  </body>
+</html>
