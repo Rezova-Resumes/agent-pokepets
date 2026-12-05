@@ -22,7 +22,9 @@ Tokens are counted the way T3 Code's usage page counts them: fresh input + cache
 
 ## Use
 
-- Click the pet for the agent list, party and settings. Drag it anywhere. Control-Option-P hides or shows it.
+- Thread cards stack above the pet, like ChatGPT pets: working (spinner), needs you (amber), ready for review (green check). Click a card to open the thread; hover a finished one for × to dismiss. Hover the pet to see up to 6.
+- Near the top of the screen the cards flip below the pet.
+- Click the pet for the agent list, party and settings. Drag it anywhere; it lifts, tilts with your motion, and lands with a bounce. Control-Option-P hides or shows it.
 - Click the menu-bar Poké Ball for the same panel; right-click for the menu.
 
 ## Develop

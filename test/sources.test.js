@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { stripHandlers, withOurHooks, withoutOurHooks } = require("../src/main/hooks-install");
-const { HookSource } = require("../src/main/sources/hooks");
+const { HookSource, toolDetail } = require("../src/main/sources/hooks");
 const { mergeSessions, summarize } = require("../src/main/sessions");
 const { toSession } = require("../src/main/sources/t3");
 
@@ -60,7 +60,7 @@ test("hook events: terminal sessions get status; T3-hosted ones only enrich T3",
   assert.equal(h.list().length, 0);
   h.ingest({ agent: "codex", env: { ...env, t3ThreadId: "th1" }, payload: { hook_event_name: "PreToolUse", session_id: "z", tool_name: "Bash", tool_input: { command: "npm test" } } });
   assert.equal(h.list().length, 0);
-  assert.equal(h.t3Detail("th1").detail, "Bash: npm test");
+  assert.equal(h.t3Detail("th1").detail, "Running npm test");
 });
 
 test("T3 rows map to sessions with exact thread links", () => {
@@ -88,4 +88,11 @@ test("merge: reviewed and stale finished sessions drop out; waiting sorts first"
   assert.equal(summarize(out).mood, "waiting");
   const noSubs = mergeSessions({ t3, reviewed: {}, settings: { ...settings, showSubagents: false }, now });
   assert.ok(!noSubs.some((s) => s.id === "t3:f"));
+});
+
+test("tool calls read as short progress lines", () => {
+  assert.equal(toolDetail({ tool_name: "Edit", tool_input: { file_path: "/a/b/main.js" } }), "Editing main.js");
+  assert.equal(toolDetail({ tool_name: "mcp__t3-code__request_secret", tool_input: {} }), "Using request secret (t3 code)");
+  assert.equal(toolDetail({ tool_name: "exec_command", tool_input: { cmd: "git status" } }), "Running git status");
+  assert.equal(toolDetail({ tool_name: "Grep", tool_input: { pattern: "foo" } }), "Searching for foo");
 });

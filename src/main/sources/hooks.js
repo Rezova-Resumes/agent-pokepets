@@ -48,13 +48,31 @@ function statusFor(agent, event, payload) {
   }
 }
 
+const base = (p) => String(p).split("/").filter(Boolean).pop() || String(p);
+const clip = (t, n = 70) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+
+/** A short progress line for the current tool call, like "Running npm test". */
 function toolDetail(payload) {
-  const name = payload.tool_name;
+  const name = String(payload.tool_name || "");
   if (!name) return null;
   const input = payload.tool_input ?? {};
-  const arg = input.command ?? input.file_path ?? input.path ?? input.pattern ?? input.url ?? input.description;
-  const short = typeof arg === "string" ? arg.replace(/\s+/g, " ").slice(0, 80) : "";
-  return short ? `${name}: ${short}` : name;
+  const str = (v) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "");
+  const file = str(input.file_path ?? input.path ?? input.notebook_path);
+  const lower = name.toLowerCase();
+  if (["bash", "shell", "exec_command", "local_shell", "unified_exec", "write_stdin"].includes(lower)) {
+    const cmd = str(Array.isArray(input.command) ? input.command.join(" ") : input.command ?? input.cmd);
+    return cmd ? `Running ${clip(cmd)}` : "Running a command";
+  }
+  if (["edit", "multiedit", "write", "notebookedit", "apply_patch"].includes(lower)) return file ? `Editing ${base(file)}` : "Editing files";
+  if (lower === "read") return file ? `Reading ${base(file)}` : "Reading files";
+  if (["grep", "glob", "ls", "search"].includes(lower)) return `Searching${str(input.pattern) ? ` for ${clip(str(input.pattern), 40)}` : ""}`;
+  if (lower === "webfetch") return `Reading ${clip(str(input.url).replace(/^https?:\/\//, ""), 50) || "a web page"}`;
+  if (lower === "websearch" || lower === "web_search") return `Searching the web${str(input.query) ? ` for ${clip(str(input.query), 40)}` : ""}`;
+  if (lower === "task" || lower === "agent") return str(input.description) ? `Delegating: ${clip(str(input.description), 50)}` : "Running a subagent";
+  if (lower === "todowrite" || lower === "update_plan") return "Updating its plan";
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
+  if (mcp) return `Using ${mcp[2].replace(/[_-]+/g, " ")} (${mcp[1].replace(/[_-]+/g, " ")})`;
+  return `Using ${name.replace(/[_-]+/g, " ")}`;
 }
 
 class HookSource extends EventEmitter {
@@ -203,4 +221,4 @@ function defaultIsT3Hosted(env) {
   return env.bundleId === "com.t3tools.t3code" || (env.codexHome && env.codexHome.startsWith(t3Home));
 }
 
-module.exports = { HookSource, statusFor, defaultIsT3Hosted };
+module.exports = { HookSource, statusFor, defaultIsT3Hosted, toolDetail };

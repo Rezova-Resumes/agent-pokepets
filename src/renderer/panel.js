@@ -302,14 +302,15 @@ function renderSettings() {
       field("Size", null, seg(s.petSize, [["small", "S"], ["medium", "M"], ["large", "L"]], (v) => set({ petSize: v }))),
       field(
         "Motion",
-        s.animation === "calm" ? "Gentle bob while agents work" : s.animation === "still" ? "No movement" : "Animated sprite while working",
+        s.animation === "calm" ? "Light motion; animates on hover and drag" : s.animation === "still" ? "No movement" : "Also animated while agents work",
         seg(s.animation, [["still", "Still"], ["calm", "Calm"], ["lively", "Lively"]], (v) => set({ animation: v })),
       ),
       field(
-        "Speech bubbles",
-        s.bubbles === "important" ? "When an agent needs you or finishes" : s.bubbles === "all" ? "Also while agents work" : "Never",
-        seg(s.bubbles, [["off", "Off"], ["important", "Important"], ["all", "All"]], (v) => set({ bubbles: v })),
+        "Thread cards",
+        s.tray === "always" ? "Above the pet; hover to see more" : s.tray === "hover" ? "Only while you hover the pet" : "Hidden; the pet shows a status dot",
+        seg(s.tray, [["always", "Always"], ["hover", "On hover"], ["off", "Off"]], (v) => set({ tray: v })),
       ),
+      field("Cards shown", "Before hovering (up to 6)", numberField(s.trayMax, { min: 1, step: 1, onchange: (v) => set({ trayMax: v }) })),
     ),
     el("div", { class: "settings-title" }, "Agents"),
     el(

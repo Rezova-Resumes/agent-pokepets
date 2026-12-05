@@ -29,7 +29,8 @@ const RENDERER = path.join(__dirname, "..", "renderer");
 const DEFAULT_SETTINGS = {
   petSize: "medium",
   animation: "calm",
-  bubbles: "important",
+  tray: "always",
+  trayMax: 3,
   showSubagents: true,
   sources: { t3: true, claude: true, codex: true },
   readyRetentionMin: 60,
@@ -38,9 +39,14 @@ const DEFAULT_SETTINGS = {
   notifications: false,
   launchAtLogin: false,
   petVisible: true,
-  petPosition: null,
+  petAnchor: null,
 };
-const PET_SIZES = { small: { w: 230, h: 176 }, medium: { w: 250, h: 214 }, large: { w: 290, h: 280 } };
+// The pet window is a transparent canvas holding the pet plus its thread cards.
+// `petAnchor` is the bottom-centre of the pet in screen points; the window is placed around it.
+const PET_STAGE = { small: 96, medium: 128, large: 192 };
+const PET_WIN_W = 340;
+const TRAY_SPACE = 340; // room for the expanded card stack
+const PET_PAD = 8;
 
 let settingsStore, gameStore, usageStore, uiStore;
 let tracker, t3, hooks, sprites;
@@ -51,6 +57,7 @@ let sessions = [];
 let lastStatuses = new Map();
 let broadcastTimer = null;
 let drag = null;
+let petLayout = null; // { placement, petX, stage, bounds }
 
 const settings = () => settingsStore.data;
 
@@ -114,6 +121,7 @@ function view() {
       hooks: safeHookStatus(),
     },
     debug: DEBUG,
+    layout: petLayout,
   };
 }
 
@@ -231,22 +239,45 @@ function clearFinished() {
 
 // ---------- windows ----------
 
-function petBounds() {
-  const size = PET_SIZES[settings().petSize] ?? PET_SIZES.medium;
-  const pos = settings().petPosition;
-  const area = screen.getPrimaryDisplay().workArea;
-  let x = pos?.x ?? area.x + area.width - size.w - 24;
-  let y = pos?.y ?? area.y + area.height - size.h - 24;
-  // Keep it on a connected display.
-  const visible = screen.getAllDisplays().some((d) => {
-    const a = d.workArea;
-    return x + size.w / 2 >= a.x && x + size.w / 2 <= a.x + a.width && y + size.h / 2 >= a.y && y + size.h / 2 <= a.y + a.height;
-  });
-  if (!visible) {
-    x = area.x + area.width - size.w - 24;
-    y = area.y + area.height - size.h - 24;
+const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+
+function defaultAnchor() {
+  const a = screen.getPrimaryDisplay().workArea;
+  return { x: a.x + a.width - 110, y: a.y + a.height - 16 };
+}
+
+/** Places the window so the pet sits at `anchor`, with cards above it (or below near the top). */
+function computePetLayout(anchor) {
+  const stage = PET_STAGE[settings().petSize] ?? PET_STAGE.medium;
+  const w = PET_WIN_W;
+  const h = stage + PET_PAD * 2 + TRAY_SPACE;
+  const want = anchor ?? defaultAnchor();
+  const display = screen.getDisplayNearestPoint({ x: Math.round(want.x), y: Math.round(want.y) });
+  const a = display.workArea;
+  const ax = clamp(want.x, a.x + stage / 2, a.x + a.width - stage / 2);
+  const ay = clamp(want.y, a.y + stage, a.y + a.height);
+  const placement = ay - (h - PET_PAD) >= a.y ? "above" : "below";
+  const x = Math.round(clamp(ax - w / 2, a.x, a.x + a.width - w));
+  const y = Math.round(placement === "above" ? ay + PET_PAD - h : ay - stage - PET_PAD);
+  return { placement, petX: Math.round(ax - x), stage, anchor: { x: ax, y: ay }, bounds: { x, y, width: w, height: h } };
+}
+
+/** The pet's own rectangle on screen (used to anchor the panel). */
+function petRect() {
+  if (!petWin || !petLayout) return null;
+  const [x, y] = petWin.getPosition();
+  const { stage, petX, placement, bounds } = petLayout;
+  const top = placement === "above" ? y + bounds.height - PET_PAD - stage : y + PET_PAD;
+  return { x: x + petX - stage / 2, y: top, width: stage, height: stage };
+}
+
+function applyPetLayout(anchor = settings().petAnchor) {
+  petLayout = computePetLayout(anchor);
+  if (petWin) {
+    petWin.setBounds(petLayout.bounds);
+    petWin.webContents.send("pet-layout", petLayout);
   }
-  return { x: Math.round(x), y: Math.round(y), width: size.w, height: size.h };
+  return petLayout;
 }
 
 const webPrefs = () => ({
@@ -258,8 +289,9 @@ const webPrefs = () => ({
 });
 
 function createPet() {
+  petLayout = computePetLayout(settings().petAnchor);
   petWin = new BrowserWindow({
-    ...petBounds(),
+    ...petLayout.bounds,
     frame: false,
     transparent: true,
     resizable: false,
@@ -276,6 +308,7 @@ function createPet() {
   petWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   petWin.setIgnoreMouseEvents(true, { forward: true });
   petWin.loadFile(path.join(RENDERER, "pet.html"));
+  petWin.webContents.on("did-finish-load", () => petWin?.webContents.send("pet-layout", petLayout));
   petWin.once("ready-to-show", () => {
     if (settings().petVisible) petWin.showInactive();
   });
@@ -307,16 +340,21 @@ function createPanel() {
   panelWin.on("closed", () => (panelWin = null));
 }
 
-function placePanel(anchor) {
+function placePanel(anchor, { beside = false } = {}) {
   const { width, height } = panelWin.getBounds();
-  const display = screen.getDisplayMatching(anchor);
-  const a = display.workArea;
-  // Prefer above the anchor, then below; align horizontally to its centre.
-  let x = Math.round(anchor.x + anchor.width / 2 - width / 2);
-  let y = anchor.y - height - 8;
-  if (y < a.y) y = anchor.y + anchor.height + 8;
-  x = Math.min(Math.max(x, a.x + 8), a.x + a.width - width - 8);
-  y = Math.min(Math.max(y, a.y + 8), a.y + a.height - height - 8);
+  const a = screen.getDisplayMatching(anchor).workArea;
+  let x;
+  let y;
+  if (beside) {
+    // Next to the pet so its cards stay visible: left if there's room, else right.
+    x = anchor.x - width - 12 >= a.x ? anchor.x - width - 12 : anchor.x + anchor.width + 12;
+    y = anchor.y + anchor.height - height;
+  } else {
+    x = anchor.x + anchor.width / 2 - width / 2;
+    y = anchor.y - height - 8 >= a.y ? anchor.y - height - 8 : anchor.y + anchor.height + 8;
+  }
+  x = clamp(Math.round(x), a.x + 8, a.x + a.width - width - 8);
+  y = clamp(Math.round(y), a.y + 8, a.y + a.height - height - 8);
   panelWin.setPosition(x, y);
 }
 
@@ -326,8 +364,9 @@ function togglePanel(anchor, tab) {
     panelWin.hide();
     return;
   }
-  const a = anchor ?? (petWin?.isVisible() ? petWin.getBounds() : tray?.getBounds());
-  if (a) placePanel(a);
+  const fromPet = !anchor && petWin?.isVisible();
+  const a = anchor ?? (fromPet ? petRect() : tray?.getBounds());
+  if (a) placePanel(a, { beside: fromPet });
   if (tab) panelWin.webContents.send("panel-tab", tab);
   panelWin.show();
   app.focus({ steal: true });
@@ -423,6 +462,10 @@ function registerIpc() {
   handle("toggle-panel", (tab) => togglePanel(undefined, tab));
   handle("hide-panel", () => panelWin?.hide());
   handle("set-pet-visible", (v) => setPetVisible(Boolean(v)));
+  handle("debug-cursor", (pt) => {
+    if (!DEBUG) throw new Error("debug only");
+    debugCursor = pt && Number.isFinite(pt.x) && Number.isFinite(pt.y) ? { x: pt.x, y: pt.y } : null;
+  });
   handle("debug-add-tokens", (n) => {
     if (!DEBUG) throw new Error("debug only");
     applyTokens(Number(n));
@@ -431,33 +474,60 @@ function registerIpc() {
   // Pet window pointer handling: click-through except over the pet and bubble.
   ipcMain.on("pet-hover", (_e, over) => petWin?.setIgnoreMouseEvents(!over, { forward: true }));
   ipcMain.on("pet-drag-start", () => {
-    if (!petWin) return;
-    const c = screen.getCursorScreenPoint();
-    const [x, y] = petWin.getPosition();
-    drag = { cx: c.x, cy: c.y, x, y, moved: false };
+    if (!petWin || drag) return;
+    const c = cursorPoint();
+    petWin.setIgnoreMouseEvents(false);
+    drag = { cx: c.x, cy: c.y, anchor: { ...petLayout.anchor }, moved: false, last: c, lastAt: Date.now(), vx: 0, vy: 0 };
+    drag.timer = setInterval(dragTick, 16);
   });
-  ipcMain.on("pet-drag-move", () => {
-    if (!drag || !petWin) return;
-    const c = screen.getCursorScreenPoint();
-    const dx = c.x - drag.cx;
-    const dy = c.y - drag.cy;
-    if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+  ipcMain.on("pet-drag-end", (_e, what) => endDrag(what));
+}
+
+let debugCursor = null; // POKEPETS_DEBUG only: lets tests drive a drag without real mouse input
+const cursorPoint = () => debugCursor ?? screen.getCursorScreenPoint();
+
+function dragTick() {
+  if (!drag || !petWin) return;
+  const c = cursorPoint();
+  const dx = c.x - drag.cx;
+  const dy = c.y - drag.cy;
+  if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+  if (!drag.moved) {
     drag.moved = true;
-    petWin.setPosition(drag.x + dx, drag.y + dy);
-  });
-  ipcMain.on("pet-drag-end", (_e, what) => {
-    const d = drag;
-    drag = null;
-    if (!petWin) return;
-    if (d?.moved) {
-      const [x, y] = petWin.getPosition();
-      settingsStore.data.petPosition = { x, y };
-      settingsStore.saveSoon();
-      return;
-    }
-    if (what?.sessionId) openSession(String(what.sessionId));
-    else togglePanel(petWin.getBounds());
-  });
+    petWin.webContents.send("pet-drag", { phase: "start" });
+  }
+  // Move the pet, not the window: re-place the window around it so the cards can flip below
+  // the pet near the top of the screen instead of the window hitting the menu bar.
+  const prev = petLayout;
+  petLayout = computePetLayout({ x: drag.anchor.x + dx, y: drag.anchor.y + dy });
+  petWin.setBounds(petLayout.bounds);
+  if (prev.placement !== petLayout.placement || prev.petX !== petLayout.petX) petWin.webContents.send("pet-layout", petLayout);
+  // Smoothed velocity (points per tick) drives the tilt and facing in the renderer.
+  const now = Date.now();
+  const dt = Math.max(8, now - drag.lastAt);
+  const k = 0.35;
+  drag.vx = drag.vx * (1 - k) + ((c.x - drag.last.x) / dt) * 16 * k;
+  drag.vy = drag.vy * (1 - k) + ((c.y - drag.last.y) / dt) * 16 * k;
+  drag.last = c;
+  drag.lastAt = now;
+  petWin.webContents.send("pet-drag", { phase: "move", vx: drag.vx, vy: drag.vy });
+}
+
+function endDrag(what) {
+  const d = drag;
+  if (!d) return;
+  clearInterval(d.timer);
+  drag = null;
+  if (!petWin) return;
+  if (d.moved) {
+    settingsStore.data.petAnchor = petLayout.anchor;
+    settingsStore.saveSoon();
+    petWin.webContents.send("pet-drag", { phase: "end" });
+    return;
+  }
+  petWin.webContents.send("pet-drag", { phase: "cancel" });
+  if (what?.sessionId) openSession(String(what.sessionId));
+  else togglePanel();
 }
 
 function applySettings(patch) {
@@ -469,9 +539,10 @@ function applySettings(patch) {
   next.encounterEvery = Math.max(1_000_000, Math.round(Number(next.encounterEvery) || DEFAULT_SETTINGS.encounterEvery));
   next.tokensPerXp = Math.max(100, Math.round(Number(next.tokensPerXp) || DEFAULT_SETTINGS.tokensPerXp));
   next.readyRetentionMin = Math.max(5, Math.min(24 * 60, Math.round(Number(next.readyRetentionMin) || 60)));
-  if (!PET_SIZES[next.petSize]) next.petSize = "medium";
+  if (!PET_STAGE[next.petSize]) next.petSize = "medium";
   if (!["still", "calm", "lively"].includes(next.animation)) next.animation = "calm";
-  if (!["off", "important", "all"].includes(next.bubbles)) next.bubbles = "important";
+  if (!["always", "hover", "off"].includes(next.tray)) next.tray = "always";
+  next.trayMax = clamp(Math.round(Number(next.trayMax) || 3), 1, 6);
 
   if (next.encounterEvery !== s.encounterEvery) {
     game.retargetEncounters(gameStore.data, s.encounterEvery, next.encounterEvery);
@@ -479,7 +550,7 @@ function applySettings(patch) {
   }
   settingsStore.data = next;
   settingsStore.save();
-  if (next.petSize !== s.petSize && petWin) petWin.setBounds(petBounds());
+  if (next.petSize !== s.petSize && petWin) applyPetLayout();
   if (next.launchAtLogin !== s.launchAtLogin) app.setLoginItemSettings({ openAtLogin: Boolean(next.launchAtLogin) });
   if (next.petVisible !== s.petVisible) setPetVisible(next.petVisible);
   t3.recentMinutes = next.readyRetentionMin;
@@ -524,6 +595,8 @@ app.whenReady().then(async () => {
   createPet();
   createPanel();
   globalShortcut.register("Control+Alt+P", () => setPetVisible(!settings().petVisible));
+  screen.on("display-metrics-changed", () => applyPetLayout());
+  screen.on("display-removed", () => applyPetLayout());
 
   await tracker.start();
   const g = gameStore.data;
@@ -531,7 +604,7 @@ app.whenReady().then(async () => {
   sprites.prefetch([...game.STARTERS, ...owned], new Set(g.pets.filter((p) => p.shiny).map((p) => p.speciesId))).catch(() => {});
   setInterval(refreshSessions, 30_000); // expire finished sessions on time
   broadcast();
-  if (g.pets.length === 0) setTimeout(() => togglePanel(petWin?.getBounds()), 900);
+  if (g.pets.length === 0) setTimeout(() => togglePanel(), 900);
 });
 
 app.on("will-quit", () => {

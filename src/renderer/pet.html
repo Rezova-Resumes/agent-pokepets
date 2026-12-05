@@ -7,16 +7,20 @@
     <link rel="stylesheet" href="pet.css" />
   </head>
   <body>
-    <div id="root">
-      <button id="bubble" class="bubble hidden" type="button">
-        <span class="bubble-dot"></span>
-        <span class="bubble-text"><b id="bubble-title"></b><span id="bubble-sub"></span></span>
-      </button>
+    <div id="root" data-placement="above">
+      <div id="tray">
+        <div id="cards"></div>
+        <button id="more" class="more hidden" type="button"></button>
+      </div>
       <div id="stage">
         <div id="shadow"></div>
         <img id="wild" class="hidden" alt="" draggable="false" />
         <div id="ball" class="hidden"></div>
-        <div id="sprite-wrap"><img id="sprite" alt="" draggable="false" /></div>
+        <div id="sprite-wrap">
+          <div id="lift">
+            <div id="tilt"><img id="sprite" alt="" draggable="false" /></div>
+          </div>
+        </div>
         <div id="badge" class="hidden"></div>
         <div id="float" class="hidden"></div>
       </div>
