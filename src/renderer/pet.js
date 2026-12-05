@@ -193,8 +193,10 @@ function visibleItems() {
   const mode = state?.settings.tray ?? "always";
   const sessions = state?.sessions ?? [];
   let shown = [];
-  if (mode === "always") shown = sessions.slice(0, expanded ? EXPANDED_MAX : state.settings.trayMax ?? 3);
-  else if (mode === "hover" && expanded) shown = sessions.slice(0, EXPANDED_MAX);
+  // Encounter/evolution cards share the space, so the stack never outgrows the window.
+  const room = Math.max(1, EXPANDED_MAX - eventCards.length);
+  if (mode === "always") shown = sessions.slice(0, expanded ? room : Math.min(room, state.settings.trayMax ?? 3));
+  else if (mode === "hover" && expanded) shown = sessions.slice(0, room);
   const items = [...eventCards, ...shown.map(sessionItem)];
   return { items, hidden: sessions.length - shown.length, shownSessions: shown.length };
 }

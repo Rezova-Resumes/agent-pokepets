@@ -45,7 +45,7 @@ const DEFAULT_SETTINGS = {
 // `petAnchor` is the bottom-centre of the pet in screen points; the window is placed around it.
 const PET_STAGE = { small: 150, medium: 196, large: 240 };
 const PET_WIN_W = 340;
-const TRAY_SPACE = 340; // room for the expanded card stack
+const TRAY_SPACE = 360; // room for the expanded stack: 6 cards plus the "View all" chip
 const PET_PAD = 8;
 
 let settingsStore, gameStore, usageStore, uiStore;
