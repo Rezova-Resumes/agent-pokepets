@@ -48,6 +48,7 @@ let nextFidgetAt = Date.now() + 25_000;
 let wasSleeping = false;
 let nextGreetAt = 0;
 let nextBreathAt = Date.now() + 4000;
+let nextDeepBreathAt = Date.now() + 45_000 + Math.random() * 60_000;
 const cardEls = new Map(); // id -> element
 const itemsById = new Map();
 
@@ -189,12 +190,18 @@ function frameLoop(t) {
       nextHopAt = now + 2600;
       playOnce("Hop");
     }
-    // Calm: one slow breath every few seconds while awake.
+    // Calm: one slow idle cycle every few seconds while awake, and now and then (every
+    // 45–105 s, at random) a deep breath instead, for Pokémon that have one.
     const awake = activity() !== "idle" || now - lastActiveAt <= AWAKE_MS;
     if (motion() === "calm" && awake && !hoverPet && now > nextBreathAt) {
       nextBreathAt = now + 3500 + Math.random() * 2500;
-      const breath = pick("DeepBreath", "Idle");
-      if (breath) {
+      let breath = "Idle";
+      if (now > nextDeepBreathAt && actor.has("DeepBreath")) {
+        breath = "DeepBreath";
+        nextDeepBreathAt = now + 45_000 + Math.random() * 60_000;
+        nextBreathAt = now + 6000 + Math.random() * 3000; // a longer pause after it
+      }
+      if (actor.has(breath)) {
         oneShot = true;
         actor.play(breath, { row: 0, loop: false, restart: true, speed: breath === "Idle" ? 0.6 : 1, onDone: () => {
           oneShot = false;
