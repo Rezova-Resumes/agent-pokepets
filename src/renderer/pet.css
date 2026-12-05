@@ -428,9 +428,7 @@ body.dragging #hit {
 body.hover-pet #lift {
   transform: translateY(-3px) scale(1.06);
 }
-body.hover-pet:not(.dragging) #tilt {
-  transform: rotate(var(--lean, 0deg)) scaleX(var(--face, 1));
-}
+
 body.hover-pet #shadow {
   transform: translateX(-50%) scale(0.9);
 }

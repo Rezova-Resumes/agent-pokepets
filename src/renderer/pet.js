@@ -41,12 +41,12 @@ let skipFlip = false;
 let loadedKey = null;
 let oneShot = false; // a Hop/Hurt is playing; base animation resumes after it
 let lastActiveAt = Date.now();
-let cursorDir = 0;
 let glance = { row: 0, until: 0, next: Date.now() + 8000 };
 let nextHopAt = 0;
 let drag = { vx: 0, vy: 0, lastMoveAt: 0, row: 0, dist: 0, pendingRow: 0, pendingSince: 0 };
 let nextFidgetAt = Date.now() + 25_000;
 let wasSleeping = false;
+let nextGreetAt = 0;
 const cardEls = new Map(); // id -> element
 const itemsById = new Map();
 
@@ -132,8 +132,9 @@ function updateAnim() {
     return;
   }
   if (hoverPet) {
-    // Look at the cursor, standing still.
-    actor.play("Idle", { row: cursorDir, still: true, frame: 0 });
+    // Stand still facing you. (Turning to follow the cursor looked jittery: each direction's
+    // pose has a different outline, so the sprite shifted as it turned.)
+    actor.play("Idle", { row: 0, still: true, frame: 0 });
     return;
   }
   const sleeping = !(mood === "working" || mood === "waiting") && now - lastActiveAt > AWAKE_MS && actor.has("Sleep");
@@ -599,7 +600,14 @@ function setHover(pet, any) {
   if (pet !== hoverPet) {
     hoverPet = pet;
     body.classList.toggle("hover-pet", pet);
-    if (pet) lastActiveAt = Date.now(); // wake up
+    if (pet) {
+      lastActiveAt = Date.now(); // wake up
+      // Greet once when you arrive, not on every twitch of the mouse.
+      if (Date.now() > nextGreetAt && !dragging && !pressing) {
+        nextGreetAt = Date.now() + 8000;
+        if (actor.has("Nod")) playOnce("Nod");
+      }
+    }
     updateAnim();
   }
   // Hovering the pet unfolds the stack; the cards keep it open but don't unfold it, so the
@@ -614,19 +622,7 @@ document.addEventListener("mousemove", (ev) => {
   const onPet = Boolean(t?.closest("#hit") || t?.closest("#wild"));
   const onTray = Boolean(t?.closest(".card:not(.leave)") || t?.closest("#more"));
   setHover(onPet, onPet || onTray);
-  if (onPet || onTray) {
-    // Look at the cursor: toward the cards above, or left/right across its body.
-    const r = hit.getBoundingClientRect();
-    const dx = ev.clientX - (r.left + r.width / 2);
-    const dy = ev.clientY - (r.top + r.height * 0.45);
-    const dir = hoverRow(dx, dy, r.width, r.height);
-    if (dir !== cursorDir) {
-      cursorDir = dir;
-      if (hoverPet) updateAnim();
-    }
-    const rel = Math.max(-1, Math.min(1, dx / (r.width / 2)));
-    body.style.setProperty("--lean", `${(rel * 3).toFixed(2)}deg`);
-  }
+  // (No cursor tracking: the pet stays put while the pointer moves over it.)
 });
 document.addEventListener("mouseleave", () => {
   if (!pressing && !dragging) setHover(false, false);
@@ -651,7 +647,7 @@ hit.addEventListener("lostpointercapture", release);
 api.onPetDrag((d) => {
   if (d.phase === "start") {
     drag.dist = 0;
-    drag.row = cursorDir || 0;
+    drag.row = 0;
     dragging = true;
     oneShot = false;
     lastActiveAt = Date.now();

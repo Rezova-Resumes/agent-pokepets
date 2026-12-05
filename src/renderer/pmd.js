@@ -8,7 +8,7 @@ window.PmdActor = (() => {
   const metaCache = new Map();
   // Loaded after Idle. Only the first row of names exists for every Pokémon; the rest are
   // used when present (Pose, Pain, Wake) and fall back otherwise.
-  const EXTRA = ["Walk", "Sleep", "Hop", "Hurt", "Charge", "Attack", "Pose", "Pain", "Wake"];
+  const EXTRA = ["Walk", "Sleep", "Hop", "Hurt", "Charge", "Attack", "Pose", "Pain", "Wake", "Nod"];
 
   function loadMeta(id, anim, shiny) {
     const key = `${id}:${anim}:${shiny ? 1 : 0}`;
