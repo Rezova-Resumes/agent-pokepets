@@ -6,11 +6,10 @@ const api = window.pokepets;
 const $ = (id) => document.getElementById(id);
 const body = document.body;
 const root = $("root");
-const sprite = $("sprite"); // animated GIF
-const still = $("still"); // first frame of the same GIF, so both are the same size
 const bounce = $("bounce");
-const walkEl = $("walk");
 const hit = $("hit");
+const actor = new PmdActor.Actor($("pmd"));
+const wildActor = new PmdActor.Actor($("wild-pmd"));
 const badge = $("badge");
 const cardsEl = $("cards");
 const moreEl = $("more");
@@ -18,9 +17,10 @@ const moreEl = $("more");
 const WIN_W = 340;
 const TRAY_W = 296;
 const EXPANDED_MAX = 6;
-// Multiples of 0.5 keep pixels crisp on 2× displays.
-const SCALE = { small: 1.5, medium: 2, large: 2.5 };
+// PMD sprites are small pixel art; whole-number scales keep them crisp.
+const SCALE = { small: 4, medium: 5, large: 6 };
 const STAGE = { small: 150, medium: 196, large: 240 };
+const AWAKE_MS = 60_000; // stay awake this long after agents stop, then nap
 
 let state = null;
 let layout = null;
@@ -39,8 +39,12 @@ let pressing = false;
 let faceTimer = null;
 let skipFlip = false;
 let loadedKey = null;
-let walk = null; // { meta, scale, row, frame, acc, raf, speed, lastMoveAt }
-const walkCache = new Map();
+let oneShot = false; // a Hop/Hurt is playing; base animation resumes after it
+let lastActiveAt = Date.now();
+let cursorDir = 0;
+let glance = { row: 0, until: 0, next: Date.now() + 8000 };
+let nextHopAt = 0;
+let drag = { vx: 0, vy: 0, lastMoveAt: 0, row: 0 };
 const cardEls = new Map(); // id -> element
 const itemsById = new Map();
 
@@ -58,131 +62,109 @@ function replay(el, cls, ms) {
   setTimeout(() => el.classList.remove(cls), ms);
 }
 
-function hop() {
-  if (motion() === "still") return;
-  replay(bounce, "hop", 600);
+function scaleFor(bodyH) {
+  const base = SCALE[state?.settings.petSize] ?? 5;
+  const maxH = (STAGE[state?.settings.petSize] ?? 196) - 34;
+  return Math.max(2, Math.min(base, Math.floor(maxH / bodyH)));
 }
 
-/** Loads the battle sprite: an animated GIF plus a canvas holding its first frame. */
+const fallbackUrl = (id, shiny) => () => PP.sprite(id, { animated: false, shiny });
+
 async function loadPetSprite(id, shiny) {
-  const key = `${id}:${shiny ? 1 : 0}:${pixelScale()}`;
+  const key = `${id}:${shiny ? 1 : 0}:${state?.settings.petSize}`;
   if (key === loadedKey) return;
   loadedKey = key;
-  const url = (await PP.sprite(id, { animated: true, shiny })) ?? (await PP.sprite(id, { animated: false, shiny }));
-  if (loadedKey !== key) return;
-  if (!url) {
-    still.classList.add("missing");
+  const box = await actor.setSpecies(id, shiny, scaleFor, fallbackUrl(id, shiny));
+  if (loadedKey !== key || !box) return;
+  root.style.setProperty("--sprite-w", `${box.w}px`);
+  root.style.setProperty("--sprite-h", `${box.h}px`);
+  updateAnim();
+}
+
+/** One-off animation (Hop on finish, Hurt on failure), then back to the base animation. */
+function playOnce(name, row = 0) {
+  if (motion() === "still" || dragging || !actor.has(name)) return;
+  oneShot = true;
+  actor.play(name, { row, loop: false, restart: true, onDone: () => {
+    oneShot = false;
+    updateAnim();
+  } });
+}
+
+function hop() {
+  lastActiveAt = Date.now();
+  playOnce("Hop");
+}
+
+/** Chooses the looping animation from what the agents are doing. */
+function updateAnim() {
+  if (!state || busy && !dragging) return;
+  const still = motion() === "still";
+  actor.freeze(still);
+  if (oneShot && !dragging) return;
+  const now = Date.now();
+  const mood = state.summary.mood;
+  if (mood === "working" || mood === "waiting") lastActiveAt = now;
+  if (dragging) {
+    const moving = now - drag.lastMoveAt < 140 && Math.hypot(drag.vx, drag.vy) > 0.6;
+    const speed = Math.min(2.2, Math.max(0.7, Math.hypot(drag.vx, drag.vy) / 5));
+    actor.play("Walk", { row: drag.row, speed: moving ? speed : 0 });
     return;
   }
-  await new Promise((resolve) => {
-    sprite.onload = resolve;
-    sprite.onerror = resolve;
-    sprite.src = url;
-    if (sprite.complete && sprite.naturalWidth) resolve();
-  });
-  if (loadedKey !== key || !sprite.naturalWidth) return;
-  const k = pixelScale();
-  const w = sprite.naturalWidth * k;
-  const h = sprite.naturalHeight * k;
-  still.width = sprite.naturalWidth;
-  still.height = sprite.naturalHeight;
-  const ctx = still.getContext("2d");
-  ctx.imageSmoothingEnabled = false;
-  ctx.clearRect(0, 0, still.width, still.height);
-  ctx.drawImage(sprite, 0, 0);
-  still.classList.remove("missing");
-  for (const el of [still, sprite]) {
-    el.style.width = `${w}px`;
-    el.style.height = `${h}px`;
+  if (hoverPet) {
+    actor.play("Idle", { row: cursorDir });
+    return;
   }
-  root.style.setProperty("--sprite-w", `${w}px`);
-  root.style.setProperty("--sprite-h", `${h}px`);
+  if (mood === "working") {
+    if (motion() === "lively") actor.play("Walk", { row: 0, speed: 0.8 });
+    else actor.play("Idle", { row: now < glance.until ? glance.row : 0 });
+    return;
+  }
+  if (mood === "waiting") {
+    actor.play("Idle", { row: 0 });
+    return;
+  }
+  // Nothing running: stay awake a while, then nap.
+  if (now - lastActiveAt > AWAKE_MS && actor.has("Sleep")) actor.play("Sleep", { row: 0 });
+  else actor.play("Idle", { row: 0 });
 }
 
 function renderSprite() {
-  if (busy || !state) return;
+  if (!state) return;
   const pet = equippedPet();
-  if (!pet) {
-    still.classList.add("missing");
-    return;
-  }
-  loadPetSprite(pet.speciesId, pet.shiny);
-  const mood = state.summary.mood;
-  const animated = motion() !== "still" && (hoverPet || dragging || (motion() === "lively" && (mood === "working" || mood === "waiting")));
-  body.classList.toggle("show-anim", animated);
+  if (!pet) return;
+  if (!busy) loadPetSprite(pet.speciesId, pet.shiny);
+  updateAnim();
 }
 
-// ---------- walking while dragged (PMD sheets: 8 direction rows) ----------
-
-async function walkMeta(id, shiny) {
-  const key = `${id}:${shiny ? 1 : 0}`;
-  if (!walkCache.has(key)) walkCache.set(key, api.walkSprite(id, { shiny }).catch(() => null));
-  return walkCache.get(key);
-}
-
-function walkScale(meta) {
-  const k = pixelScale() * 2.5;
-  const max = (STAGE[state.settings.petSize] ?? 196) * 1.1;
-  const fit = Math.floor((max / meta.fh) * 2) / 2;
-  return Math.max(1, Math.min(k, fit));
-}
-
-function drawWalk() {
-  const { meta, scale, row, frame } = walk;
-  const r = meta.rows[row] ?? meta.rows[0];
-  walkEl.style.width = `${meta.fw * scale}px`;
-  walkEl.style.height = `${meta.fh * scale}px`;
-  walkEl.style.left = `${-r.cx * scale}px`;
-  walkEl.style.bottom = `${-(meta.fh - 1 - r.foot) * scale}px`;
-  walkEl.style.backgroundSize = `${meta.sheetW * scale}px ${meta.sheetH * scale}px`;
-  walkEl.style.backgroundPosition = `${-frame * meta.fw * scale}px ${-row * meta.fh * scale}px`;
-}
-
-function walkLoop(t) {
-  if (!walk) return;
-  const dt = walk.last ? t - walk.last : 16;
-  walk.last = t;
-  const moving = Date.now() - walk.lastMoveAt < 140 && walk.speed > 0.5;
-  if (moving) {
-    // Durations are in 1/60 s; faster drags take faster steps.
-    walk.acc += (dt / (1000 / 60)) * Math.min(2.2, Math.max(0.7, walk.speed / 5));
-    while (walk.acc >= walk.meta.durations[walk.frame]) {
-      walk.acc -= walk.meta.durations[walk.frame];
-      walk.frame = (walk.frame + 1) % walk.meta.durations.length;
+let lastFrame = 0;
+function frameLoop(t) {
+  const dt = lastFrame ? Math.min(100, t - lastFrame) : 16;
+  lastFrame = t;
+  const now = Date.now();
+  if (state && !dragging && !oneShot && motion() !== "still") {
+    const mood = state.summary.mood;
+    // Working: glance around every so often.
+    if (mood === "working" && !hoverPet && now > glance.next) {
+      glance = { row: [1, 7, 2, 6][Math.floor(Math.random() * 4)], until: now + 1800, next: now + 7000 + Math.random() * 6000 };
+      updateAnim();
+    } else if (glance.until && now > glance.until) {
+      glance.until = 0;
+      updateAnim();
     }
-  } else if (walk.frame !== 0) {
-    walk.frame = 0;
-    walk.acc = 0;
+    // Needs you: hop now and then to get your attention.
+    if (mood === "waiting" && now > nextHopAt) {
+      nextHopAt = now + 2600;
+      playOnce("Hop");
+    }
   }
-  drawWalk();
-  walk.raf = requestAnimationFrame(walkLoop);
+  if (dragging) updateAnim();
+  actor.tick(dt);
+  if (!$("wild").classList.contains("hidden")) wildActor.tick(dt);
+  requestAnimationFrame(frameLoop);
 }
-
-async function startWalk() {
-  const pet = equippedPet();
-  if (!pet || motion() === "still") return;
-  const meta = await walkMeta(pet.speciesId, pet.shiny);
-  if (!meta || !dragging) return;
-  walkEl.style.backgroundImage = `url("${meta.url}")`;
-  walk = { meta, scale: walkScale(meta), row: walk?.row ?? 0, frame: 0, acc: 0, speed: 0, lastMoveAt: 0, last: 0 };
-  drawWalk();
-  walkEl.classList.remove("hidden");
-  body.classList.add("walking");
-  walk.raf = requestAnimationFrame(walkLoop);
-}
-
-function stopWalk() {
-  if (walk) cancelAnimationFrame(walk.raf);
-  walk = null;
-  walkEl.classList.add("hidden");
-  body.classList.remove("walking");
-}
-
-/** Screen motion → PMD row: Down, DownRight, Right, UpRight, Up, UpLeft, Left, DownLeft. */
-function directionRow(vx, vy) {
-  const deg = (Math.atan2(vy, vx) * 180) / Math.PI;
-  return (((Math.round((90 - deg) / 45) % 8) + 8) % 8);
-}
+requestAnimationFrame(frameLoop);
+setInterval(() => updateAnim(), 5000); // fall asleep on time
 
 // ---------- cards ----------
 
@@ -397,6 +379,10 @@ function detectTransitions() {
   for (const s of state.sessions) {
     const prev = lastStatus.get(s.id);
     if ((s.status === "ready" && prev && prev !== "ready") || (s.status === "waiting" && prev !== "waiting")) hop();
+    else if (s.status === "error" && prev && prev !== "error") {
+      lastActiveAt = Date.now();
+      playOnce("Hurt");
+    }
   }
   lastStatus = next;
 }
@@ -416,8 +402,6 @@ function applyLayout(l) {
 
 function render(next) {
   state = next;
-  const pet = state.game.pets.find((p) => p.uid === state.game.equippedUid);
-  if (pet && motion() !== "still") walkMeta(pet.speciesId, pet.shiny);
   body.dataset.size = state.settings.petSize;
   body.dataset.motion = state.settings.animation;
   body.dataset.mood = state.summary.mood;
@@ -433,7 +417,16 @@ async function playEncounter(e) {
   const wild = $("wild");
   const ball = $("ball");
   const still = motion() === "still";
-  await PP.setSprite(wild, e.speciesId, { animated: !still, shiny: e.shiny, pixelScale: pixelScale() * 0.75 });
+  lastActiveAt = Date.now();
+  const wbox = await wildActor.setSpecies(e.speciesId, e.shiny, scaleFor, fallbackUrl(e.speciesId, e.shiny));
+  // Face each other, spaced by the width of those sideways poses.
+  const left = root.dataset.side === "left";
+  const petRow = left ? 6 : 2;
+  const wildRow = left ? 2 : 6;
+  root.style.setProperty("--wild-off", `${Math.round(actor.halfWidth(petRow) + 12 + (wbox ? wildActor.halfWidth(wildRow) : 40))}px`);
+  wildActor.play("Idle", { row: wildRow });
+  wildActor.freeze(still);
+  actor.play("Idle", { row: petRow });
   const title = e.shiny ? `✨ A shiny ${e.name} appeared!` : `A wild ${e.name} appeared!`;
   const card = pushEventCard({ title, line: `Lv ${e.level}${e.shiny ? " · 1 in 20" : ""}`, action: "party" }, 4200);
   wild.classList.remove("hidden", "caught");
@@ -471,7 +464,6 @@ async function playEvolution(e) {
     await sleep(2600);
   }
   const pet = state.game.pets.find((p) => p.uid === e.uid);
-  body.classList.remove("show-anim");
   await loadPetSprite(e.toId, pet?.shiny);
   bounce.classList.remove("evolving");
   if (!still) {
@@ -481,6 +473,7 @@ async function playEvolution(e) {
   }
   removeEventCard(card);
   pushEventCard({ title: `${e.fromName} evolved into ${e.toName}!`, line: "Congratulations!", action: "party" }, 7000);
+  setTimeout(() => playOnce("Hop"), 200);
   await sleep(800);
 }
 
@@ -511,6 +504,7 @@ async function drain() {
   } finally {
     busy = false;
     renderSprite();
+    updateAnim();
   }
 }
 
@@ -534,7 +528,8 @@ function setHover(pet, any) {
   if (pet !== hoverPet) {
     hoverPet = pet;
     body.classList.toggle("hover-pet", pet);
-    renderSprite();
+    if (pet) lastActiveAt = Date.now(); // wake up
+    updateAnim();
   }
   setExpanded(pet || any);
 }
@@ -546,11 +541,18 @@ document.addEventListener("mousemove", (ev) => {
   const onPet = Boolean(t?.closest("#hit") || t?.closest("#wild"));
   const onTray = Boolean(t?.closest(".card:not(.leave)") || t?.closest("#more"));
   setHover(onPet, onPet || onTray);
-  if (onPet) {
-    // Lean a little toward the cursor.
+  if (onPet || onTray) {
+    // Look at the cursor: toward the cards above, or left/right across its body.
     const r = hit.getBoundingClientRect();
-    const rel = Math.max(-1, Math.min(1, (ev.clientX - (r.left + r.width / 2)) / (r.width / 2)));
-    body.style.setProperty("--lean", `${(rel * 5).toFixed(2)}deg`);
+    const dx = ev.clientX - (r.left + r.width / 2);
+    const dy = ev.clientY - (r.top + r.height * 0.45);
+    const dir = Math.abs(dx) < r.width * 0.18 && Math.abs(dy) < r.height * 0.3 ? 0 : PmdActor.rowFor(dx, dy);
+    if (dir !== cursorDir) {
+      cursorDir = dir;
+      if (hoverPet) updateAnim();
+    }
+    const rel = Math.max(-1, Math.min(1, dx / (r.width / 2)));
+    body.style.setProperty("--lean", `${(rel * 3).toFixed(2)}deg`);
   }
 });
 document.addEventListener("mouseleave", () => {
@@ -576,39 +578,26 @@ hit.addEventListener("lostpointercapture", release);
 api.onPetDrag((d) => {
   if (d.phase === "start") {
     dragging = true;
+    oneShot = false;
+    lastActiveAt = Date.now();
     body.classList.add("dragging");
-    clearTimeout(faceTimer);
     setExpanded(false);
-    renderSprite();
-    startWalk();
+    updateAnim();
   } else if (d.phase === "move") {
-    const speed = Math.hypot(d.vx, d.vy);
-    if (walk) {
-      // Walking sheets have their own facing; keep the tilt slight.
-      walk.speed = speed;
-      if (speed > 0.8) {
-        walk.lastMoveAt = Date.now();
-        walk.row = directionRow(d.vx, d.vy);
-      }
-      body.style.setProperty("--tilt", `${Math.max(-5, Math.min(5, d.vx * 0.5)).toFixed(2)}deg`);
-      body.style.setProperty("--face", "1");
-    } else {
-      body.style.setProperty("--tilt", `${Math.max(-16, Math.min(16, d.vx * 1.4)).toFixed(2)}deg`);
-      // Black/White sprites face left; flip when carried to the right.
-      if (Math.abs(d.vx) > 1.5) body.style.setProperty("--face", d.vx > 0 ? "-1" : "1");
+    drag.vx = d.vx;
+    drag.vy = d.vy;
+    if (Math.hypot(d.vx, d.vy) > 0.8) {
+      drag.lastMoveAt = Date.now();
+      drag.row = PmdActor.rowFor(d.vx, d.vy);
     }
-  } else if (d.phase === "end") {
+    body.style.setProperty("--tilt", `${Math.max(-5, Math.min(5, d.vx * 0.5)).toFixed(2)}deg`);
+  } else if (d.phase === "end" || d.phase === "cancel") {
+    const moved = d.phase === "end";
     dragging = false;
-    stopWalk();
     body.classList.remove("dragging");
     body.style.setProperty("--tilt", "0deg");
-    if (motion() !== "still") replay(bounce, "land", 460);
-    faceTimer = setTimeout(() => body.style.setProperty("--face", "1"), 1600);
-    renderSprite();
-  } else if (d.phase === "cancel") {
-    dragging = false;
-    stopWalk();
-    body.classList.remove("dragging");
+    if (moved && motion() !== "still") replay(bounce, "land", 460);
+    updateAnim();
   }
 });
 

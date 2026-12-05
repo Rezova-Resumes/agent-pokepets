@@ -499,12 +499,13 @@ input[type="number"]:focus {
 }
 .starter-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 6px;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 5px;
 }
 .starter-grid .mon img {
-  width: 72px;
-  height: 72px;
+  width: 56px !important;
+  height: 56px !important;
+  object-fit: contain;
 }
 
 body.starter-mode #app > :not(#starter) {

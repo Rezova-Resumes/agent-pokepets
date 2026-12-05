@@ -62,7 +62,9 @@ test("Eevee waits for a choice, and only eligible branches are offered", () => {
   const pet = game.equipped(s);
   let events = game.addTokens(s, (game.xpForLevel(22) - pet.xp) * settings.tokensPerXp, ctx());
   const choice = events.find((e) => e.type === "evolution-choice");
-  assert.deepEqual(choice.options.sort(), [196, 197]);
+  const expected = POKEDEX[132].evolvesTo.filter((e) => e.level <= 22).map((e) => e.id).sort();
+  assert.deepEqual(choice.options.sort(), expected);
+  assert.ok(expected.includes(196) && expected.includes(197) && !expected.includes(134));
   assert.throws(() => game.evolve(s, pet.uid, 134, ctx()));
   events = game.evolve(s, pet.uid, 197, ctx());
   assert.equal(pet.speciesId, 197);
@@ -109,4 +111,13 @@ test("shiny encounters come up about 1 in 20", () => {
   let shiny = 0;
   for (let i = 0; i < 20000; i++) if (game.rollEncounter(s, POKEDEX, rng).shiny) shiny++;
   assert.ok(shiny > 850 && shiny < 1150, `${shiny} shinies in 20000`);
+});
+
+test("encounters only use Pokémon with PMD sprites, from every generation", () => {
+  const s = starter(1);
+  const pool = game.encounterPool(POKEDEX, s);
+  assert.ok(pool.every((x) => x.p.pmd));
+  const gens = new Set(pool.map((x) => x.p.gen));
+  assert.equal(gens.size, 9);
+  assert.ok(game.STARTERS.every((id) => POKEDEX[id - 1].pmd));
 });

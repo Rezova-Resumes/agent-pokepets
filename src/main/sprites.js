@@ -23,37 +23,37 @@ function parseAnim(xml, name, depth = 0) {
   const fw = num("FrameWidth");
   const fh = num("FrameHeight");
   if (!fw || !fh || durations.length === 0) return null;
-  return { fw, fh, durations };
+  return { name, fw, fh, durations };
 }
 
-/** For frame 0 of each direction row: the lowest opaque pixel (feet) and horizontal centre. */
+/** Opaque bounds of frame 0 in each direction row (feet = bottom), in sheet pixels. */
 function measureRows(bitmap, width, height, fw, fh) {
   const rows = Math.floor(height / fh);
   const out = [];
   for (let r = 0; r < rows; r++) {
-    let foot = fh - 1;
-    let minX = fw;
-    let maxX = -1;
-    let found = false;
-    for (let y = fh - 1; y >= 0; y--) {
+    let top = fh;
+    let bottom = -1;
+    let left = fw;
+    let right = -1;
+    for (let y = 0; y < fh; y++) {
       for (let x = 0; x < fw; x++) {
-        const a = bitmap[((r * fh + y) * width + x) * 4 + 3];
-        if (a > 16) {
-          if (!found) {
-            found = true;
-            foot = y;
-          }
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
+        if (bitmap[((r * fh + y) * width + x) * 4 + 3] > 16) {
+          if (y < top) top = y;
+          if (y > bottom) bottom = y;
+          if (x < left) left = x;
+          if (x > right) right = x;
         }
       }
     }
-    out.push({ foot: found ? foot : fh - 1, cx: maxX >= 0 ? (minX + maxX + 1) / 2 : fw / 2 });
+    if (bottom < 0) out.push({ foot: fh - 1, cx: fw / 2, top: 0, left: 0, right: fw - 1 });
+    else out.push({ foot: bottom, cx: (left + right + 1) / 2, top, left, right });
   }
   return out;
 }
 
 function remotePath(id, { animated, shiny }) {
+  // Black/White sprites stop at #649; later Pokémon use the default front sprite.
+  if (id > 649) return `${shiny ? "shiny/" : ""}${id}.png`;
   const bw = "versions/generation-v/black-white";
   if (animated) return `${bw}/animated/${shiny ? "shiny/" : ""}${id}.gif`;
   return `${bw}/${shiny ? "shiny/" : ""}${id}.png`;
@@ -113,31 +113,42 @@ class SpriteCache {
     }
   }
 
-  /** Walking sheet + metadata for a Pokémon, or null if unavailable. */
-  async getWalk(id, { shiny = false } = {}) {
-    const key = `walk:${id}:${shiny ? 1 : 0}`;
+  /**
+   * A PMD animation sheet plus metadata ({ fw, fh, durations, sheetW, sheetH, rows, url }),
+   * or null if this Pokémon doesn't have it. Shiny falls back to normal colours.
+   */
+  async getAnim(id, anim, { shiny = false } = {}) {
+    if (!/^[A-Z][A-Za-z]+$/.test(anim)) return null;
+    const key = `pmd:${id}:${anim}:${shiny ? 1 : 0}`;
     if (this.pending.has(key)) return this.pending.get(key);
     const job = (async () => {
       const dir = path.join(this.dir, "pmd");
       await fsp.mkdir(dir, { recursive: true });
       const tag = `${id}${shiny ? "s" : ""}`;
-      const metaFile = path.join(dir, `${tag}-walk.json`);
-      const pngFile = path.join(dir, `${tag}-walk.png`);
-      if (fs.existsSync(metaFile) && fs.existsSync(pngFile)) {
-        return { ...JSON.parse(await fsp.readFile(metaFile, "utf8")), url: pathToFileURL(pngFile).href };
+      const metaFile = path.join(dir, `${tag}-${anim}.json`);
+      const pngFile = path.join(dir, `${tag}-${anim}.png`);
+      if (fs.existsSync(metaFile)) {
+        const meta = JSON.parse(await fsp.readFile(metaFile, "utf8"));
+        if (meta.missing) return shiny ? this.getAnim(id, anim) : null;
+        if (fs.existsSync(pngFile)) return { ...meta, url: pathToFileURL(pngFile).href };
       }
+      const markMissing = async () => {
+        await fsp.writeFile(metaFile, JSON.stringify({ missing: true }));
+        return shiny ? this.getAnim(id, anim) : null;
+      };
       const base = `${PMD}/${String(id).padStart(4, "0")}${shiny ? "/0000/0001" : ""}`;
       const xmlFile = path.join(dir, `${tag}-anim.xml`);
-      if (!(await this.#download(`${base}/Walk-Anim.png`, pngFile))) return shiny ? this.getWalk(id) : null;
-      if (!(await this.#download(`${base}/AnimData.xml`, xmlFile))) return null;
-      const anim = parseAnim(await fsp.readFile(xmlFile, "utf8"), "Walk");
-      if (!anim) return null;
+      if (!(await this.#download(`${base}/AnimData.xml`, xmlFile))) return markMissing();
+      const spec = parseAnim(await fsp.readFile(xmlFile, "utf8"), anim);
+      if (!spec) return markMissing();
+      // A CopyOf animation shares another animation's sheet; parseAnim resolves the name.
+      if (!(await this.#download(`${base}/${spec.name}-Anim.png`, pngFile))) return markMissing();
       const { nativeImage } = require("electron");
       const img = nativeImage.createFromPath(pngFile);
       const { width, height } = img.getSize();
-      if (!width || !height) return null;
-      const rows = measureRows(img.toBitmap(), width, height, anim.fw, anim.fh);
-      const meta = { ...anim, sheetW: width, sheetH: height, rows };
+      if (!width || !height) return markMissing();
+      const { name: _name, ...frames } = spec;
+      const meta = { ...frames, sheetW: width, sheetH: height, rows: measureRows(img.toBitmap(), width, height, spec.fw, spec.fh) };
       await fsp.writeFile(metaFile, JSON.stringify(meta));
       return { ...meta, url: pathToFileURL(pngFile).href };
     })().finally(() => this.pending.delete(key));

@@ -14,17 +14,13 @@
       </div>
       <div id="stage">
         <div id="shadow"></div>
-        <img id="wild" class="hidden" alt="" draggable="false" />
+        <div id="wild" class="hidden"><div class="pmd" id="wild-pmd"></div></div>
         <div id="ball" class="hidden"></div>
         <div id="sparkle" class="hidden"><i></i><i></i><i></i><i></i></div>
         <div id="sprite-wrap">
           <div id="lift">
             <div id="tilt">
-              <div id="bounce">
-                <canvas id="still"></canvas>
-                <img id="sprite" alt="" draggable="false" />
-                <div id="walk" class="hidden"></div>
-              </div>
+              <div id="bounce"><div class="pmd" id="pmd"></div></div>
             </div>
           </div>
         </div>
@@ -34,6 +30,7 @@
       </div>
     </div>
     <script src="common.js"></script>
+    <script src="pmd.js"></script>
     <script src="pet.js"></script>
   </body>
 </html>

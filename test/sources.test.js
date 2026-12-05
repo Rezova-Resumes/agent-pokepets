@@ -102,11 +102,14 @@ test("walk sheet metadata: frame size, durations, CopyOf, and feet per row", () 
   const xml = `<AnimData><Anims><Anim><Name>Idle</Name><FrameWidth>24</FrameWidth><FrameHeight>40</FrameHeight><Durations><Duration>30</Duration></Durations></Anim>
   <Anim><Name>Walk</Name><FrameWidth>32</FrameWidth><FrameHeight>32</FrameHeight><Durations><Duration>6</Duration><Duration>8</Duration></Durations></Anim>
   <Anim><Name>Run</Name><CopyOf>Walk</CopyOf></Anim></Anims></AnimData>`;
-  assert.deepEqual(parseAnim(xml, "Walk"), { fw: 32, fh: 32, durations: [6, 8] });
-  assert.deepEqual(parseAnim(xml, "Run"), { fw: 32, fh: 32, durations: [6, 8] });
+  assert.deepEqual(parseAnim(xml, "Walk"), { name: "Walk", fw: 32, fh: 32, durations: [6, 8] });
+  assert.deepEqual(parseAnim(xml, "Run"), { name: "Walk", fw: 32, fh: 32, durations: [6, 8] });
   // 4×8 sheet, frame 2×4, 2 rows: an opaque pixel at (1,2) in row 0 and (0,1) in row 1.
   const w = 4, h = 8, bmp = Buffer.alloc(w * h * 4);
   bmp[((2) * w + 1) * 4 + 3] = 255;
   bmp[((4 + 1) * w + 0) * 4 + 3] = 255;
-  assert.deepEqual(measureRows(bmp, w, h, 2, 4), [{ foot: 2, cx: 1.5 }, { foot: 1, cx: 0.5 }]);
+  assert.deepEqual(measureRows(bmp, w, h, 2, 4), [
+    { foot: 2, cx: 1.5, top: 2, left: 1, right: 1 },
+    { foot: 1, cx: 0.5, top: 1, left: 0, right: 0 },
+  ]);
 });

@@ -11,7 +11,7 @@ contextBridge.exposeInMainWorld("pokepets", {
   state: () => call("state"),
   pokedex: () => call("pokedex"),
   sprite: (id, opts) => call("sprite", id, opts),
-  walkSprite: (id, opts) => call("walk-sprite", id, opts),
+  pmdAnim: (id, anim, opts) => call("pmd-anim", id, anim, opts),
   openSession: (id) => call("open-session", id),
   dismissSession: (id) => call("dismiss-session", id),
   clearFinished: () => call("clear-finished"),

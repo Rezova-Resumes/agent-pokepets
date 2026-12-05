@@ -4,11 +4,13 @@
 //
 // - XP: the equipped pet earns 1 XP per `tokensPerXp` tokens. Level = floor(cbrt(XP)) (the games'
 //   "medium fast" curve), so Lv 16 ≈ 102M tokens and Lv 36 ≈ 1.17B at the default 25k/XP.
-// - Encounters: one every `encounterEvery` lifetime tokens. Catches are automatic.
+// - Encounters: one every `encounterEvery` lifetime tokens, from all generations (Pokémon with
+//   PMD sprites only). Catches are automatic; 1 in 20 is shiny.
 // - Evolutions: level-based ones happen at their game level. Stone/trade/friendship evolutions
 //   use a fixed level (see scripts/build-pokedex.mjs). Branches (Eevee…) wait for your pick.
 
-const STARTERS = [1, 4, 7, 25, 133, 152, 155, 158];
+// Every generation's starters, plus Pikachu and Eevee.
+const STARTERS = [1, 4, 7, 152, 155, 158, 252, 255, 258, 387, 390, 393, 495, 498, 501, 650, 653, 656, 722, 725, 728, 810, 813, 816, 906, 909, 912, 25, 133];
 const MAX_LEVEL = 100;
 const SHINY_ODDS = 1 / 20;
 
@@ -107,6 +109,7 @@ function checkEvolution(state, pet, pokedex, events) {
 function encounterPool(pokedex, state) {
   const caught = new Set(state.dex.caught);
   return pokedex
+    .filter((p) => p.pmd !== false) // the desktop pet needs PMD sprites
     .filter((p) => !p.evolvesFrom || byId(pokedex, p.evolvesFrom)?.baby)
     .map((p) => {
       let weight = p.legendary || p.mythical ? 0.12 : 1;

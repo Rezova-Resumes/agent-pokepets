@@ -430,9 +430,9 @@ function registerIpc() {
     if (!Number.isInteger(id) || id < 1 || id > POKEDEX.length) throw new Error("bad id");
     return sprites.get(id, opts ?? {});
   });
-  handle("walk-sprite", (id, opts) => {
+  handle("pmd-anim", (id, anim, opts) => {
     if (!Number.isInteger(id) || id < 1 || id > POKEDEX.length) throw new Error("bad id");
-    return sprites.getWalk(id, { shiny: Boolean(opts?.shiny) });
+    return sprites.getAnim(id, String(anim), { shiny: Boolean(opts?.shiny) });
   });
   handle("open-session", (id) => openSession(String(id)));
   handle("dismiss-session", (id) => dismissSession(String(id)));

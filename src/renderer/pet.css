@@ -372,32 +372,15 @@ body.dragging #tray {
 }
 #bounce {
   position: relative;
+  width: 0;
+  height: 0;
   transform-origin: 50% 100%;
 }
-#still,
-#sprite {
-  display: block;
-  image-rendering: pixelated;
-  pointer-events: none;
-  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.25));
-}
-#sprite {
-  display: none;
-}
-body.show-anim #sprite {
-  display: block;
-}
-body.show-anim #still {
-  display: none;
-}
-body.walking #still,
-body.walking #sprite {
-  display: none;
-}
-#walk {
+.pmd {
   position: absolute;
   image-rendering: pixelated;
   background-repeat: no-repeat;
+  pointer-events: none;
   filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.25));
 }
 #hit {
@@ -420,13 +403,6 @@ body.dragging #hit {
   transform-origin: 50% 90%;
   transform: rotate(var(--tilt, 0deg)) scaleX(var(--face, 1));
   transition: transform 180ms var(--ease-out);
-}
-#still.missing {
-  width: 96px;
-  height: 96px;
-  background: radial-gradient(circle at 50% 50%, #fff 0 12%, #333 12% 16%, transparent 16%),
-    linear-gradient(#e3350d 0 46%, #333 46% 54%, #f4f4f4 54%);
-  clip-path: circle(28% at 50% 55%);
 }
 #shadow {
   position: absolute;
@@ -460,9 +436,7 @@ body.pressed #lift {
 body.dragging #lift {
   transform: translateY(-10px) scale(1.04);
 }
-body.walking #bounce {
-  animation: none !important;
-}
+
 body.dragging #shadow {
   transform: translateX(-50%) scale(0.7);
   opacity: 0.55;
@@ -482,25 +456,6 @@ body.dragging #shadow {
   }
 }
 
-/* idle breathing, working bob */
-body[data-motion="calm"] #bounce,
-body[data-motion="lively"] #bounce {
-  animation: breathe 4.2s ease-in-out infinite;
-}
-body[data-motion="calm"][data-mood="working"] #bounce,
-body[data-motion="lively"][data-mood="working"] #bounce {
-  animation: bob 2.6s ease-in-out infinite;
-}
-@keyframes breathe {
-  50% {
-    transform: scale(1.012, 0.988);
-  }
-}
-@keyframes bob {
-  50% {
-    transform: translateY(-3%);
-  }
-}
 #bounce.hop {
   animation: hop 520ms cubic-bezier(0.3, 0.7, 0.4, 1) 1 !important;
 }
@@ -579,8 +534,10 @@ body[data-motion="lively"][data-mood="working"] #bounce {
 /* ---- encounter ---- */
 #wild {
   position: absolute;
-  left: calc(50% + var(--sprite-w, 100px) / 2 + 6px);
+  left: calc(50% + var(--wild-off, 100px));
   bottom: var(--floor);
+  width: 0;
+  height: 0;
   z-index: 1;
   animation: wild-in 500ms ease-out;
 }
@@ -590,7 +547,7 @@ body[data-motion="lively"][data-mood="working"] #bounce {
 @keyframes wild-in {
   from {
     opacity: 0;
-    transform: translateX(20%);
+    transform: translateX(16px);
   }
 }
 @keyframes wild-out {
@@ -702,8 +659,8 @@ body[data-motion="still"] .card[data-status="working"] .glyph::before {
 }
 
 /* ---- shiny ---- */
-#wild.shiny {
-  animation: wild-in 500ms ease-out, shine 1.2s ease-in-out 500ms 3;
+#wild.shiny .pmd {
+  animation: shine 1.2s ease-in-out 500ms 3;
 }
 @keyframes shine {
   50% {
@@ -738,8 +695,7 @@ body[data-motion="still"] .card[data-status="working"] .glyph::before {
 }
 
 #root[data-side="left"] #wild {
-  left: auto;
-  right: calc(50% + var(--sprite-w, 100px) / 2 + 6px);
+  left: calc(50% - var(--wild-off, 100px));
 }
 #root[data-side="left"] #ball {
   left: auto;
