@@ -29,7 +29,7 @@ const RENDERER = path.join(__dirname, "..", "renderer");
 const DEFAULT_SETTINGS = {
   petSize: "medium",
   animation: "calm",
-  dragStyle: "held",
+  dragStyle: "walk",
   tray: "always",
   trayMax: 3,
   showSubagents: false,
@@ -546,7 +546,7 @@ function applySettings(patch) {
   next.readyRetentionMin = Math.max(5, Math.min(24 * 60, Math.round(Number(next.readyRetentionMin) || 60)));
   if (!PET_STAGE[next.petSize]) next.petSize = "medium";
   if (!["still", "calm", "lively"].includes(next.animation)) next.animation = "calm";
-  if (!["held", "walk"].includes(next.dragStyle)) next.dragStyle = "held";
+  if (!["held", "walk"].includes(next.dragStyle)) next.dragStyle = "walk";
   if (!["always", "hover", "off"].includes(next.tray)) next.tray = "always";
   next.trayMax = clamp(Math.round(Number(next.trayMax) || 3), 1, 6);
 
@@ -578,6 +578,12 @@ app.whenReady().then(async () => {
   if ((settingsStore.data.settingsVersion ?? 1) < 2) {
     settingsStore.data.showSubagents = false;
     settingsStore.data.settingsVersion = 2;
+    settingsStore.save();
+  }
+  // v3: walking while dragged is the default again.
+  if (settingsStore.data.settingsVersion < 3) {
+    settingsStore.data.dragStyle = "walk";
+    settingsStore.data.settingsVersion = 3;
     settingsStore.save();
   }
   gameStore = new JsonStore(path.join(dir, "game.json"), game.initialState());

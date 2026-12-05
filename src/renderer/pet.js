@@ -125,7 +125,7 @@ function updateAnim() {
   const mood = activity();
   if (mood === "working" || mood === "waiting") lastActiveAt = now;
   if (dragging) {
-    if (state.settings.dragStyle === "walk") {
+    if (state.settings.dragStyle !== "held") {
       // One step per stride of distance, so steps match the motion.
       const moving = now - drag.lastMoveAt < 120;
       const stride = Math.max(10, actor.scale * 3);

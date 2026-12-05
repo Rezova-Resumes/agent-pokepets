@@ -307,8 +307,8 @@ function renderSettings() {
       ),
       field(
         "When dragged",
-        s.dragStyle === "walk" ? "Walks the way you carry it" : "Holds still and swings a little",
-        seg(s.dragStyle ?? "held", [["held", "Held"], ["walk", "Walk"]], (v) => set({ dragStyle: v })),
+        s.dragStyle === "held" ? "Holds still and swings a little" : "Walks the way you carry it",
+        seg(s.dragStyle ?? "walk", [["held", "Held"], ["walk", "Walk"]], (v) => set({ dragStyle: v })),
       ),
       field(
         "Thread cards",
