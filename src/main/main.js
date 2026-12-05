@@ -31,7 +31,7 @@ const DEFAULT_SETTINGS = {
   animation: "calm",
   tray: "always",
   trayMax: 3,
-  showSubagents: true,
+  showSubagents: false,
   sources: { t3: true, claude: true, codex: true },
   readyRetentionMin: 60,
   encounterEvery: 100_000_000,
@@ -536,7 +536,7 @@ function endDrag(what) {
 
 function applySettings(patch) {
   const s = settings();
-  const allowed = Object.keys(DEFAULT_SETTINGS);
+  const allowed = Object.keys(DEFAULT_SETTINGS).filter((k) => k !== "settingsVersion");
   const next = { ...s };
   for (const [k, v] of Object.entries(patch)) if (allowed.includes(k)) next[k] = v;
   if (patch.sources) next.sources = { ...s.sources, ...patch.sources };
@@ -572,6 +572,12 @@ app.whenReady().then(async () => {
   const dir = app.getPath("userData");
   settingsStore = new JsonStore(path.join(dir, "settings.json"), DEFAULT_SETTINGS);
   settingsStore.data = { ...DEFAULT_SETTINGS, ...settingsStore.data, sources: { ...DEFAULT_SETTINGS.sources, ...settingsStore.data.sources } };
+  // v2: subagent threads are hidden by default, matching ChatGPT pets.
+  if ((settingsStore.data.settingsVersion ?? 1) < 2) {
+    settingsStore.data.showSubagents = false;
+    settingsStore.data.settingsVersion = 2;
+    settingsStore.save();
+  }
   gameStore = new JsonStore(path.join(dir, "game.json"), game.initialState());
   usageStore = new JsonStore(path.join(dir, "usage.json"), {});
   uiStore = new JsonStore(path.join(dir, "ui.json"), { reviewed: {} });

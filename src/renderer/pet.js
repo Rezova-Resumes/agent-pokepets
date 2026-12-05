@@ -62,6 +62,12 @@ function replay(el, cls, ms) {
   setTimeout(() => el.classList.remove(cls), ms);
 }
 
+/** What the pet acts out: needs you > working > nothing running (finished threads don't keep it awake). */
+function activity() {
+  const c = state?.summary.counts ?? {};
+  return c.waiting ? "waiting" : c.working ? "working" : "idle";
+}
+
 function scaleFor(bodyH) {
   const base = SCALE[state?.settings.petSize] ?? 5;
   const maxH = (STAGE[state?.settings.petSize] ?? 196) - 34;
@@ -103,7 +109,7 @@ function updateAnim() {
   actor.freeze(still);
   if (oneShot && !dragging) return;
   const now = Date.now();
-  const mood = state.summary.mood;
+  const mood = activity();
   if (mood === "working" || mood === "waiting") lastActiveAt = now;
   if (dragging) {
     const moving = now - drag.lastMoveAt < 140 && Math.hypot(drag.vx, drag.vy) > 0.6;
@@ -143,7 +149,7 @@ function frameLoop(t) {
   lastFrame = t;
   const now = Date.now();
   if (state && !dragging && !oneShot && motion() !== "still") {
-    const mood = state.summary.mood;
+    const mood = activity();
     // Working: glance around every so often.
     if (mood === "working" && !hoverPet && now > glance.next) {
       glance = { row: [1, 7, 2, 6][Math.floor(Math.random() * 4)], until: now + 1800, next: now + 7000 + Math.random() * 6000 };
@@ -189,16 +195,33 @@ function sessionItem(s) {
   };
 }
 
+/** All running threads as one card; the newest activity is its progress line. */
+function groupItem(running) {
+  const latest = [...running].sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  const agents = [...new Set(running.map((r) => r.agent))].slice(0, 3);
+  return {
+    id: "group:working",
+    kind: "group",
+    status: "working",
+    title: `${running.length} agents working`,
+    line: latest.detail ? `${latest.title} · ${latest.detail}` : latest.title,
+    agents,
+    when: PP.ago(Math.min(...running.map((r) => r.startedAt))),
+    dismissable: false,
+  };
+}
+
 function visibleItems() {
   const mode = state?.settings.tray ?? "always";
   const sessions = state?.sessions ?? [];
-  let shown = [];
   // Encounter/evolution cards share the space, so the stack never outgrows the window.
   const room = Math.max(1, EXPANDED_MAX - eventCards.length);
-  if (mode === "always") shown = sessions.slice(0, expanded ? room : Math.min(room, state.settings.trayMax ?? 3));
-  else if (mode === "hover" && expanded) shown = sessions.slice(0, room);
-  const items = [...eventCards, ...shown.map(sessionItem)];
-  return { items, hidden: sessions.length - shown.length, shownSessions: shown.length };
+  let res = { entries: [], hidden: sessions.length };
+  if (mode === "always") res = trayEntries(sessions, { max: Math.min(room, state.settings.trayMax ?? 3), room, expanded });
+  else if (mode === "hover" && expanded) res = trayEntries(sessions, { room, expanded: true });
+  const items = [...eventCards, ...res.entries.map((e) => (e.type === "group" ? groupItem(e.sessions) : sessionItem(e.session)))];
+  const shownSessions = res.entries.reduce((n, e) => n + (e.type === "group" ? e.sessions.length : 1), 0);
+  return { items, hidden: res.hidden, shownSessions };
 }
 
 function buildCard() {
@@ -207,7 +230,7 @@ function buildCard() {
     { class: "card", role: "button", tabindex: "-1" },
     PP.el("span", { class: "glyph" }),
     PP.el("div", { class: "text" }, PP.el("div", { class: "title" }), PP.el("div", { class: "line" })),
-    PP.el("span", { class: "meta" }, PP.el("span", { class: "agent" }), PP.el("span", { class: "when" }), PP.el("span", { class: "go" }, "›")),
+    PP.el("span", { class: "meta" }, PP.el("span", { class: "agents" }), PP.el("span", { class: "when" }), PP.el("span", { class: "go" }, "›")),
     PP.el("button", { class: "x", type: "button", title: "Dismiss" }, "×"),
   );
   el.addEventListener("click", (e) => {
@@ -222,6 +245,11 @@ function buildCard() {
     if (item.kind === "event") {
       removeEventCard(item.id);
       api.togglePanel(item.action === "party" ? "party" : "agents");
+    } else if (item.kind === "group") {
+      // Unfold the running threads in place, like ChatGPT's activity tray.
+      clearTimeout(collapseTimer);
+      expanded = true;
+      renderCards();
     } else {
       api.openSession(item.id);
     }
@@ -237,8 +265,7 @@ function updateCard(el, item, isNew) {
   el.dataset.id = item.id;
   el.dataset.status = item.status;
   el.style.setProperty("--tone", TONE[item.status] ?? TONE.working);
-  el.style.setProperty("--agent", item.agent ? PP.agentInfo(item.agent).color : "transparent");
-  el.title = item.kind === "event" ? "" : item.status === "working" ? "Open thread" : "Open thread";
+  el.title = item.kind === "event" ? "" : item.kind === "group" ? "Show each thread" : "Open thread";
   const title = el.querySelector(".title");
   const line = el.querySelector(".line");
   if (title.textContent !== item.title) title.textContent = item.title;
@@ -251,7 +278,13 @@ function updateCard(el, item, isNew) {
     }
   }
   el.querySelector(".when").textContent = item.when ?? "";
-  el.querySelector(".agent").style.display = item.agent ? "" : "none";
+  const agents = item.agents ?? (item.agent ? [item.agent] : []);
+  const dots = el.querySelector(".agents");
+  const key = agents.join(",");
+  if (dots.dataset.key !== key) {
+    dots.dataset.key = key;
+    dots.replaceChildren(...agents.map((a) => PP.el("i", { style: `background:${PP.agentInfo(a).color}`, title: PP.agentInfo(a).label })));
+  }
   el.querySelector(".x").style.display = item.dismissable ? "" : "none";
   if (!isNew && prevStatus && prevStatus !== item.status && item.status !== "working") {
     el.classList.remove("flash");
@@ -314,6 +347,7 @@ function renderCards() {
 
   if (hidden > 0 && (shownSessions > 0 || expanded)) {
     moreEl.textContent = expanded ? `View all ${state.sessions.length} agents` : `+${hidden} more`;
+    moreEl.title = "Open the agent list";
     moreEl.classList.remove("hidden");
   } else {
     moreEl.classList.add("hidden");
@@ -533,7 +567,9 @@ function setHover(pet, any) {
     if (pet) lastActiveAt = Date.now(); // wake up
     updateAnim();
   }
-  setExpanded(pet || any);
+  // Hovering the pet unfolds the stack; the cards keep it open but don't unfold it, so the
+  // stack doesn't rearrange under the cursor.
+  setExpanded(pet || (expanded && any));
 }
 
 document.addEventListener("mousemove", (ev) => {

@@ -84,7 +84,7 @@ test("merge: reviewed and stale finished sessions drop out; waiting sorts first"
     { ...base, id: "t3:f", status: "working", subagent: true },
   ];
   const out = mergeSessions({ t3, reviewed: { rd: now }, settings, now });
-  assert.deepEqual(out.map((s) => s.id), ["t3:e", "t3:a", "t3:f", "t3:b"]);
+  assert.deepEqual(out.map((s) => s.id), ["t3:e", "t3:b", "t3:a", "t3:f"]);
   assert.equal(summarize(out).mood, "waiting");
   const noSubs = mergeSessions({ t3, reviewed: {}, settings: { ...settings, showSubagents: false }, now });
   assert.ok(!noSubs.some((s) => s.id === "t3:f"));
@@ -112,4 +112,23 @@ test("walk sheet metadata: frame size, durations, CopyOf, and feet per row", () 
     { foot: 2, cx: 1.5, top: 2, left: 1, right: 1 },
     { foot: 1, cx: 0.5, top: 1, left: 0, right: 0 },
   ]);
+});
+
+test("tray: running threads fold into one card; finished ones get their own", () => {
+  const { trayEntries } = require("../src/main/sessions");
+  const mk = (id, status) => ({ id, status });
+  const shape = (r) => r.entries.map((e) => (e.type === "group" ? `group(${e.sessions.length})` : e.session.id));
+  // 4 working + 1 ready: one Ready card and one "4 working" group.
+  let r = trayEntries([mk("r1", "ready"), mk("w1", "working"), mk("w2", "working"), mk("w3", "working"), mk("w4", "working")]);
+  assert.deepEqual(shape(r), ["r1", "group(4)"]);
+  assert.equal(r.hidden, 0);
+  // A single running thread is shown on its own.
+  assert.deepEqual(shape(trayEntries([mk("w1", "working")])), ["w1"]);
+  // Attention items fill the slots first; the group keeps the last one.
+  r = trayEntries([mk("n1", "waiting"), mk("e1", "error"), mk("r1", "ready"), mk("r2", "ready"), mk("w1", "working"), mk("w2", "working")], { max: 3 });
+  assert.deepEqual(shape(r), ["n1", "e1", "group(2)"]);
+  assert.equal(r.hidden, 2);
+  // Expanded: every thread individually.
+  r = trayEntries([mk("r1", "ready"), mk("w1", "working"), mk("w2", "working")], { expanded: true });
+  assert.deepEqual(shape(r), ["r1", "w1", "w2"]);
 });

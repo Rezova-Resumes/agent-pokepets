@@ -319,7 +319,7 @@ function renderSettings() {
       field("T3 Code", state.health.t3 ? "Reading T3's thread list" : "T3 Code not found", toggle(s.sources.t3, (v) => set({ sources: { t3: v } }))),
       field("Claude Code (terminal)", null, toggle(s.sources.claude, (v) => set({ sources: { claude: v } }))),
       field("Codex (terminal & app)", null, toggle(s.sources.codex, (v) => set({ sources: { codex: v } }))),
-      field("Show subagent threads", null, toggle(s.showSubagents, (v) => set({ showSubagents: v }))),
+      field("Show subagent threads", "Delegated and helper threads, hidden by default", toggle(s.showSubagents, (v) => set({ showSubagents: v }))),
       field("Keep finished agents for", "Minutes, unless you open or dismiss them", numberField(s.readyRetentionMin, { min: 5, step: 5, onchange: (v) => set({ readyRetentionMin: v }) })),
       field("Notifications", "macOS alerts for agents that need you, encounters and evolutions", toggle(s.notifications, (v) => set({ notifications: v }))),
     ),

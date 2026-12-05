@@ -284,11 +284,17 @@ body.dragging #tray {
   font-size: 11px;
   white-space: nowrap;
 }
-.card .agent {
-  width: 6px;
-  height: 6px;
+.card .agents {
+  display: flex;
+}
+.card .agents i {
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: var(--agent);
+  box-shadow: 0 0 0 1.5px var(--card-bg);
+}
+.card .agents i + i {
+  margin-left: -2px;
 }
 .card .go {
   width: 0;
@@ -712,4 +718,12 @@ body[data-motion="still"] .card[data-status="working"] .glyph::before {
 #root[data-side="left"] #sparkle {
   left: auto;
   right: calc(50% + var(--sprite-w, 100px) / 2);
+}
+
+/* Grouped running threads read as a stack of cards. */
+.card[data-id="group:working"] {
+  box-shadow: var(--card-shadow), 0 0 0 0.5px var(--card-ring), 0 -4px 0 -2px var(--card-bg), 0 -4px 0 -1.5px var(--card-ring);
+}
+#root[data-placement="below"] .card[data-id="group:working"] {
+  box-shadow: var(--card-shadow), 0 0 0 0.5px var(--card-ring), 0 4px 0 -2px var(--card-bg), 0 4px 0 -1.5px var(--card-ring);
 }

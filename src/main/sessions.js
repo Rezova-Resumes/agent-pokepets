@@ -2,8 +2,9 @@
 // Merges T3 threads and terminal hook sessions into one list, like ChatGPT pets' overlay:
 // working, waiting for you, or ready for review. A finished session stays until you open or
 // dismiss it, or until the retention window passes.
-
-const ORDER = { waiting: 0, working: 1, error: 2, ready: 3, idle: 4 };
+//
+// Priority matches ChatGPT pets: needs input, then failed, then ready, then running.
+const ORDER = { waiting: 0, error: 1, ready: 2, working: 3, idle: 4 };
 
 function mergeSessions({ t3 = [], hooks = [], t3Detail = () => null, reviewed = {}, settings, now = Date.now() }) {
   const retentionMs = (settings.readyRetentionMin ?? 60) * 60_000;
@@ -36,8 +37,34 @@ function mergeSessions({ t3 = [], hooks = [], t3Detail = () => null, reviewed = 
 function summarize(sessions) {
   const counts = { working: 0, waiting: 0, ready: 0, error: 0 };
   for (const s of sessions) if (s.status in counts) counts[s.status] += 1;
-  const mood = counts.waiting ? "waiting" : counts.working ? "working" : counts.error ? "error" : counts.ready ? "ready" : "idle";
+  const mood = counts.waiting ? "waiting" : counts.error ? "error" : counts.ready ? "ready" : counts.working ? "working" : "idle";
   return { counts, mood, headline: sessions[0] ?? null };
 }
 
-module.exports = { mergeSessions, summarize };
+const ATTENTION = new Set(["waiting", "error", "ready"]);
+
+/**
+ * What the card stack shows. Collapsed: threads that need you, failed or finished each get a
+ * card (up to `max`), and running threads fold into one "N working" card so a busy day stays
+ * small. A thread that finishes leaves the group as its own Ready card. Expanded (hover):
+ * every thread gets its own card, up to `room`.
+ * Returns { entries: [{ type: "session", session } | { type: "group", sessions }], hidden }.
+ */
+function trayEntries(sessions, { max = 3, room = 6, expanded = false } = {}) {
+  if (expanded) {
+    const shown = sessions.slice(0, room);
+    return { entries: shown.map((session) => ({ type: "session", session })), hidden: sessions.length - shown.length };
+  }
+  const attention = sessions.filter((s) => ATTENTION.has(s.status));
+  const running = sessions.filter((s) => s.status === "working");
+  const limit = Math.max(1, Math.min(max, room));
+  const attentionSlots = running.length ? Math.max(0, limit - 1) : limit;
+  const shown = attention.slice(0, attentionSlots);
+  const entries = shown.map((session) => ({ type: "session", session }));
+  if (running.length === 1) entries.push({ type: "session", session: running[0] });
+  else if (running.length > 1) entries.push({ type: "group", sessions: running });
+  return { entries, hidden: attention.length - shown.length };
+}
+
+// Shared with the pet window, which loads this file as a plain script.
+if (typeof module !== "undefined" && module.exports) module.exports = { mergeSessions, summarize, trayEntries };
