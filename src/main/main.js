@@ -29,6 +29,7 @@ const RENDERER = path.join(__dirname, "..", "renderer");
 const DEFAULT_SETTINGS = {
   petSize: "medium",
   animation: "calm",
+  dragStyle: "held",
   tray: "always",
   trayMax: 3,
   showSubagents: false,
@@ -545,6 +546,7 @@ function applySettings(patch) {
   next.readyRetentionMin = Math.max(5, Math.min(24 * 60, Math.round(Number(next.readyRetentionMin) || 60)));
   if (!PET_STAGE[next.petSize]) next.petSize = "medium";
   if (!["still", "calm", "lively"].includes(next.animation)) next.animation = "calm";
+  if (!["held", "walk"].includes(next.dragStyle)) next.dragStyle = "held";
   if (!["always", "hover", "off"].includes(next.tray)) next.tray = "always";
   next.trayMax = clamp(Math.round(Number(next.trayMax) || 3), 1, 6);
 

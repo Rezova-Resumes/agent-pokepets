@@ -43,10 +43,11 @@ let oneShot = false; // a Hop/Hurt is playing; base animation resumes after it
 let lastActiveAt = Date.now();
 let glance = { row: 0, until: 0, next: Date.now() + 8000 };
 let nextHopAt = 0;
-let drag = { vx: 0, vy: 0, lastMoveAt: 0, row: 0, dist: 0, pendingRow: 0, pendingSince: 0 };
+let drag = { vx: 0, vy: 0, lastMoveAt: 0, row: 0, face: 0, dist: 0, pendingRow: 0, pendingSince: 0 };
 let nextFidgetAt = Date.now() + 25_000;
 let wasSleeping = false;
 let nextGreetAt = 0;
+let nextBreathAt = Date.now() + 4000;
 const cardEls = new Map(); // id -> element
 const itemsById = new Map();
 
@@ -124,11 +125,16 @@ function updateAnim() {
   const mood = activity();
   if (mood === "working" || mood === "waiting") lastActiveAt = now;
   if (dragging) {
-    // Walk only while carried, one step per stride of distance, so steps match the motion.
-    const moving = now - drag.lastMoveAt < 120;
-    const stride = Math.max(10, actor.scale * 3);
-    const frame = moving ? Math.floor(drag.dist / stride) : 0;
-    actor.play("Walk", { row: drag.row, still: true, frame });
+    if (state.settings.dragStyle === "walk") {
+      // One step per stride of distance, so steps match the motion.
+      const moving = now - drag.lastMoveAt < 120;
+      const stride = Math.max(10, actor.scale * 3);
+      const frame = moving ? Math.floor(drag.dist / stride) : 0;
+      actor.play("Walk", { row: drag.row, still: true, frame });
+    } else {
+      // Held: a still pose facing the way you're carrying it; the swing comes from the tilt.
+      actor.play("Idle", { row: drag.face, still: true, frame: 0 });
+    }
     return;
   }
   if (hoverPet) {
@@ -148,9 +154,11 @@ function updateAnim() {
     actor.play("Sleep", { row: 0, speed: 0.8 });
     return;
   }
-  // Awake: a slow idle (PMD idles step in place; at full speed they read as walking).
+  // Awake. PMD idles step in place, which reads as walking, so Calm holds a still pose and
+  // breathes now and then (see frameLoop); Lively loops the idle slowly.
   const row = mood === "working" && now < glance.until ? glance.row : 0;
-  actor.play("Idle", { row, speed: 0.6 });
+  if (motion() === "lively") actor.play("Idle", { row, speed: 0.6 });
+  else actor.play("Idle", { row, still: true, frame: 0 });
 }
 
 function renderSprite() {
@@ -180,6 +188,19 @@ function frameLoop(t) {
     if (mood === "waiting" && now > nextHopAt) {
       nextHopAt = now + 2600;
       playOnce("Hop");
+    }
+    // Calm: one slow breath every few seconds while awake.
+    const awake = activity() !== "idle" || now - lastActiveAt <= AWAKE_MS;
+    if (motion() === "calm" && awake && !hoverPet && now > nextBreathAt) {
+      nextBreathAt = now + 3500 + Math.random() * 2500;
+      const breath = pick("DeepBreath", "Idle");
+      if (breath) {
+        oneShot = true;
+        actor.play(breath, { row: 0, loop: false, restart: true, speed: breath === "Idle" ? 0.6 : 1, onDone: () => {
+          oneShot = false;
+          updateAnim();
+        } });
+      }
     }
     // Working: now and then, power up as if concentrating.
     if (mood === "working" && !hoverPet && now > nextFidgetAt) {
@@ -648,6 +669,7 @@ api.onPetDrag((d) => {
   if (d.phase === "start") {
     drag.dist = 0;
     drag.row = 0;
+    drag.face = 0;
     dragging = true;
     oneShot = false;
     lastActiveAt = Date.now();
@@ -675,6 +697,8 @@ api.onPetDrag((d) => {
           drag.pendingSince = 0;
         }
       }
+      // Held pose: only left or right, and only on a clear horizontal move.
+      if (Math.abs(d.vx) > 3 && Math.abs(d.vx) > Math.abs(d.vy)) drag.face = d.vx > 0 ? 2 : 6;
     }
     body.style.setProperty("--tilt", `${Math.max(-5, Math.min(5, d.vx * 0.5)).toFixed(2)}deg`);
   } else if (d.phase === "end" || d.phase === "cancel") {

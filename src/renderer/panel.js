@@ -302,8 +302,13 @@ function renderSettings() {
       field("Size", null, seg(s.petSize, [["small", "S"], ["medium", "M"], ["large", "L"]], (v) => set({ petSize: v }))),
       field(
         "Motion",
-        s.animation === "calm" ? "Light motion; animates on hover and drag" : s.animation === "still" ? "No movement" : "Also animated while agents work",
+        s.animation === "calm" ? "Mostly still; breathes every few seconds" : s.animation === "still" ? "No movement" : "Idles continuously",
         seg(s.animation, [["still", "Still"], ["calm", "Calm"], ["lively", "Lively"]], (v) => set({ animation: v })),
+      ),
+      field(
+        "When dragged",
+        s.dragStyle === "walk" ? "Walks the way you carry it" : "Holds still and swings a little",
+        seg(s.dragStyle ?? "held", [["held", "Held"], ["walk", "Walk"]], (v) => set({ dragStyle: v })),
       ),
       field(
         "Thread cards",
