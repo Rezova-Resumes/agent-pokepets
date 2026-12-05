@@ -721,8 +721,19 @@ api.onPetDrag((d) => {
 moreEl.addEventListener("click", () => api.togglePanel("agents"));
 
 api.onPetLayout((l) => {
+  if (l.swap) {
+    // Hide, re-lay out, then let main move the window; shown again once it has moved.
+    root.style.visibility = "hidden";
+    applyLayout(l);
+    renderCards();
+    requestAnimationFrame(() => requestAnimationFrame(() => api.petLayoutReady()));
+    return;
+  }
   applyLayout(l);
   renderCards();
+});
+api.onPetLayoutShown(() => {
+  requestAnimationFrame(() => requestAnimationFrame(() => (root.style.visibility = "")));
 });
 api.state().then(render);
 api.onState(render);

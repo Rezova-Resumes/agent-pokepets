@@ -256,7 +256,8 @@ function computePetLayout(anchor) {
   const display = screen.getDisplayNearestPoint({ x: Math.round(want.x), y: Math.round(want.y) });
   const a = display.workArea;
   const ax = clamp(want.x, a.x + stage / 2, a.x + a.width - stage / 2);
-  const ay = clamp(want.y, a.y + stage, a.y + a.height);
+  // Keep the whole window below the menu bar (macOS would push it down otherwise).
+  const ay = clamp(want.y, a.y + stage + PET_PAD, a.y + a.height);
   const placement = ay - (h - PET_PAD) >= a.y ? "above" : "below";
   const x = Math.round(clamp(ax - w / 2, a.x, a.x + a.width - w));
   const y = Math.round(placement === "above" ? ay + PET_PAD - h : ay - stage - PET_PAD);
@@ -273,12 +274,38 @@ function petRect() {
 }
 
 function applyPetLayout(anchor = settings().petAnchor) {
-  petLayout = computePetLayout(anchor);
-  if (petWin) {
-    petWin.setBounds(petLayout.bounds);
-    petWin.webContents.send("pet-layout", petLayout);
+  return swapPetLayout(computePetLayout(anchor));
+}
+
+let pendingSwap = null;
+/**
+ * Moves the window to a new layout without the pet ever showing in two places: if the pet's
+ * spot inside the window changes, the renderer hides it, applies the new layout, and asks us
+ * to move the window; then it shows the pet again.
+ */
+function swapPetLayout(layout) {
+  const prev = petLayout;
+  petLayout = layout;
+  if (!petWin) return layout;
+  const [x, y] = petWin.getPosition();
+  const same = prev && prev.placement === layout.placement && prev.petX === layout.petX && prev.stage === layout.stage;
+  if (same) {
+    if (x !== layout.bounds.x || y !== layout.bounds.y) petWin.setBounds(layout.bounds);
+    petWin.webContents.send("pet-layout", layout);
+    return layout;
   }
-  return petLayout;
+  pendingSwap = layout;
+  petWin.webContents.send("pet-layout", { ...layout, swap: true });
+  // Fallback in case the renderer doesn't answer (e.g. still loading).
+  setTimeout(() => finishSwap(layout), 250);
+  return layout;
+}
+
+function finishSwap(layout) {
+  if (!petWin || pendingSwap !== layout) return;
+  pendingSwap = null;
+  petWin.setBounds(layout.bounds);
+  petWin.webContents.send("pet-layout-shown");
 }
 
 const webPrefs = () => ({
@@ -482,10 +509,12 @@ function registerIpc() {
     if (!petWin || drag) return;
     const c = cursorPoint();
     petWin.setIgnoreMouseEvents(false);
-    drag = { cx: c.x, cy: c.y, anchor: { ...petLayout.anchor }, moved: false, last: c, lastAt: Date.now(), vx: 0, vy: 0 };
+    const [wx, wy] = petWin.getPosition();
+    drag = { cx: c.x, cy: c.y, wx, wy, anchor: { ...petLayout.anchor }, dx: 0, dy: 0, moved: false, last: c, lastAt: Date.now(), vx: 0, vy: 0 };
     drag.timer = setInterval(dragTick, 16);
   });
   ipcMain.on("pet-drag-end", (_e, what) => endDrag(what));
+  ipcMain.on("pet-layout-ready", () => pendingSwap && finishSwap(pendingSwap));
 }
 
 let debugCursor = null; // POKEPETS_DEBUG only: lets tests drive a drag without real mouse input
@@ -501,12 +530,26 @@ function dragTick() {
     drag.moved = true;
     petWin.webContents.send("pet-drag", { phase: "start" });
   }
-  // Move the pet, not the window: re-place the window around it so the cards can flip below
-  // the pet near the top of the screen instead of the window hitting the menu bar.
-  const prev = petLayout;
-  petLayout = computePetLayout({ x: drag.anchor.x + dx, y: drag.anchor.y + dy });
-  petWin.setBounds(petLayout.bounds);
-  if (prev.placement !== petLayout.placement || prev.petX !== petLayout.petX) petWin.webContents.send("pet-layout", petLayout);
+  // Only move the window while dragging. Re-laying it out here (cards flipping, the pet
+  // shifting inside the window at screen edges) moved the window a frame before its contents,
+  // which briefly drew the pet in two places. The layout is settled on drop instead.
+  drag.dx = dx;
+  drag.dy = dy;
+  if (!pendingSwap) {
+    const area = screen.getDisplayNearestPoint(c).workArea;
+    const wy = drag.wy + dy;
+    // Near the top the window can't rise past the menu bar, so flip the cards below the pet
+    // now (hidden for a frame or two) rather than letting the pet stall.
+    if (petLayout.placement === "above" && wy < area.y) {
+      const layout = computePetLayout({ x: drag.anchor.x + dx, y: drag.anchor.y + dy });
+      if (layout.placement === "below") {
+        drag.wx = layout.bounds.x - dx;
+        drag.wy = layout.bounds.y - dy;
+        swapPetLayout(layout);
+      }
+    }
+    if (!pendingSwap) petWin.setPosition(Math.round(drag.wx + dx), Math.round(drag.wy + dy));
+  }
   // Smoothed velocity (points per tick) drives the tilt and facing in the renderer.
   const now = Date.now();
   const dt = Math.max(8, now - drag.lastAt);
@@ -525,9 +568,11 @@ function endDrag(what) {
   drag = null;
   if (!petWin) return;
   if (d.moved) {
-    settingsStore.data.petAnchor = petLayout.anchor;
+    const layout = computePetLayout({ x: d.anchor.x + d.dx, y: d.anchor.y + d.dy });
+    settingsStore.data.petAnchor = layout.anchor;
     settingsStore.saveSoon();
     petWin.webContents.send("pet-drag", { phase: "end" });
+    swapPetLayout(layout);
     return;
   }
   petWin.webContents.send("pet-drag", { phase: "cancel" });
