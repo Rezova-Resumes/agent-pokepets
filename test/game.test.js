@@ -100,3 +100,13 @@ test("changing the encounter threshold keeps proportional progress", () => {
   game.retargetEncounters(s, 100_000_000, 200_000_000);
   assert.equal(s.nextEncounterAt - s.lifetimeTokens, 50_000_000);
 });
+
+test("shiny encounters come up about 1 in 20", () => {
+  assert.equal(game.SHINY_ODDS, 1 / 20);
+  let seed = 42;
+  const rng = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const s = starter(1);
+  let shiny = 0;
+  for (let i = 0; i < 20000; i++) if (game.rollEncounter(s, POKEDEX, rng).shiny) shiny++;
+  assert.ok(shiny > 850 && shiny < 1150, `${shiny} shinies in 20000`);
+});

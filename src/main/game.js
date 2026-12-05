@@ -10,7 +10,7 @@
 
 const STARTERS = [1, 4, 7, 25, 133, 152, 155, 158];
 const MAX_LEVEL = 100;
-const SHINY_ODDS = 1 / 128;
+const SHINY_ODDS = 1 / 20;
 
 const levelForXp = (xp) => Math.max(1, Math.min(MAX_LEVEL, Math.floor(Math.cbrt(Math.max(0, xp)) + 1e-9)));
 const xpForLevel = (level) => Math.pow(Math.max(1, Math.min(MAX_LEVEL, level)), 3);
@@ -211,6 +211,7 @@ function retargetEncounters(state, oldEvery, newEvery) {
 }
 
 module.exports = {
+  SHINY_ODDS,
   STARTERS,
   initialState,
   chooseStarter,

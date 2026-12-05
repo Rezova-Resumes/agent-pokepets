@@ -68,7 +68,7 @@ window.PP = (() => {
         img.onload = () => {
           img.style.width = `${img.naturalWidth * k}px`;
           img.style.height = `${img.naturalHeight * k}px`;
-          img.style.marginBottom = opts.animated ? `${Math.round(13 * k)}px` : "0px";
+          img.style.marginBottom = opts.animated ? "0px" : `${-Math.round(13 * k)}px`; // BW stills have ~13px of empty space under the feet
         };
       }
       if (img.src !== url) img.src = url;

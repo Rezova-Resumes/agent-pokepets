@@ -16,7 +16,7 @@ Tokens are counted the way T3 Code's usage page counts them: fresh input + cache
 ## Game
 
 - Pick a starter. The pet on your desktop earns 1 XP per 25,000 tokens. Level = ∛XP, so Lv 16 ≈ 102M tokens and Lv 36 ≈ 1.17B.
-- A wild Pokémon appears and is caught every 100M tokens (Gen 1–2).
+- A wild Pokémon appears and is caught every 100M tokens (Gen 1–2). 1 in 20 is shiny.
 - Level evolutions happen at their game level. Stone, trade and friendship evolutions use fixed levels (28, 34, 22). Branches like Eevee wait for you to pick. An Everstone stops evolution.
 - Thresholds are adjustable in Settings.
 
@@ -24,7 +24,7 @@ Tokens are counted the way T3 Code's usage page counts them: fresh input + cache
 
 - Thread cards stack above the pet, like ChatGPT pets: working (spinner), needs you (amber), ready for review (green check). Click a card to open the thread; hover a finished one for × to dismiss. Hover the pet to see up to 6.
 - Near the top of the screen the cards flip below the pet.
-- Click the pet for the agent list, party and settings. Drag it anywhere; it lifts, tilts with your motion, and lands with a bounce. Control-Option-P hides or shows it.
+- Click the pet for the agent list, party and settings. Drag it anywhere; it walks in the direction you carry it and lands with a bounce. Control-Option-P hides or shows it.
 - Click the menu-bar Poké Ball for the same panel; right-click for the menu.
 
 ## Develop
@@ -39,4 +39,4 @@ npm run package && cp -R "dist/Agent PokePets-darwin-arm64/Agent PokePets.app" ~
 
 Hooks: `npm run hooks:install` (add `-- --remove-agentpet` to drop AgentPet's), `npm run hooks:uninstall`. Every change backs up the file next to it as `*.pokepets-backup-<time>`.
 
-Sprites come from [PokeAPI/sprites](https://github.com/PokeAPI/sprites) and are downloaded on first use. Pokémon is © Nintendo, Game Freak and The Pokémon Company. This is a personal project; don't redistribute it with the sprites.
+Battle sprites come from [PokeAPI/sprites](https://github.com/PokeAPI/sprites); walking sprites come from [PMD SpriteCollab](https://github.com/PMDCollab/SpriteCollab) (CC BY-NC 4.0, credit to its artists). Both are downloaded on first use. Pokémon is © Nintendo, Game Freak and The Pokémon Company. This is a personal project; don't redistribute it with the sprites.

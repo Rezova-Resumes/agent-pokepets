@@ -43,7 +43,7 @@ const DEFAULT_SETTINGS = {
 };
 // The pet window is a transparent canvas holding the pet plus its thread cards.
 // `petAnchor` is the bottom-centre of the pet in screen points; the window is placed around it.
-const PET_STAGE = { small: 96, medium: 128, large: 192 };
+const PET_STAGE = { small: 150, medium: 196, large: 240 };
 const PET_WIN_W = 340;
 const TRAY_SPACE = 340; // room for the expanded card stack
 const PET_PAD = 8;
@@ -429,6 +429,10 @@ function registerIpc() {
   handle("sprite", (id, opts) => {
     if (!Number.isInteger(id) || id < 1 || id > POKEDEX.length) throw new Error("bad id");
     return sprites.get(id, opts ?? {});
+  });
+  handle("walk-sprite", (id, opts) => {
+    if (!Number.isInteger(id) || id < 1 || id > POKEDEX.length) throw new Error("bad id");
+    return sprites.getWalk(id, { shiny: Boolean(opts?.shiny) });
   });
   handle("open-session", (id) => openSession(String(id)));
   handle("dismiss-session", (id) => dismissSession(String(id)));

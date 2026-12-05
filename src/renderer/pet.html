@@ -16,11 +16,19 @@
         <div id="shadow"></div>
         <img id="wild" class="hidden" alt="" draggable="false" />
         <div id="ball" class="hidden"></div>
+        <div id="sparkle" class="hidden"><i></i><i></i><i></i><i></i></div>
         <div id="sprite-wrap">
           <div id="lift">
-            <div id="tilt"><img id="sprite" alt="" draggable="false" /></div>
+            <div id="tilt">
+              <div id="bounce">
+                <canvas id="still"></canvas>
+                <img id="sprite" alt="" draggable="false" />
+                <div id="walk" class="hidden"></div>
+              </div>
+            </div>
           </div>
         </div>
+        <div id="hit"></div>
         <div id="badge" class="hidden"></div>
         <div id="float" class="hidden"></div>
       </div>
