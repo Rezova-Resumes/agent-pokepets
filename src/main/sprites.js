@@ -122,7 +122,8 @@ class SpriteCache {
     const key = `pmd:${id}:${anim}:${shiny ? 1 : 0}`;
     if (this.pending.has(key)) return this.pending.get(key);
     const job = (async () => {
-      const dir = path.join(this.dir, "pmd");
+      // v2: per-direction bounds. (A new folder also avoids an older lowercase walk cache.)
+      const dir = path.join(this.dir, "pmd-v2");
       await fsp.mkdir(dir, { recursive: true });
       const tag = `${id}${shiny ? "s" : ""}`;
       const metaFile = path.join(dir, `${tag}-${anim}.json`);

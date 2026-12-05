@@ -6,6 +6,9 @@
 // Durations are in game frames (1/60 s).
 window.PmdActor = (() => {
   const metaCache = new Map();
+  // Loaded after Idle. Only the first row of names exists for every Pokémon; the rest are
+  // used when present (Pose, Pain, Wake) and fall back otherwise.
+  const EXTRA = ["Walk", "Sleep", "Hop", "Hurt", "Charge", "Attack", "Pose", "Pain", "Wake"];
 
   function loadMeta(id, anim, shiny) {
     const key = `${id}:${anim}:${shiny ? 1 : 0}`;
@@ -54,7 +57,7 @@ window.PmdActor = (() => {
       this.play("Idle", { row: 0 });
       // Load the rest in the background; anything missing falls back to Idle.
       if (!idle.fallback) {
-        for (const name of ["Walk", "Sleep", "Hop", "Hurt"]) {
+        for (const name of EXTRA) {
           loadMeta(id, name, shiny).then((m) => {
             if (token === this.token && m) this.anims[name] = m;
           });
@@ -83,8 +86,11 @@ window.PmdActor = (() => {
       return Boolean(this.anims[name]);
     }
 
-    /** Starts an animation. Non-looping ones call onDone at the end. */
-    play(name, { row, loop = true, onDone = null, speed = 1, restart = false } = {}) {
+    /**
+     * Starts an animation. Non-looping ones call onDone at the end. `still` shows one frame
+     * (`frame`, default 0) without animating, e.g. a standing pose or a walk driven by drag distance.
+     */
+    play(name, { row, loop = true, onDone = null, speed = 1, restart = false, still = false, frame = 0 } = {}) {
       const meta = this.anims[name] ?? this.anims.Idle;
       if (!meta) return;
       const actual = this.anims[name] ? name : "Idle";
@@ -92,12 +98,24 @@ window.PmdActor = (() => {
       const nextRow = Math.min(row ?? c?.row ?? 0, Math.max(0, meta.rows.length - 1));
       if (c && c.name === actual && !restart && loop && c.loop) {
         c.row = nextRow;
-        c.speed = speed;
+        c.speed = still ? 0 : speed;
+        if (still) c.frame = frame % meta.durations.length;
+        this.draw();
         return;
       }
-      this.current = { name: actual, meta, row: nextRow, frame: 0, acc: 0, loop, onDone, speed };
+      this.current = { name: actual, meta, row: nextRow, frame: still ? frame % meta.durations.length : 0, acc: 0, loop, onDone, speed: still ? 0 : speed };
       this.el.style.backgroundImage = `url("${meta.url}")`;
       this.draw();
+    }
+
+    frames(name) {
+      return (this.anims[name] ?? this.anims.Idle)?.durations.length ?? 1;
+    }
+
+    /** Total length of an animation in ms. */
+    duration(name) {
+      const m = this.anims[name];
+      return m ? (m.durations.reduce((a, b) => a + b, 0) * 1000) / 60 : 0;
     }
 
     setRow(row) {
