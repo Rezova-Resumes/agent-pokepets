@@ -41,7 +41,8 @@ let skipFlip = false;
 let loadedKey = null;
 let oneShot = false; // a Hop/Hurt is playing; base animation resumes after it
 let lastActiveAt = Date.now();
-let glance = { row: 0, until: 0, next: Date.now() + 8000 };
+// The idle cycle is a little hop in place; play it brisk so it reads as a hop, not a slow bob.
+const IDLE_SPEED = 1.4;
 let nextHopAt = 0;
 let drag = { vx: 0, vy: 0, lastMoveAt: 0, row: 0, face: 0, dist: 0, pendingRow: 0, pendingSince: 0 };
 let nextFidgetAt = Date.now() + 25_000;
@@ -157,8 +158,9 @@ function updateAnim() {
   }
   // Awake. PMD idles step in place, which reads as walking, so Calm holds a still pose and
   // breathes now and then (see frameLoop); Lively loops the idle slowly.
-  const row = mood === "working" && now < glance.until ? glance.row : 0;
-  if (motion() === "lively") actor.play("Idle", { row, speed: 0.6 });
+  // Always faces forward at rest (side glances looked like twitching).
+  const row = 0;
+  if (motion() === "lively") actor.play("Idle", { row, speed: IDLE_SPEED });
   else actor.play("Idle", { row, still: true, frame: 0 });
 }
 
@@ -177,14 +179,6 @@ function frameLoop(t) {
   const now = Date.now();
   if (state && !dragging && !oneShot && motion() !== "still") {
     const mood = activity();
-    // Working: glance around every so often.
-    if (mood === "working" && !hoverPet && now > glance.next) {
-      glance = { row: [1, 7, 2, 6][Math.floor(Math.random() * 4)], until: now + 1800, next: now + 7000 + Math.random() * 6000 };
-      updateAnim();
-    } else if (glance.until && now > glance.until) {
-      glance.until = 0;
-      updateAnim();
-    }
     // Needs you: hop now and then to get your attention.
     if (mood === "waiting" && now > nextHopAt) {
       nextHopAt = now + 2600;
@@ -203,7 +197,7 @@ function frameLoop(t) {
       }
       if (actor.has(breath)) {
         oneShot = true;
-        actor.play(breath, { row: 0, loop: false, restart: true, speed: breath === "Idle" ? 0.6 : 1, onDone: () => {
+        actor.play(breath, { row: 0, loop: false, restart: true, speed: breath === "Idle" ? IDLE_SPEED : 1, onDone: () => {
           oneShot = false;
           updateAnim();
         } });
