@@ -31,11 +31,44 @@ function renderHeader() {
   $("xp-fill").style.width = `${Math.round(pet.progress * 100)}%`;
   $("xp-text").textContent = pet.level >= 100 ? "Max level" : `${fmtTokens(pet.tokensToNextLevel)} tokens to Lv ${pet.level + 1}`;
   $("encounter-text").textContent = `Encounter in ${fmtTokens(g.tokensToEncounter)}`;
+  const next = g.perks.next;
+  $("stars").textContent = `★ ${g.stars}`;
+  $("stars").title = next
+    ? `Trainer stars. ${next.stars - g.stars} more to unlock: ${next.label}.\nEach Pokémon earns a star at Lv 10, 20 and 30, and 2 for reaching its final evolution.`
+    : "Trainer stars. All perks unlocked.";
   $("encounter-text").title = `One wild Pokémon every ${fmtTokens(g.encounterEvery)} tokens`;
+}
+
+function renderEncounterChoice(banner) {
+  const pending = state.game.pendingEncounters[0];
+  if (!pending) return false;
+  banner.classList.remove("hidden");
+  banner.replaceChildren(
+    el("p", {}, `${pending.options.length} wild Pokémon appeared! Catch one:`),
+    el(
+      "div",
+      { class: "wild-choices" },
+      pending.options.map((o) => {
+        const img = el("img", { alt: "", draggable: "false", class: "sprite-px" });
+        setSprite(img, o.speciesId, { animated: false, shiny: o.shiny });
+        return el(
+          "button",
+          { class: "wild", onclick: () => api.chooseEncounter(pending.id, o.speciesId) },
+          o.shiny ? el("span", { class: "shiny" }, "✨") : null,
+          img,
+          el("span", { class: "n" }, o.name),
+          el("span", { class: "l" }, `Lv ${o.level}`),
+        );
+      }),
+    ),
+    ...(state.game.pendingEncounters.length > 1 ? [el("small", { class: "more-pending" }, `${state.game.pendingEncounters.length - 1} more waiting`)] : []),
+  );
+  return true;
 }
 
 function renderBanner() {
   const banner = $("evolve-banner");
+  if (renderEncounterChoice(banner)) return;
   const pet = state.game.pets.find((p) => p.awaitingChoice && !p.everstone && !bannerDismissed.has(p.uid));
   if (!pet) {
     banner.classList.add("hidden");
@@ -185,6 +218,16 @@ function evolutionLine(p) {
   return `Can evolve into ${p.nextEvolution.map((e) => `${e.name} (Lv ${e.level})`).join(", ")}. You pick.`;
 }
 
+function starHint(p) {
+  const nextLevel = [10, 20, 30].find((l) => p.level < l);
+  const final = p.nextEvolution.length === 0;
+  if (p.stars >= 5 || (!nextLevel && final)) return "All stars earned. Raise another Pokémon for more";
+  const parts = [];
+  if (nextLevel) parts.push(`next at Lv ${nextLevel}`);
+  if (!final && !p.everstone) parts.push("+2 for its final evolution");
+  return parts.join(", ");
+}
+
 function renderParty() {
   const root = $("tab-party");
   if (root.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
@@ -226,6 +269,12 @@ function renderParty() {
       { class: "muted" },
       `Lv ${p.level} · ${p.origin === "starter" ? "Your starter" : `Caught ${new Date(p.caughtAt).toLocaleDateString()}`}. ${evolutionLine(p)}`,
     ),
+    el(
+      "div",
+      { class: "field" },
+      el("span", { class: "label" }, "Trainer stars", el("small", {}, starHint(p))),
+      el("span", { class: "pet-stars", title: `${p.stars} of 5` }, "★".repeat(p.stars) + "☆".repeat(5 - p.stars)),
+    ),
     el("div", { class: "field" }, el("span", { class: "label" }, "Nickname"), nick),
     p.forms.length > 1
       ? el(
@@ -261,6 +310,12 @@ function renderParty() {
   root.replaceChildren(
     grid,
     detail,
+    el(
+      "div",
+      { class: "perks" },
+      el("div", { class: "perks-title" }, `★ ${g.stars} Trainer stars`, el("small", {}, "Each Pokémon: Lv 10, 20, 30 and +2 for a final evolution (5 max)")),
+      g.perks.list.map((k) => el("div", { class: `perk${k.unlocked ? " on" : ""}` }, el("b", {}, `★ ${k.stars}`), el("span", {}, k.label))),
+    ),
     el("div", { class: "dex-line" }, `Pokédex ${g.dexCaught} / ${g.dexTotal} · ${fmtTokens(g.lifetimeTokens)} tokens since you started · Only the pet on your desktop earns XP`),
   );
 }

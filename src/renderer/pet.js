@@ -260,11 +260,15 @@ function visibleItems() {
   const mode = state?.settings.tray ?? "always";
   const sessions = state?.sessions ?? [];
   // Encounter/evolution cards share the space, so the stack never outgrows the window.
-  const room = Math.max(1, EXPANDED_MAX - eventCards.length);
+  const room = Math.max(1, EXPANDED_MAX - eventCards.length - ((state?.game.pendingEncounters ?? []).length ? 1 : 0));
   let res = { entries: [], hidden: sessions.length };
   if (mode === "always") res = trayEntries(sessions, { max: Math.min(room, state.settings.trayMax ?? 3), room, expanded });
   else if (mode === "hover" && expanded) res = trayEntries(sessions, { room, expanded: true });
-  const items = [...eventCards, ...res.entries.map((e) => (e.type === "group" ? groupItem(e.sessions) : sessionItem(e.session)))];
+  const pending = state?.game.pendingEncounters ?? [];
+  const choiceCard = pending.length
+    ? [{ id: "pending:encounter", kind: "event", status: "event", action: "party", dismissable: false, title: `${pending[0].options.length} wild Pokémon appeared!`, line: pending.length > 1 ? `Pick one to catch · ${pending.length - 1} more waiting` : "Pick one to catch" }]
+    : [];
+  const items = [...choiceCard, ...eventCards, ...res.entries.map((e) => (e.type === "group" ? groupItem(e.sessions) : sessionItem(e.session)))];
   const shownSessions = res.entries.reduce((n, e) => n + (e.type === "group" ? e.sessions.length : 1), 0);
   return { items, hidden: res.hidden, shownSessions };
 }
@@ -288,6 +292,10 @@ function buildCard() {
       return;
     }
     if (item.kind === "event") {
+      if (item.id === "pending:encounter") {
+        api.togglePanel("party");
+        return;
+      }
       removeEventCard(item.id);
       api.togglePanel(item.action === "party" ? "party" : "agents");
     } else if (item.kind === "group") {
@@ -591,7 +599,13 @@ async function drain() {
       if (e.type === "encounter") await playEncounter(e);
       else if (e.type === "evolved") await playEvolution(e);
       else if (e.type === "level-up") playLevelUp(e);
-      else if (e.type === "evolution-choice") {
+      else if (e.type === "encounter-choice") {
+        hop();
+        renderCards();
+      } else if (e.type === "stars") {
+        const unlocked = e.unlocked.length ? `Unlocked: ${e.unlocked.join(", ")}` : `${e.to - e.from === 1 ? "A new star" : `${e.to - e.from} new stars`} for raising your Pokémon`;
+        pushEventCard({ title: `★ ${e.to} Trainer stars`, line: unlocked, action: "party" }, e.unlocked.length ? 12000 : 6000);
+      } else if (e.type === "evolution-choice") {
         pushEventCard({ title: "Something's happening…", line: "Your pet can evolve. Click to choose", action: "party" }, 15000);
       }
     }

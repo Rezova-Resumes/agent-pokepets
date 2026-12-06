@@ -107,20 +107,56 @@ function checkEvolution(state, pet, pokedex, events) {
   }
 }
 
-function encounterPool(pokedex, state) {
+// ---------- Trainer stars ----------
+// Stars reward raising many Pokémon rather than one: each Pokémon earns at most 5
+// (Lv 10, 20, 30, plus 2 for evolving into its final form).
+const STAR_LEVELS = [10, 20, 30];
+const FINAL_EVO_STARS = 2;
+const PERKS = [
+  { stars: 5, id: "rare", label: "More Pokémon you haven't caught" },
+  { stars: 10, id: "choice2", label: "Choose 1 of 2 wild Pokémon" },
+  { stars: 20, id: "choice3", label: "Choose 1 of 3, and legendaries get likelier" },
+  { stars: 40, id: "shiny", label: "Shinies: 1 in 16 instead of 1 in 20" },
+];
+
+/** Stars one Pokémon has earned. Level and evolution only go up, so stars are never lost. */
+function petStars(pet, pokedex) {
+  const level = levelForXp(pet.xp);
+  const levelStars = STAR_LEVELS.filter((l) => level >= l).length;
+  const species = byId(pokedex, pet.speciesId);
+  const evolvedToFinal = species && species.evolvesFrom && species.evolvesTo.length === 0;
+  return levelStars + (evolvedToFinal ? FINAL_EVO_STARS : 0);
+}
+
+function totalStars(state, pokedex) {
+  return state.pets.reduce((n, p) => n + petStars(p, pokedex), 0);
+}
+
+function perksFor(stars) {
+  const has = (id) => stars >= PERKS.find((p) => p.id === id).stars;
+  return {
+    rare: has("rare"),
+    choices: has("choice3") ? 3 : has("choice2") ? 2 : 1,
+    legendaryWeight: has("choice3") ? 0.35 : 0.12,
+    shinyOdds: has("shiny") ? 1 / 16 : SHINY_ODDS,
+    next: PERKS.find((p) => stars < p.stars) ?? null,
+  };
+}
+
+function encounterPool(pokedex, state, perks = perksFor(0)) {
   const caught = new Set(state.dex.caught);
   return pokedex
     .filter((p) => p.pmd !== false) // the desktop pet needs PMD sprites
     .filter((p) => !p.evolvesFrom || byId(pokedex, p.evolvesFrom)?.baby)
     .map((p) => {
-      let weight = p.legendary || p.mythical ? 0.12 : 1;
-      if (!caught.has(p.id)) weight *= 2; // nudge toward filling the Pokédex
+      let weight = p.legendary || p.mythical ? perks.legendaryWeight : 1;
+      if (!caught.has(p.id)) weight *= perks.rare ? 4 : 2; // nudge toward filling the Pokédex
       return { p, weight };
     });
 }
 
-function rollEncounter(state, pokedex, rng) {
-  const pool = encounterPool(pokedex, state);
+function rollEncounter(state, pokedex, rng, perks = perksFor(0), exclude = new Set()) {
+  const pool = encounterPool(pokedex, state, perks).filter((x) => !exclude.has(x.p.id));
   const total = pool.reduce((s, x) => s + x.weight, 0);
   let r = rng() * total;
   let species = pool[pool.length - 1].p;
@@ -135,7 +171,7 @@ function rollEncounter(state, pokedex, rng) {
   let level = rare ? 40 + Math.floor(rng() * 11) : 5 + Math.floor(rng() * 11);
   const firstEvo = Math.min(...species.evolvesTo.map((e) => e.level), Infinity);
   if (level >= firstEvo) level = Math.max(2, firstEvo - 1);
-  return { species, level, shiny: rng() < SHINY_ODDS };
+  return { species, level, shiny: rng() < perks.shinyOdds };
 }
 
 /**
@@ -148,6 +184,7 @@ function addTokens(state, tokens, { pokedex, settings, rng = Math.random }) {
   state.lifetimeTokens += tokens;
 
   const pet = equipped(state);
+  const starsBefore = totalStars(state, pokedex);
   if (pet) {
     const before = levelForXp(pet.xp);
     pet.xp = Math.min(xpForLevel(MAX_LEVEL), pet.xp + tokens / settings.tokensPerXp);
@@ -162,14 +199,48 @@ function addTokens(state, tokens, { pokedex, settings, rng = Math.random }) {
     const milestone = state.nextEncounterAt;
     state.nextEncounterAt += settings.encounterEvery;
     if (!pet) continue;
-    const { species, level, shiny } = rollEncounter(state, pokedex, rng);
-    const wild = newPet(state, species.id, level, { rng, origin: "encounter", shiny });
-    wild.metAtTokens = milestone;
-    state.log.push({ type: "caught", uid: wild.uid, speciesId: species.id, at: Date.now(), milestone });
-    events.push({ type: "encounter", uid: wild.uid, speciesId: species.id, name: species.name, level, shiny });
+    const perks = perksFor(totalStars(state, pokedex));
+    const options = [];
+    const seen = new Set();
+    for (let i = 0; i < perks.choices; i++) {
+      const o = rollEncounter(state, pokedex, rng, perks, seen);
+      seen.add(o.species.id);
+      options.push({ speciesId: o.species.id, name: o.species.name, level: o.level, shiny: o.shiny });
+    }
+    state.pendingEncounters ??= [];
+    if (options.length === 1 || state.pendingEncounters.length >= 5) {
+      events.push(catchWild(state, options[0], milestone, rng));
+    } else {
+      const id = `enc${milestone}`;
+      state.pendingEncounters.push({ id, milestone, options });
+      events.push({ type: "encounter-choice", id, options });
+    }
   }
   if (state.log.length > 200) state.log.splice(0, state.log.length - 200);
+  const starsAfter = totalStars(state, pokedex);
+  if (starsAfter > starsBefore) {
+    const unlocked = PERKS.filter((p) => starsBefore < p.stars && starsAfter >= p.stars);
+    events.push({ type: "stars", from: starsBefore, to: starsAfter, unlocked: unlocked.map((p) => p.label) });
+  }
   return events;
+}
+
+function catchWild(state, o, milestone, rng) {
+  const wild = newPet(state, o.speciesId, o.level, { rng, origin: "encounter", shiny: o.shiny });
+  wild.metAtTokens = milestone;
+  state.log.push({ type: "caught", uid: wild.uid, speciesId: o.speciesId, at: Date.now(), milestone });
+  return { type: "encounter", uid: wild.uid, speciesId: o.speciesId, name: o.name, level: o.level, shiny: o.shiny };
+}
+
+/** Picks one Pokémon from a pending "choose 1 of N" encounter. */
+function chooseEncounter(state, id, speciesId, { rng = Math.random } = {}) {
+  const list = state.pendingEncounters ?? [];
+  const i = list.findIndex((e) => e.id === id);
+  if (i < 0) throw new Error("That encounter is gone");
+  const o = list[i].options.find((x) => x.speciesId === speciesId);
+  if (!o) throw new Error("Not one of the choices");
+  const [{ milestone }] = list.splice(i, 1);
+  return [catchWild(state, o, milestone, rng)];
 }
 
 /** This species and every earlier stage of its line (base first), e.g. Charmander, Charmeleon, Charizard. */
@@ -196,9 +267,15 @@ function evolve(state, uid, targetId, { pokedex }) {
   const pet = state.pets.find((p) => p.uid === uid);
   if (!pet) throw new Error("No such pet");
   if (!evolutionOptions(pet, pokedex).some((o) => o.id === targetId)) throw new Error("Can't evolve into that yet");
+  const before = totalStars(state, pokedex);
   const events = [];
   applyEvolution(state, pet, targetId, pokedex, events);
   checkEvolution(state, pet, pokedex, events);
+  const after = totalStars(state, pokedex);
+  if (after > before) {
+    const unlocked = PERKS.filter((p) => before < p.stars && after >= p.stars);
+    events.push({ type: "stars", from: before, to: after, unlocked: unlocked.map((p) => p.label) });
+  }
   return events;
 }
 
@@ -247,6 +324,11 @@ module.exports = {
   evolutionOptions,
   formsOf,
   setForm,
+  petStars,
+  totalStars,
+  perksFor,
+  chooseEncounter,
+  PERKS,
   levelForXp,
   xpForLevel,
   retargetEncounters,

@@ -539,3 +539,91 @@ body.starter-mode #app > :not(#starter) {
 .form.on {
   box-shadow: inset 0 0 0 2px var(--blue);
 }
+
+.chip.stars {
+  color: #e3a008;
+  background: rgba(245, 180, 0, 0.14);
+}
+.pet-stars {
+  color: #e3a008;
+  letter-spacing: 1px;
+  font-size: 14px;
+}
+.perks {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--card);
+}
+.perks-title {
+  font-weight: 650;
+  margin-bottom: 6px;
+  display: flex;
+  flex-direction: column;
+}
+.perks-title small {
+  color: var(--fg-2);
+  font-weight: 400;
+  font-size: 11px;
+}
+.perk {
+  display: flex;
+  gap: 8px;
+  padding: 3px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.perk b {
+  width: 34px;
+  flex: none;
+  font-weight: 650;
+}
+.perk.on {
+  color: var(--fg);
+}
+.perk.on b {
+  color: #e3a008;
+}
+.wild-choices {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.wild {
+  position: relative;
+  border: 0;
+  border-radius: 12px;
+  background: var(--card-hover);
+  padding: 4px 4px 8px;
+  text-align: center;
+  transition: transform 140ms ease;
+}
+.wild:hover {
+  transform: translateY(-2px);
+}
+.wild img {
+  width: 72px;
+  height: 72px;
+  object-fit: contain;
+  display: block;
+  margin: 0 auto -4px;
+}
+.wild .n {
+  display: block;
+  font-weight: 600;
+  font-size: 12px;
+}
+.wild .l {
+  color: var(--fg-2);
+  font-size: 11px;
+}
+.wild .shiny {
+  position: absolute;
+  top: 5px;
+  right: 7px;
+}
+.more-pending {
+  display: block;
+  margin-top: 6px;
+  color: var(--fg-2);
+}

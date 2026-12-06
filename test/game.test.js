@@ -140,3 +140,40 @@ test("forms: a Charizard can appear as Charmander or Charmeleon without losing p
   // Pikachu can show as Pichu, its baby form.
   assert.deepEqual(game.formsOf(25, POKEDEX), [172, 25]);
 });
+
+test("stars: Lv 10/20/30 give one each, a final evolution gives two, at most 5 per Pokémon", () => {
+  const s = starter(4);
+  const pet = game.equipped(s);
+  assert.equal(game.petStars(pet, POKEDEX), 0);
+  game.addTokens(s, (game.xpForLevel(20) - pet.xp) * settings.tokensPerXp, ctx());
+  assert.equal(game.petStars(pet, POKEDEX), 2); // Lv 10, 20 (Charmeleon isn't final)
+  game.addTokens(s, (game.xpForLevel(36) - pet.xp) * settings.tokensPerXp, ctx());
+  assert.equal(pet.speciesId, 6);
+  assert.equal(game.petStars(pet, POKEDEX), 5); // Lv 10/20/30 + 2 for Charizard
+  game.addTokens(s, (game.xpForLevel(90) - pet.xp) * settings.tokensPerXp, ctx());
+  assert.equal(game.petStars(pet, POKEDEX), 5); // capped: grinding one Pokémon stops paying
+  // Single-stage Pokémon don't get the final-evolution stars.
+  assert.equal(game.petStars({ speciesId: 128, xp: game.xpForLevel(40) }, POKEDEX), 3);
+});
+
+test("perks: 10 stars offer a choice of 2, 20 a choice of 3 with no repeats", () => {
+  assert.equal(game.perksFor(4).choices, 1);
+  assert.equal(game.perksFor(10).choices, 2);
+  const p = game.perksFor(20);
+  assert.equal(p.choices, 3);
+  assert.equal(game.perksFor(40).shinyOdds, 1 / 16);
+  const s = starter(1);
+  // Give the trainer 20 stars: four finished Pokémon.
+  for (const id of [6, 9, 3, 149]) s.pets.push({ uid: "x" + id, speciesId: id, xp: game.xpForLevel(30) });
+  assert.equal(game.totalStars(s, POKEDEX), 20);
+  const events = game.addTokens(s, 100_000_000, ctx(Math.random));
+  const choice = events.find((e) => e.type === "encounter-choice");
+  assert.equal(choice.options.length, 3);
+  assert.equal(new Set(choice.options.map((o) => o.speciesId)).size, 3);
+  const before = s.pets.length;
+  const [caught] = game.chooseEncounter(s, choice.id, choice.options[1].speciesId);
+  assert.equal(caught.speciesId, choice.options[1].speciesId);
+  assert.equal(s.pets.length, before + 1);
+  assert.equal(s.pendingEncounters.length, 0);
+  assert.throws(() => game.chooseEncounter(s, choice.id, choice.options[0].speciesId));
+});

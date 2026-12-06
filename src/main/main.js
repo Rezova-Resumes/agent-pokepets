@@ -99,6 +99,7 @@ function petView(pet) {
     tokensToNextLevel: level >= 100 ? 0 : Math.ceil((next - pet.xp) * settings().tokensPerXp),
     shiny: pet.shiny,
     formId: pet.formId ?? pet.speciesId,
+    stars: game.petStars(pet, POKEDEX),
     forms: game.formsOf(pet.speciesId, POKEDEX).map((id) => ({ id, name: speciesName(id) })),
     everstone: pet.everstone,
     awaitingChoice: Boolean(pet.awaitingChoice),
@@ -124,6 +125,12 @@ function view() {
       lifetimeTokens: g.lifetimeTokens,
       tokensToEncounter: g.nextEncounterAt == null ? s.encounterEvery : Math.max(0, g.nextEncounterAt - g.lifetimeTokens),
       encounterEvery: s.encounterEvery,
+      stars: game.totalStars(g, POKEDEX),
+      perks: (() => {
+        const stars = game.totalStars(g, POKEDEX);
+        return { list: game.PERKS.map((p) => ({ ...p, unlocked: stars >= p.stars })), next: game.perksFor(stars).next };
+      })(),
+      pendingEncounters: g.pendingEncounters ?? [],
       dexCaught: g.dex.caught.length,
       dexTotal: POKEDEX.length,
     },
@@ -215,9 +222,10 @@ function handleGameEvents(events) {
       if (e.type === "encounter") notify(`A wild ${e.name} appeared!`, `Gotcha! ${e.name} was caught.`);
       if (e.type === "evolved") notify(`${e.fromName} evolved!`, `It became ${e.toName}.`);
       if (e.type === "evolution-choice") notify(`${speciesName(e.speciesId)} is ready to evolve`, "Pick its evolution in the panel.");
+      if (e.type === "encounter-choice") notify(`${e.options.length} wild Pokémon appeared!`, "Pick one to catch.");
     }
   }
-  const ids = events.flatMap((e) => [e.speciesId, e.toId].filter(Boolean));
+  const ids = events.flatMap((e) => [e.speciesId, e.toId, ...(e.options ?? []).map((o) => o.speciesId)].filter(Boolean));
   if (ids.length) sprites.prefetch(ids).catch(() => {});
 }
 
@@ -506,6 +514,11 @@ function registerIpc() {
     gameStore.save();
     broadcast();
   });
+  handle("choose-encounter", (id, speciesId) => {
+    handleGameEvents(game.chooseEncounter(gameStore.data, String(id), Number(speciesId)));
+    gameStore.save();
+    broadcast();
+  });
   handle("set-form", (uid, formId) => {
     game.setForm(gameStore.data, String(uid), Number(formId), { pokedex: POKEDEX });
     gameStore.save();
@@ -654,7 +667,16 @@ function applySettings(patch) {
 
 // ---------- boot ----------
 
-app.on("second-instance", () => togglePanel());
+/** Opening the app while it runs: bring the pet back if hidden, otherwise show the agent list. */
+function reopen() {
+  if (!settingsStore) return;
+  if (!settings().petVisible) setPetVisible(true);
+  else togglePanel(undefined, "agents");
+}
+app.on("second-instance", reopen);
+// macOS: `open`, Spotlight, Launchpad and Finder activate the running app instead of starting
+// a second one.
+app.on("activate", reopen);
 app.on("window-all-closed", (e) => e.preventDefault());
 
 app.whenReady().then(async () => {
@@ -666,6 +688,12 @@ app.whenReady().then(async () => {
   if ((settingsStore.data.settingsVersion ?? 1) < 2) {
     settingsStore.data.showSubagents = false;
     settingsStore.data.settingsVersion = 2;
+    settingsStore.save();
+  }
+  // Launching the app always brings the pet back (a hidden pet with a hidden menu-bar icon
+  // is hard to find).
+  if (!settingsStore.data.petVisible) {
+    settingsStore.data.petVisible = true;
     settingsStore.save();
   }
   // v3: walking while dragged is the default again.
@@ -705,10 +733,6 @@ app.whenReady().then(async () => {
   createPet();
   createPanel();
   globalShortcut.register("Control+Alt+P", () => setPetVisible(!settings().petVisible));
-  // Opening the app again while it runs brings the pet back if it was hidden.
-  app.on("second-instance", () => {
-    if (!settings().petVisible) setPetVisible(true);
-  });
   screen.on("display-metrics-changed", () => applyPetLayout());
   screen.on("display-removed", () => applyPetLayout());
 
