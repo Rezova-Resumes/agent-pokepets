@@ -28,6 +28,10 @@ Tokens are counted the way T3 Code's usage page counts them: fresh input + cache
 - Click the pet for the agent list, party and settings. Drag it anywhere; it walks in the direction you carry it and lands with a bounce. Control-Option-P hides or shows it.
 - Click the menu-bar Poké Ball for the same panel; right-click for the menu.
 
+## Install
+
+Handing this to someone else's coding agent? Point it at [INSTALL-FOR-AGENTS.md](INSTALL-FOR-AGENTS.md).
+
 ## Develop
 
 ```sh
