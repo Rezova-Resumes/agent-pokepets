@@ -83,6 +83,8 @@ function petView(pet) {
     progress: level >= 100 ? 1 : (pet.xp - floor) / (next - floor),
     tokensToNextLevel: level >= 100 ? 0 : Math.ceil((next - pet.xp) * settings().tokensPerXp),
     shiny: pet.shiny,
+    formId: pet.formId ?? pet.speciesId,
+    forms: game.formsOf(pet.speciesId, POKEDEX).map((id) => ({ id, name: speciesName(id) })),
     everstone: pet.everstone,
     awaitingChoice: Boolean(pet.awaitingChoice),
     options: game.evolutionOptions(pet, POKEDEX).map((o) => ({ id: o.id, name: speciesName(o.id), method: o.method })),
@@ -480,6 +482,21 @@ function registerIpc() {
     gameStore.save();
     broadcast();
   });
+  handle("set-form", (uid, formId) => {
+    game.setForm(gameStore.data, String(uid), Number(formId), { pokedex: POKEDEX });
+    gameStore.save();
+    broadcast();
+  });
+  handle("pet-menu", () => {
+    Menu.buildFromTemplate([
+      { label: "Show agents", click: () => togglePanel(undefined, "agents") },
+      { label: "Party", click: () => togglePanel(undefined, "party") },
+      { label: "Settings…", click: () => togglePanel(undefined, "settings") },
+      { type: "separator" },
+      { label: "Hide pet", accelerator: "Control+Alt+P", click: () => setPetVisible(false) },
+      { label: "Quit Agent PokePets", click: () => app.quit() },
+    ]).popup({ window: petWin });
+  });
   handle("update-pet", (uid, patch) => {
     const clean = {};
     if (patch && "nickname" in patch) clean.nickname = patch.nickname;
@@ -658,6 +675,10 @@ app.whenReady().then(async () => {
   createPet();
   createPanel();
   globalShortcut.register("Control+Alt+P", () => setPetVisible(!settings().petVisible));
+  // Opening the app again while it runs brings the pet back if it was hidden.
+  app.on("second-instance", () => {
+    if (!settings().petVisible) setPetVisible(true);
+  });
   screen.on("display-metrics-changed", () => applyPetLayout());
   screen.on("display-removed", () => applyPetLayout());
 

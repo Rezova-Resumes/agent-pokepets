@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld("pokepets", {
   equip: (uid) => call("equip", uid),
   evolve: (uid, target) => call("evolve", uid, target),
   updatePet: (uid, patch) => call("update-pet", uid, patch),
+  setForm: (uid, formId) => call("set-form", uid, formId),
+  petMenu: () => call("pet-menu"),
   setSettings: (patch) => call("set-settings", patch),
   installHooks: (opts) => call("install-hooks", opts),
   uninstallHooks: () => call("uninstall-hooks"),

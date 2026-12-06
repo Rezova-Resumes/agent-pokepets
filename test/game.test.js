@@ -121,3 +121,22 @@ test("encounters only use Pokémon with PMD sprites, from every generation", () 
   assert.equal(gens.size, 9);
   assert.ok(game.STARTERS.every((id) => POKEDEX[id - 1].pmd));
 });
+
+test("forms: a Charizard can appear as Charmander or Charmeleon without losing progress", () => {
+  const s = starter(4);
+  const pet = game.equipped(s);
+  game.addTokens(s, game.xpForLevel(36) * settings.tokensPerXp, ctx());
+  assert.deepEqual(game.formsOf(pet.speciesId, POKEDEX), [4, 5, 6]);
+  const xp = pet.xp;
+  game.setForm(s, pet.uid, 4, ctx());
+  assert.equal(pet.formId, 4);
+  assert.equal(pet.speciesId, 6);
+  assert.equal(pet.xp, xp);
+  game.addTokens(s, 1_000_000, ctx()); // more tokens don't undo the choice
+  assert.equal(pet.formId, 4);
+  game.setForm(s, pet.uid, 6, ctx());
+  assert.equal(pet.formId, undefined);
+  assert.throws(() => game.setForm(s, pet.uid, 1, ctx()));
+  // Pikachu can show as Pichu, its baby form.
+  assert.deepEqual(game.formsOf(25, POKEDEX), [172, 25]);
+});

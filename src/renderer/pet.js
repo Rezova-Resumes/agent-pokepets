@@ -168,7 +168,7 @@ function renderSprite() {
   if (!state) return;
   const pet = equippedPet();
   if (!pet) return;
-  if (!busy) loadPetSprite(pet.speciesId, pet.shiny);
+  if (!busy) loadPetSprite((pet.formId ?? pet.speciesId), pet.shiny);
   updateAnim();
 }
 
@@ -664,6 +664,10 @@ function release() {
   api.petDragEnd({});
 }
 hit.addEventListener("pointerup", release);
+hit.addEventListener("contextmenu", (ev) => {
+  ev.preventDefault();
+  api.petMenu();
+});
 hit.addEventListener("lostpointercapture", release);
 
 api.onPetDrag((d) => {

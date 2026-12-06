@@ -83,6 +83,7 @@ function applyEvolution(state, pet, targetId, pokedex, events) {
   pet.speciesId = targetId;
   pet.evolvedAt = Date.now();
   delete pet.awaitingChoice;
+  delete pet.formId; // show off the new evolution; earlier forms stay selectable
   recordCatch(state, targetId);
   events.push({ type: "evolved", uid: pet.uid, fromId, toId: targetId, fromName: byId(pokedex, fromId)?.name, toName: byId(pokedex, targetId)?.name });
 }
@@ -171,6 +172,26 @@ function addTokens(state, tokens, { pokedex, settings, rng = Math.random }) {
   return events;
 }
 
+/** This species and every earlier stage of its line (base first), e.g. Charmander, Charmeleon, Charizard. */
+function formsOf(speciesId, pokedex) {
+  const chain = [];
+  for (let id = speciesId, guard = 0; id && guard < 5; guard++) {
+    chain.unshift(id);
+    id = byId(pokedex, id)?.evolvesFrom ?? null;
+  }
+  return chain;
+}
+
+/** Which form the pet appears as. Evolution progress (speciesId) is unchanged. */
+function setForm(state, uid, formId, { pokedex }) {
+  const pet = state.pets.find((p) => p.uid === uid);
+  if (!pet) throw new Error("No such pet");
+  if (!formsOf(pet.speciesId, pokedex).includes(formId)) throw new Error("Not one of its forms");
+  if (formId === pet.speciesId) delete pet.formId;
+  else pet.formId = formId;
+  recordCatch(state, formId);
+}
+
 function evolve(state, uid, targetId, { pokedex }) {
   const pet = state.pets.find((p) => p.uid === uid);
   if (!pet) throw new Error("No such pet");
@@ -224,6 +245,8 @@ module.exports = {
   updatePet,
   equipped,
   evolutionOptions,
+  formsOf,
+  setForm,
   levelForXp,
   xpForLevel,
   retargetEncounters,

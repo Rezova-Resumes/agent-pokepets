@@ -25,7 +25,7 @@ function renderHeader() {
     $("encounter-text").textContent = "";
     return;
   }
-  setSprite($("hero-sprite"), pet.speciesId, { animated: state.settings.animation !== "still", shiny: pet.shiny, pixelScale: 1 });
+  setSprite($("hero-sprite"), pet.formId, { animated: state.settings.animation !== "still", shiny: pet.shiny, pixelScale: 1 });
   $("hero-name").textContent = `${pet.name}${pet.shiny ? " ✨" : ""}`;
   $("hero-level").textContent = pet.nickname ? `Lv ${pet.level} ${pet.species}` : `Lv ${pet.level}`;
   $("xp-fill").style.width = `${Math.round(pet.progress * 100)}%`;
@@ -162,7 +162,7 @@ function renderAgents() {
 
 function monCard(p, { onclick, selected, equipped }) {
   const img = el("img", { alt: "", draggable: "false", class: "sprite-px" });
-  setSprite(img, p.speciesId, { animated: false, shiny: p.shiny });
+  setSprite(img, p.formId, { animated: false, shiny: p.shiny });
   return el(
     "button",
     { class: `mon${selected ? " selected" : ""}`, onclick },
@@ -220,13 +220,29 @@ function renderParty() {
   const detail = el(
     "div",
     { class: "detail-card" },
-    el("h3", {}, `${p.name}${p.nickname ? ` · ${p.species}` : ""}`),
+    el("h3", {}, `${p.name}${p.nickname ? ` · ${p.species}` : ""}${p.formId !== p.speciesId ? ` (as ${p.forms.find((f) => f.id === p.formId)?.name})` : ""}`),
     el(
       "p",
       { class: "muted" },
       `Lv ${p.level} · ${p.origin === "starter" ? "Your starter" : `Caught ${new Date(p.caughtAt).toLocaleDateString()}`}. ${evolutionLine(p)}`,
     ),
     el("div", { class: "field" }, el("span", { class: "label" }, "Nickname"), nick),
+    p.forms.length > 1
+      ? el(
+          "div",
+          { class: "field" },
+          el("span", { class: "label" }, "Form", el("small", {}, "How it looks. Level and evolution don't change")),
+          el(
+            "div",
+            { class: "forms" },
+            p.forms.map((f) => {
+              const img = el("img", { alt: f.name, title: f.name, draggable: "false", class: "sprite-px" });
+              setSprite(img, f.id, { animated: false, shiny: p.shiny });
+              return el("button", { class: `form${f.id === p.formId ? " on" : ""}`, title: f.name, onclick: () => api.setForm(p.uid, f.id) }, img);
+            }),
+          ),
+        )
+      : null,
     el(
       "div",
       { class: "field" },
