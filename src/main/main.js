@@ -39,6 +39,7 @@ const DEFAULT_SETTINGS = {
   tokensPerXp: 25_000,
   notifications: false,
   launchAtLogin: false,
+  wakeWithAgents: true,
   petVisible: true,
   petAnchor: null,
 };
@@ -61,6 +62,20 @@ let drag = null;
 let petLayout = null; // { placement, petX, stage, bounds }
 
 const settings = () => settingsStore.data;
+const WAKE_FILE = path.join(hooksInstall.APP_DIR, "wake");
+
+/** The hook script opens the app on a new agent prompt while this file exists. */
+function syncWakeFlag(on = settings().wakeWithAgents) {
+  try {
+    if (on) fs.writeFileSync(WAKE_FILE, "");
+    else fs.rmSync(WAKE_FILE, { force: true });
+  } catch {}
+}
+
+function quitUntilReopened() {
+  syncWakeFlag(false);
+  app.quit();
+}
 
 // ---------- state ----------
 
@@ -432,8 +447,17 @@ function trayMenu() {
     { label: "Party", click: () => togglePanel(tray.getBounds(), "party") },
     { label: "Settings…", click: () => togglePanel(tray.getBounds(), "settings") },
     { type: "separator" },
-    { label: "Quit Agent PokePets", click: () => app.quit() },
+    ...quitItems(),
   ]);
+}
+
+function quitItems() {
+  return settings().wakeWithAgents
+    ? [
+        { label: "Quit (wakes when an agent starts)", click: () => app.quit() },
+        { label: "Quit until I reopen it", click: () => quitUntilReopened() },
+      ]
+    : [{ label: "Quit Agent PokePets", click: () => app.quit() }];
 }
 
 function createTray() {
@@ -494,7 +518,7 @@ function registerIpc() {
       { label: "Settings…", click: () => togglePanel(undefined, "settings") },
       { type: "separator" },
       { label: "Hide pet", accelerator: "Control+Alt+P", click: () => setPetVisible(false) },
-      { label: "Quit Agent PokePets", click: () => app.quit() },
+      ...quitItems(),
     ]).popup({ window: petWin });
   });
   handle("update-pet", (uid, patch) => {
@@ -620,6 +644,8 @@ function applySettings(patch) {
   settingsStore.save();
   if (next.petSize !== s.petSize && petWin) applyPetLayout();
   if (next.launchAtLogin !== s.launchAtLogin) app.setLoginItemSettings({ openAtLogin: Boolean(next.launchAtLogin) });
+  next.wakeWithAgents = next.wakeWithAgents !== false;
+  if (next.wakeWithAgents !== s.wakeWithAgents) syncWakeFlag(next.wakeWithAgents);
   if (next.petVisible !== s.petVisible) setPetVisible(next.petVisible);
   t3.recentMinutes = next.readyRetentionMin;
   refreshSessions();
@@ -656,6 +682,10 @@ app.whenReady().then(async () => {
   sprites = new SpriteCache(path.join(dir, "sprites"));
 
   const { token, port } = hooksInstall.ensureAppDir();
+  // Re-arm on every launch: a "Quit until I reopen it" ends once you reopen the app.
+  syncWakeFlag();
+  // Keep the login item pointing at wherever the app lives now.
+  if (settings().launchAtLogin) app.setLoginItemSettings({ openAtLogin: true });
   hooks = new HookSource({ port, token, isT3Hosted: defaultIsT3Hosted });
   hooks.on("change", refreshSessions);
   hooks.on("error", (err) => console.error("[hooks]", err.message));

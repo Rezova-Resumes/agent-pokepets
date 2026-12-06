@@ -369,6 +369,7 @@ function renderSettings() {
       "div",
       { class: "settings-group" },
       field("Open at login", null, toggle(s.launchAtLogin, (v) => set({ launchAtLogin: v }))),
+      field("Wake with agents", "If it's closed, a new Claude Code or Codex prompt opens it", toggle(s.wakeWithAgents !== false, (v) => set({ wakeWithAgents: v }))),
     ),
   ];
   if (state.debug) {
