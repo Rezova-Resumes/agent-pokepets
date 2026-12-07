@@ -8,6 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { stripHandlers, withOurHooks, withoutOurHooks, TARGETS } = require("../src/main/hooks-install");
 const { HookSource, toolDetail } = require("../src/main/sources/hooks");
+const { CHUNK_SIZE, MAX_LINE_BYTES } = require("../src/main/sources/codex-approval");
 const { CodexReadSource } = require("../src/main/sources/codex-read");
 const { mergeSessions, summarize } = require("../src/main/sessions");
 const { buildQuery, toSession } = require("../src/main/sources/t3");
@@ -268,6 +269,163 @@ test("Codex automatic permission review stays working while manual and unknown r
   const outside = path.join(home, `rollout-outside-${sessionId}.jsonl`);
   fs.writeFileSync(outside, `${record("automatic", "auto_review")}\n`);
   assert.equal(request("automatic", { transcriptPath: outside }).status, "waiting");
+});
+
+test("Codex automatic permission review stays working on long transcripts (> 4 MiB) and preserves manual fallback", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-approval-long-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const sessions = path.join(home, "sessions");
+  fs.mkdirSync(sessions);
+  const sessionId = "019ad10b-187b-7e8b-abcd-1234567890ab";
+  const transcriptPath = path.join(sessions, `rollout-long-${sessionId}.jsonl`);
+  const turnContext = (turn_id, approvals_reviewer) =>
+    JSON.stringify({ type: "turn_context", payload: approvals_reviewer === undefined ? { turn_id } : { turn_id, approvals_reviewer } });
+  const responseItem = `${JSON.stringify({ type: "response_item", payload: { text: "x".repeat(4096) } })}\n`;
+
+  // Write turn_context records followed by > 4.5 MiB of ordinary response items (outside the old 4 MiB tail window).
+  const fd = fs.openSync(transcriptPath, "w");
+  try {
+    fs.writeSync(fd, `${turnContext("manual", "user")}\n${turnContext("unknown")}\n${turnContext("automatic", "auto_review")}\n`);
+    const repeatCount = Math.ceil((4.5 * 1024 * 1024) / Buffer.byteLength(responseItem));
+    const batch = responseItem.repeat(64);
+    for (let written = 0; written < repeatCount; written += 64) fs.writeSync(fd, batch);
+  } finally {
+    fs.closeSync(fd);
+  }
+  assert.ok(fs.statSync(transcriptPath).size > 4.5 * 1024 * 1024);
+
+  function request(turnId, filePath = transcriptPath) {
+    const h = new HookSource({ port: 0, token: "t" });
+    h.ingest({
+      agent: "codex",
+      env: { codexHome: home },
+      payload: {
+        hook_event_name: "PermissionRequest", session_id: sessionId, turn_id: turnId,
+        transcript_path: filePath, tool_name: "Bash", tool_use_id: "ask",
+      },
+    });
+    return h.list()[0];
+  }
+
+  const automatic = request("automatic");
+  assert.equal(automatic.status, "working");
+  assert.equal(automatic.detail, "Automatic permission review");
+  assert.equal(request("manual").status, "waiting");
+  assert.equal(request("unknown").status, "waiting");
+  assert.equal(request("unrecorded").status, "waiting");
+
+  // A single oversized response item (> MAX_LINE_BYTES) after turn_context is skipped cleanly without hiding earlier records.
+  const hugeLinePath = path.join(sessions, `rollout-huge-line-${sessionId}.jsonl`);
+  const hugeFd = fs.openSync(hugeLinePath, "w");
+  try {
+    fs.writeSync(hugeFd, `${turnContext("automatic", "auto_review")}\n${turnContext("manual", "user")}\n`);
+    fs.writeSync(hugeFd, '{"type":"response_item","payload":{"text":"');
+    const pad = "a".repeat(64 * 1024);
+    for (let n = 0; n < Math.ceil((MAX_LINE_BYTES + 256 * 1024) / pad.length); n++) fs.writeSync(hugeFd, pad);
+    fs.writeSync(hugeFd, '"}}\n');
+  } finally {
+    fs.closeSync(hugeFd);
+  }
+  assert.equal(request("automatic", hugeLinePath).status, "working");
+  assert.equal(request("manual", hugeLinePath).status, "waiting");
+});
+
+test("Codex transcript scanner handles chunk boundaries, UTF-8 splits, multi-chunk lines, latest turn_context, and corrupt lines", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-approval-edges-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const sessions = path.join(home, "sessions");
+  fs.mkdirSync(sessions);
+  const sessionId = "019ad10b-187b-7e8b-abcd-1234567890ab";
+  const turnContext = (payload) => JSON.stringify({ type: "turn_context", payload });
+
+  function request(turnId, filePath) {
+    const h = new HookSource({ port: 0, token: "t" });
+    h.ingest({
+      agent: "codex",
+      env: { codexHome: home },
+      payload: {
+        hook_event_name: "PermissionRequest", session_id: sessionId, turn_id: turnId,
+        transcript_path: filePath, tool_name: "Bash", tool_use_id: "ask",
+      },
+    });
+    return h.list()[0];
+  }
+
+  // 1. Mid-file chunk boundary cuts directly through the "turn_context" token itself.
+  const splitNeedlePath = path.join(sessions, `rollout-split-needle-${sessionId}.jsonl`);
+  const splitNeedleLine = `${turnContext({ turn_id: "split-needle", approvals_reviewer: "auto_review" })}\n`;
+  const needleCut = Buffer.from(splitNeedleLine).indexOf('"turn_context"') + 6;
+  const needleTailLen = CHUNK_SIZE - (Buffer.byteLength(splitNeedleLine) - needleCut);
+  fs.writeFileSync(splitNeedlePath, `{"type":"session_meta"}\n${splitNeedleLine}${"y".repeat(needleTailLen - 1)}\n`);
+  assert.equal(request("split-needle", splitNeedlePath).status, "working");
+
+  // 2. Chunk boundary cuts directly through a 4-byte UTF-8 emoji inside the turn_context line.
+  const splitUtf8Path = path.join(sessions, `rollout-split-utf8-${sessionId}.jsonl`);
+  const splitUtf8Line = `${turnContext({ note: "🚀é", turn_id: "split-utf8", approvals_reviewer: "auto_review" })}\n`;
+  const emojiCut = Buffer.from(splitUtf8Line).indexOf(Buffer.from("🚀")) + 2;
+  const utf8TailLen = CHUNK_SIZE - (Buffer.byteLength(splitUtf8Line) - emojiCut);
+  fs.writeFileSync(splitUtf8Path, `${splitUtf8Line}${"z".repeat(utf8TailLen - 1)}\n`);
+  assert.equal(request("split-utf8", splitUtf8Path).status, "working");
+
+  // 3. A turn_context line longer than CHUNK_SIZE (spanning multiple chunks) still matches at start-of-file and mid-file.
+  const multiChunkPath = path.join(sessions, `rollout-multi-chunk-${sessionId}.jsonl`);
+  const bigTurnContext = turnContext({
+    turn_id: "big-ctx",
+    approvals_reviewer: "auto_review",
+    instructions: "i".repeat(CHUNK_SIZE + 1024),
+  });
+  fs.writeFileSync(multiChunkPath, `${bigTurnContext}\n${JSON.stringify({ type: "response_item", payload: { ok: true } })}\n`);
+  assert.equal(request("big-ctx", multiChunkPath).status, "working");
+
+  const midMultiChunkPath = path.join(sessions, `rollout-mid-multi-chunk-${sessionId}.jsonl`);
+  const hugeTurnContext = turnContext({
+    turn_id: "mid-big-ctx",
+    approvals_reviewer: "auto_review",
+    instructions: "j".repeat(CHUNK_SIZE * 2 + 1024),
+  });
+  fs.writeFileSync(midMultiChunkPath, `{"type":"session_meta"}\n${hugeTurnContext}\n{"type":"response_item"}\n`);
+  assert.equal(request("mid-big-ctx", midMultiChunkPath).status, "working");
+
+  // 4. Exact chunk boundary immediately after a newline (right.length === 0 with carryChunks).
+  const exactNlPath = path.join(sessions, `rollout-exact-nl-${sessionId}.jsonl`);
+  const exactLine = `${turnContext({ turn_id: "exact-nl", approvals_reviewer: "auto_review" })}\n`;
+  const exactTailLen = CHUNK_SIZE - Buffer.byteLength(exactLine);
+  fs.writeFileSync(exactNlPath, `{"type":"session_meta"}\n${exactLine}${"k".repeat(exactTailLen - 1)}\n`);
+  assert.equal(request("exact-nl", exactNlPath).status, "working");
+
+  // 5. Empty and single-line files (without trailing newline) behave as expected.
+  const emptyPath = path.join(sessions, `rollout-empty-${sessionId}.jsonl`);
+  fs.writeFileSync(emptyPath, "");
+  assert.equal(request("empty", emptyPath).status, "waiting");
+
+  const singleLinePath = path.join(sessions, `rollout-single-${sessionId}.jsonl`);
+  fs.writeFileSync(singleLinePath, turnContext({ turn_id: "solo", approvals_reviewer: "auto_review" }));
+  assert.equal(request("solo", singleLinePath).status, "working");
+  assert.equal(request("other", singleLinePath).status, "waiting");
+
+  // 6. Multiple turn_context records for the same turn_id: the latest record wins; corrupt lines are ignored.
+  const multiTurnPath = path.join(sessions, `rollout-multi-turn-${sessionId}.jsonl`);
+  fs.writeFileSync(multiTurnPath, [
+    turnContext({ turn_id: "auto-then-manual", approvals_reviewer: "auto_review" }),
+    turnContext({ turn_id: "manual-then-auto", approvals_reviewer: "user" }),
+    turnContext({ turn_id: "auto-then-unknown", approvals_reviewer: "auto_review" }),
+    turnContext({ turn_id: "auto-then-manual", approvals_reviewer: "user" }),
+    turnContext({ turn_id: "manual-then-auto", approvals_reviewer: "auto_review" }),
+    turnContext({ turn_id: "auto-then-unknown" }),
+    '{"type":"turn_context","payload":{"turn_id":"manual-then-auto","approvals_reviewer":"user"', // truncated JSON
+    'not json at all "turn_context" "turn_context"',
+  ].join("\n") + "\n");
+  assert.equal(request("auto-then-manual", multiTurnPath).status, "waiting");
+  assert.equal(request("manual-then-auto", multiTurnPath).status, "working");
+  assert.equal(request("auto-then-unknown", multiTurnPath).status, "waiting");
+
+  // 7. Symlink inside sessions/ pointing outside and path traversal are both rejected.
+  const outsideTarget = path.join(home, `outside-${sessionId}.jsonl`);
+  fs.writeFileSync(outsideTarget, `${turnContext({ turn_id: "sym", approvals_reviewer: "auto_review" })}\n`);
+  const symlinkPath = path.join(sessions, `rollout-sym-${sessionId}.jsonl`);
+  fs.symlinkSync(outsideTarget, symlinkPath);
+  assert.equal(request("sym", symlinkPath).status, "waiting");
+  assert.equal(request("sym", path.join(sessions, "..", `outside-${sessionId}.jsonl`)).status, "waiting");
 });
 
 test("subagent events stay on their parent, dedupe T3 workers, and never hide a pending card", () => {
