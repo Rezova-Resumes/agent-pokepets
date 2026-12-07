@@ -198,10 +198,10 @@ class T3Connection extends EventEmitter {
   }
 
   /** Calls a T3 tool. A rejected token ends the sign-in. */
-  async call(name, args = {}) {
+  async call(name, args = {}, opts) {
     const client = await this.#client();
     try {
-      return await client.callTool(name, args);
+      return await client.callTool(name, args, opts);
     } catch (err) {
       if (err instanceof McpAuthError) this.#expire("T3 Code ended this sign-in. Connect again.");
       throw err;

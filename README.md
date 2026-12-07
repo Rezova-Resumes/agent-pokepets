@@ -31,6 +31,20 @@ Tokens are counted the way T3 Code's usage page counts them: fresh input + cache
 - Click the pet for the agent list, party and settings. Drag it anywhere; it walks in the direction you carry it and lands with a bounce. Control-Option-P hides or shows it; change or turn off the shortcut in Settings → Keyboard shortcuts.
 - Click the menu-bar Poké Ball for the same panel; right-click for the menu.
 
+## Quick Chat
+
+Press Option-Space (Control-Option-Q if ChatGPT, Codex or Raycast was running when you first got this version) to open a small composer attached to the pet. Press it again, or Escape, to close it; your draft stays in memory (never on disk) and focus goes back to the app you were in. It needs the T3 Code sign-in below.
+
+- It opens under the pet, centered on it, with the thread cards above the pet. If the screen is short there, the pet moves up a little (or the card stack gets shorter) until Quick Chat closes; that temporary spot is never saved, and dragging the pet meanwhile sets a new one. Only on a very small display does it go beside the pet.
+- Type and press Return to send; Shift-Return adds a line. The model picker sits next to Send; your model and thinking effort are remembered.
+- A fresh Quick Chat goes to a new thread in No project (T3's scratch folder) with Approval required. The options button (⌘,) shows the project, thread, thinking effort, runtime mode and other model options. ⌘1–5 open the pickers directly; arrows, typing to filter, Return and Escape work inside them.
+- Anything that isn't the default (another project, an existing thread, a higher mode) shows as an amber pill above the text box, with × to undo it, and a dot on the options button.
+- Only modes your T3 sign-in allows are offered. A message to an existing thread is always queued: a running agent is never steered or interrupted. Threads that run with more access than your sign-in has are shown but can't be picked.
+- Each send happens once. While one is in flight Send is disabled. If T3's answer is lost, sending the same message again reuses its request id, so T3 doesn't start a second agent.
+- The new thread shows up as a working card on the pet straight away.
+- Change or turn off the shortcut in Settings → Keyboard shortcuts. Development builds start with it off.
+- `npm run screens:quickchat` renders it in light and dark mode with long names, checks the layout and saves screenshots to `dist/quickchat-screens`.
+
 ## T3 Code sign-in
 
 Settings → T3 Code sign-in → Connect opens T3 Code's approval page in your browser. There you pick what Agent PokePets may do, from Read only to Full access; Approval required is the safest level that can still start threads. T3 enforces that level on every thread the app starts, so the app can't raise it. The sign-in lasts 30 days. Disconnect ends it on T3's side too.

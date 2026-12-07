@@ -290,7 +290,8 @@ function visibleItems() {
   const sessions = state.sessions;
   const encounter = pendingEncounterItem();
   // Encounter/evolution cards share the space, so the stack never outgrows the window.
-  const room = Math.max(1, EXPANDED_MAX - eventCards.length - (encounter ? 1 : 0));
+  // The window may be shorter for a while (Quick Chat open), so it says how many cards fit.
+  const room = Math.max(1, Math.min(EXPANDED_MAX, layout?.room ?? EXPANDED_MAX) - eventCards.length - (encounter ? 1 : 0));
   let res = { entries: [], hidden: sessions.length };
   if (mode === "always") res = trayEntries(sessions, { max: Math.min(room, state.settings.trayMax ?? 3), room, expanded });
   else if (mode === "hover" && expanded) res = trayEntries(sessions, { room, expanded: true });

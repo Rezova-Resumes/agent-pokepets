@@ -18,6 +18,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ELECTRON = path.join(ROOT, "node_modules/electron/dist/Electron.app/Contents/MacOS/Electron");
@@ -88,20 +89,22 @@ const GUARDED = [
 const fingerprint = () => Object.fromEntries(GUARDED.map((f) => [f, fs.existsSync(f) ? crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex") : null]));
 const before = fingerprint();
 
-function launch({ customData = true } = {}) {
+function launch({ customData = true, t3Home = path.join(tmp, ".t3"), extraEnv = {} } = {}) {
   // T3CODE_HOME points at an empty folder, so the test app can't see or sign in to the real
   // T3 Code. T3's own variables (a T3 terminal's MCP credentials among them) are dropped.
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^T3(CODE)?_/.test(k)));
-  Object.assign(env, { HOME: tmp, T3CODE_HOME: path.join(tmp, ".t3"), POKEPETS_DEBUG: "1", POKEPETS_KEEP_PANEL: "1", POKEPETS_HEADLESS: "1" });
+  Object.assign(env, { HOME: tmp, T3CODE_HOME: t3Home, POKEPETS_DEBUG: "1", POKEPETS_KEEP_PANEL: "1", POKEPETS_HEADLESS: "1", ...extraEnv });
   if (customData) env.POKEPETS_DATA_DIR = dataDir;
   else delete env.POKEPETS_DATA_DIR;
   delete env.ELECTRON_RUN_AS_NODE; // set inside T3 Code's terminals; it would make Electron run as plain Node
+  // A previous run's port file would point at a closed port.
+  fs.rmSync(path.join(customData ? dataDir : path.join(tmp, "Library/Application Support/Agent PokePets Dev"), "DevToolsActivePort"), { force: true });
   child = spawn(ELECTRON, [ROOT, "--remote-debugging-port=0", `--user-data-dir=${customData ? dataDir : path.join(tmp, "Library/Application Support/Agent PokePets Dev")}`], {
     env,
     stdio: ["ignore", "ignore", "pipe"],
   });
   procs.add(child);
-  child.stderr.on("data", () => {}); // drain
+  child.stderr.on("data", (d) => process.env.E2E_STDERR && fs.appendFileSync(process.env.E2E_STDERR, d)); // drain
   child.on("exit", (code, sig) => child && console.log(`  (electron exited: ${code ?? sig})`));
 }
 
@@ -112,14 +115,16 @@ async function devtoolsPort(dir = dataDir) {
 
 /** A DevTools connection to a renderer page, re-found after reloads and crashes. */
 class Renderer {
-  constructor(port) {
+  constructor(port, page = "panel", bridge = "pokepets") {
     this.port = port;
+    this.page = page.replace(/\.html$/, "");
+    this.bridge = bridge;
     this.ws = null;
     this.id = 0;
     this.pending = new Map();
   }
 
-  async connect(page = "panel") {
+  async connect(page = this.page, bridge = this.bridge) {
     this.close();
     const target = await until(async () => {
       const list = await withTimeout(fetch(`http://127.0.0.1:${this.port}/json/list`).then((r) => r.json()), 2000, "target list");
@@ -138,7 +143,7 @@ class Renderer {
     await withTimeout(new Promise((res, rej) => ((ws.onopen = res), (ws.onerror = () => rej(new Error("websocket error"))))), 3000, "websocket open");
     this.ws = ws;
     // Wait for the preload bridge and first state.
-    await until(() => this.eval("typeof window.pokepets === 'object' && document.readyState === 'complete'"), `${page} ready`);
+    await until(() => this.eval(`typeof window.${bridge} === 'object' && document.readyState === 'complete'`), `${page} ready`);
   }
 
   send(method, params = {}, ms = CALL_TIMEOUT_MS) {
@@ -444,6 +449,248 @@ await check("T3 sign-in starts signed out, is in Settings, and can't reach a T3 
 
 panel.close();
 await stopOwned(child);
+
+// ---------- Quick Chat, against a fake T3 Code ----------
+
+const require = createRequire(import.meta.url);
+const { startFakeT3 } = require("../test/fixtures/fake-t3.js");
+const fakeT3 = await startFakeT3();
+{
+  const st = fakeT3.state;
+  const launches = new Map();
+  st.tools.orchestrator_capabilities = (_a, tok) => ({
+    runtimeMode: tok.access,
+    providers: [
+      { providerInstanceId: "claudeAgent", displayName: "Claude", models: [{ id: "claude-opus-5-5", label: "Claude Opus 5.5", options: [{ id: "effort", values: ["low", "medium", "high"], default: "medium" }] }, { id: "claude-haiku-5-5", label: "Claude Haiku 5.5" }], constraints: [] },
+      { providerInstanceId: "codex", displayName: "Codex", models: [{ id: "gpt-6.2-sol", options: [{ id: "reasoningEffort", values: ["low", "high"], default: "low" }] }], constraints: [] },
+    ],
+  });
+  st.tools.t3_project_list = () => ({ projects: [{ id: "p1", title: "Demo", workspaceRoot: "/tmp/demo", updatedAt: "2026-12-01T00:00:00Z" }, { id: "p2", title: "Other", workspaceRoot: "/tmp/other", updatedAt: "2026-11-01T00:00:00Z" }] });
+  st.tools.t3_thread_list = () => ({ threads: [{ threadId: "busy-1", title: "Busy thread", status: "running", runtimeMode: "approval-required", providerInstanceId: "codex" }] });
+  st.tools.t3_thread_launch = (a) => {
+    if (!launches.has(a.clientRequestId)) launches.set(a.clientRequestId, `launched-${launches.size + 1}`);
+    return { threadId: launches.get(a.clientRequestId), projectId: a.projectId, runId: "r1", status: "starting" };
+  };
+  st.tools.t3_thread_send = (a) => ({ threadId: a.threadId, messageId: "m1", runId: "r2", status: "queued", delivery: "queued" });
+}
+const qcCalls = (name) => fakeT3.state.toolCalls.filter((c) => c.name === name);
+launch({ t3Home: fakeT3.home, extraEnv: { POKEPETS_E2E_BROWSER: "1", POKEPETS_KEEP_COMPOSER: "1" } });
+const port = await devtoolsPort();
+const qcPanel = new Renderer(port);
+await qcPanel.connect();
+let composerPage = null;
+
+const KEYS = { Enter: 13, Escape: 27, ArrowDown: 40, ArrowUp: 38, Digit1: 49, Digit2: 50, Digit3: 51, Comma: 188 };
+async function key(page, code, { meta = false, shift = false } = {}) {
+  const k = code.startsWith("Digit") ? code.slice(5) : code === "Comma" ? "," : code;
+  const base = { key: k, code, windowsVirtualKeyCode: KEYS[code], nativeVirtualKeyCode: KEYS[code], modifiers: (meta ? 4 : 0) | (shift ? 8 : 0) };
+  await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...base });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
+}
+const qcState = () => qcPanel.eval("window.pokepets.debugQuickChat('state')");
+async function openComposer() {
+  await qcPanel.eval("window.pokepets.debugQuickChat('open')");
+  await until(async () => (await qcState()).visible, "composer visible");
+  if (!composerPage) {
+    composerPage = new Renderer(port, "quickchat", "quickChat");
+    await composerPage.connect();
+  }
+  await until(() => composerPage.eval("document.activeElement?.id === 'prompt' && !document.querySelector('#notice').textContent.includes('Loading')"), "prompt focused");
+}
+/** With E2E_SHOTS=<dir>, saves the composer as a PNG, for checking the design by eye. */
+async function shot(name) {
+  if (!process.env.E2E_SHOTS) return;
+  const { data } = (await composerPage.send("Page.captureScreenshot", { format: "png" })).result;
+  fs.mkdirSync(process.env.E2E_SHOTS, { recursive: true });
+  fs.writeFileSync(path.join(process.env.E2E_SHOTS, `${name}.png`), Buffer.from(data, "base64"));
+}
+const modelText = () => composerPage.eval("document.querySelector('#model .v').textContent");
+const pills = () => composerPage.eval("[...document.querySelectorAll('#dest .pill .t')].map((e) => e.textContent)");
+const rows = () => composerPage.eval("[...document.querySelectorAll('#advanced .row')].map((r) => r.querySelector('.k').textContent + ': ' + r.querySelector('.v').textContent)");
+const menuOpen = () => until(() => composerPage.eval("Boolean(document.querySelector('.menu-item.active'))"), "menu open with its items");
+
+await check("pressing Option+Space repeatedly while it opens makes one composer", async () => {
+  eq(await qcPanel.eval("window.pokepets.debugQuickChat('open-many')"), 1, "composer windows");
+});
+
+/** Types into the composer and waits until both the text box and the main process have it. */
+async function typeText(text) {
+  const want = (await composerPage.eval("document.querySelector('#prompt').value")) + text;
+  await composerPage.send("Input.insertText", { text });
+  await until(async () => (await composerPage.eval("document.querySelector('#prompt').value")) === want && (await qcState()).draft === want, `typed "${text}"`);
+}
+async function clearText() {
+  await composerPage.eval("(() => { const p = document.querySelector('#prompt'); p.value = ''; p.dispatchEvent(new Event('input')); return true; })()");
+  await until(async () => (await qcState()).draft === "", "draft cleared");
+}
+async function escapeComposer() {
+  await key(composerPage, "Escape");
+  await until(async () => !(await qcState()).visible, "composer hidden");
+}
+
+await check("Quick Chat opens with the text box focused and asks to connect when signed out", async () => {
+  await openComposer();
+  const notice = await composerPage.eval("document.querySelector('#notice').innerText");
+  if (!/Connect T3 Code/.test(notice)) throw new Error(`notice: ${notice}`);
+  eq(await composerPage.eval("document.querySelector('#send').disabled"), true, "send disabled");
+  await shot("1-signed-out");
+});
+
+await check("Escape hides it and keeps the draft in memory", async () => {
+  await typeText("Draft that survives");
+  await escapeComposer();
+  await openComposer();
+  eq(await composerPage.eval("document.querySelector('#prompt').value"), "Draft that survives", "draft");
+  await clearText();
+  await escapeComposer();
+});
+
+await check("after connecting, it's compact: text box, model and send; no project or thread shown by default", async () => {
+  await qcPanel.eval("window.pokepets.t3Connect()");
+  eq((await qcPanel.eval("window.pokepets.state()")).t3Connection.access, "approval-required", "access");
+  await openComposer();
+  await until(async () => (await modelText()) === "Claude Opus 5.5", "model");
+  eq(await composerPage.eval("document.querySelector('#prompt').placeholder"), "Ask anything…", "placeholder");
+  eq(await pills(), [], "no destination pills by default");
+  eq(await composerPage.eval("document.querySelector('#advanced').classList.contains('hidden')"), true, "options collapsed");
+  eq(await composerPage.eval("document.querySelector('#attach').disabled"), true, "attachments placeholder");
+  eq(await composerPage.eval("Math.round(document.querySelector('#card').getBoundingClientRect().width)"), 360, "card width");
+  await shot("2-ready");
+});
+
+await check("⌘, shows project, thread, thinking and mode; defaults are No project, New thread, Approval required", async () => {
+  await key(composerPage, "Comma", { meta: true });
+  await until(async () => (await rows()).length >= 4, "options rows");
+  eq(await rows(), ["Project: No project", "Thread: New thread", "Thinking: Medium", "Mode: Approval required"], "rows");
+  await shot("3-expanded");
+  await key(composerPage, "Comma", { meta: true });
+  await until(() => composerPage.eval("document.querySelector('#advanced').classList.contains('hidden')"), "collapsed again");
+});
+
+await check("keyboard: ⌘3 opens the model picker, arrows move, Enter picks, Escape closes only the menu", async () => {
+  await key(composerPage, "Digit3", { meta: true });
+  await menuOpen();
+  await key(composerPage, "ArrowDown");
+  await new Promise((r) => setTimeout(r, 150));
+  await shot("4-model-menu");
+  await key(composerPage, "Enter");
+  await until(async () => (await modelText()) === "Claude Haiku 5.5", "model changed");
+  eq(await composerPage.eval("document.activeElement?.id"), "prompt", "focus back in the text box");
+  await key(composerPage, "Digit3", { meta: true });
+  await menuOpen();
+  await key(composerPage, "ArrowUp");
+  await key(composerPage, "Enter");
+  await until(async () => (await modelText()) === "Claude Opus 5.5", "model back");
+  await key(composerPage, "Digit3", { meta: true });
+  await menuOpen();
+  await key(composerPage, "Escape");
+  await until(() => composerPage.eval("document.querySelector('#menu').classList.contains('hidden')"), "menu closed");
+  eq((await qcState()).visible, true, "composer still open");
+});
+
+await check("Option+Space toggles: closes like Escape (draft kept), and opens again", async () => {
+  await typeText("Toggle draft");
+  await qcPanel.eval("window.pokepets.debugQuickChat('toggle')");
+  await until(async () => !(await qcState()).visible, "closed by the shortcut");
+  eq((await qcState()).draft, "Toggle draft", "draft kept");
+  await qcPanel.eval("window.pokepets.debugQuickChat('toggle')");
+  await until(async () => (await qcState()).visible, "opened by the shortcut");
+  await until(async () => (await composerPage.eval("document.querySelector('#prompt').value")) === "Toggle draft", "draft shown");
+  await clearText();
+});
+
+await check("Enter sends one launch to a new scratch thread, even when pressed twice; the pet shows a working card", async () => {
+  await typeText("Write the release notes");
+  await key(composerPage, "Enter");
+  await key(composerPage, "Enter");
+  await until(() => qcCalls("t3_thread_launch").length >= 1, "launch");
+  await until(async () => !(await qcState()).visible, "composer closed after sending");
+  eq(qcCalls("t3_thread_launch").length, 1, "launch calls");
+  const a = qcCalls("t3_thread_launch")[0].arguments;
+  eq([a.scratch, a.projectId, a.message, a.modelSelection.instanceId, a.modelSelection.model, a.runtimeMode, a.interactionMode], [true, undefined, "Write the release notes", "claudeAgent", "claude-opus-5-5", "approval-required", "default"], "launch arguments");
+  if (!/^pokepets-qc-/.test(a.clientRequestId)) throw new Error(`request id ${a.clientRequestId}`);
+  const card = (await qcPanel.eval("window.pokepets.state()")).sessions.find((x) => x.id === "t3:launched-1");
+  eq([card?.status, card?.detail], ["working", "Sending…"], "card");
+});
+
+await check("another project and a running thread show as pills; the message is queued, never steered", async () => {
+  await openComposer();
+  await key(composerPage, "Digit1", { meta: true });
+  await menuOpen();
+  await key(composerPage, "ArrowDown");
+  await key(composerPage, "Enter");
+  await until(async () => (await pills()).includes("Demo"), "project pill");
+  await key(composerPage, "Digit2", { meta: true });
+  await until(() => composerPage.eval("document.querySelectorAll('.menu-item').length >= 2 && Boolean(document.querySelector('.menu-item.active'))"), "thread list");
+  await key(composerPage, "ArrowDown");
+  await key(composerPage, "Enter");
+  await until(async () => (await pills()).length === 2, "thread pill");
+  eq(await pills(), ["Demo", "Queue in “Busy thread”"], "pills");
+  eq(await composerPage.eval("!document.querySelector('#more-dot').classList.contains('hidden')"), true, "options button marked");
+  await typeText("Also update the changelog");
+  await shot("5-existing-thread");
+  await key(composerPage, "Enter");
+  await until(() => qcCalls("t3_thread_send").length === 1, "send");
+  eq(qcCalls("t3_thread_send")[0].arguments.mode, "queue", "mode");
+});
+
+await check("a fresh Quick Chat goes back to No project and a new thread", async () => {
+  await until(async () => !(await qcState()).visible, "closed after sending");
+  await openComposer();
+  await until(async () => (await modelText()) === "Claude Opus 5.5", "loaded");
+  eq(await pills(), [], "no pills");
+});
+
+await check("placement: while open, cards above and composer below at every edge and pet size; the saved spot never changes", async () => {
+  await openComposer();
+  const first = await qcPanel.eval("window.pokepets.debugQuickChat('geometry')");
+  const a = first.workArea;
+  const overlap = (r, b) => b && r.x < b.x + b.width && b.x < r.x + r.width && r.y < b.y + b.height && b.y < r.y + r.height;
+  const sides = new Map();
+  for (const size of ["small", "medium", "large"]) {
+    for (const fx of [0, 0.5, 1]) {
+      for (const fy of [0.02, 0.5, 0.8, 1]) {
+        const spot = { x: a.x + a.width * fx, y: a.y + a.height * fy };
+        await qcPanel.eval(`window.pokepets.debugQuickChat('place-pet', ${JSON.stringify({ ...spot, size })})`);
+        const g = await qcPanel.eval("window.pokepets.debugQuickChat('geometry')");
+        const i = g.inset;
+        const card = { x: g.composer.x + i, y: g.composer.y + i, width: g.composer.width - 2 * i, height: g.composer.height - 2 * i };
+        const where = `${size} pet at (${Math.round(spot.x)},${Math.round(spot.y)}) → ${g.side}`;
+        if (card.x < a.x || card.y < a.y || card.x + card.width > a.x + a.width || card.y + card.height > a.y + a.height) throw new Error(`${where}: outside the screen`);
+        if (overlap(card, g.cards)) throw new Error(`${where}: covers the cards`);
+        if (overlap(card, g.pet)) throw new Error(`${where}: covers the pet`);
+        if (g.petWindow.y < a.y) throw new Error(`${where}: cards pushed off the top`);
+        if (g.cards && g.cards.y + g.cards.height > g.pet.y + 1) throw new Error(`${where}: cards not above the pet`);
+        sides.set(g.side, (sides.get(g.side) ?? 0) + 1);
+        // The temporary spot is never saved.
+        const saved = g.savedAnchor;
+        if (Math.abs(saved.x - Math.min(Math.max(spot.x, a.x + g.pet.width / 2), a.x + a.width - g.pet.width / 2)) > 1) throw new Error(`${where}: saved x changed to ${saved.x}`);
+      }
+    }
+  }
+  if ([...sides.keys()].some((s) => s !== "below")) throw new Error(`not always below: ${JSON.stringify([...sides])}`);
+  // The pet is at the bottom of the screen now; closing restores it and the full card area.
+  const before = await qcPanel.eval("window.pokepets.debugQuickChat('geometry')");
+  await escapeComposer();
+  await until(async () => {
+    const g = await qcPanel.eval("window.pokepets.debugQuickChat('geometry')");
+    return g.layoutAnchor.y === g.savedAnchor.y && g.tray === 360;
+  }, "normal layout restored");
+  const after = await qcPanel.eval("window.pokepets.debugQuickChat('geometry')");
+  if (after.layoutAnchor.y === before.layoutAnchor.y && before.savedAnchor.y > before.layoutAnchor.y + 1) throw new Error("pet wasn't moved back");
+  await qcPanel.eval("window.pokepets.setSettings({ petSize: 'medium' })");
+});
+
+await check("Quick Chat is listed in Settings with ⌥Space, off in development builds", async () => {
+  const sc = (await qcPanel.eval("window.pokepets.state()")).shortcuts.find((x) => x.id === "quickChat");
+  eq([sc.display, sc.enabled], ["⌥Space", false], "shortcut");
+  eq(fs.existsSync(path.join(dataDir, "t3-auth.bin")), true, "sign-in stored in the test profile only");
+});
+
+composerPage?.close();
+qcPanel.close();
+await stopOwned(child);
+await fakeT3.close();
 const devData = path.join(tmp, "Library/Application Support/Agent PokePets Dev");
 // A stored launchAtLogin=true (from an older build) must not lead to any login-item call.
 fs.mkdirSync(devData, { recursive: true });

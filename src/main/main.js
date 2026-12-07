@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const { JsonStore } = require("./store");
 const { UsageTracker } = require("./usage/tracker");
 const { saveGameCredit } = require("./usage/credit");
-const { T3Source } = require("./sources/t3");
+const { T3Source, agentName } = require("./sources/t3");
 const { HookSource, defaultIsT3Hosted } = require("./sources/hooks");
 const { CodexReadSource } = require("./sources/codex-read");
 const { mergeSessions, summarize } = require("./sessions");
@@ -20,6 +20,9 @@ const { resolveProfile, publicProfile } = require("./profile");
 const { T3Connection } = require("./t3/connection");
 const { CredentialStore } = require("./t3/credentials");
 const t3Server = require("./t3/server");
+const { QuickChat } = require("./quickchat/controller");
+const { ComposerWindow, INSET: COMPOSER_INSET } = require("./quickchat/window");
+const { planVertical } = require("./quickchat/placement");
 
 // Development and production keep separate data, hook dirs, ports and app names (the name also
 // keys Electron's Keychain item, so future credentials stay separate too). See profile.js.
@@ -38,6 +41,28 @@ const PROFILE = (() => {
 app.setName(PROFILE.appName);
 app.setPath("userData", PROFILE.dataDir);
 const DEBUG = process.env.POKEPETS_DEBUG === "1";
+// Lets the e2e test approve a sign-in on its fake T3 without a browser, and encrypt it with a
+// key that lives only in memory: its temporary HOME has no login keychain, and macOS would block
+// on a dialog. Test profiles only; npm run verify:keychain covers the real Keychain.
+const TEST_BROWSER = DEBUG && PROFILE.kind === "custom" && process.env.POKEPETS_E2E_BROWSER === "1";
+function testCipher() {
+  const crypto = require("node:crypto");
+  const key = crypto.randomBytes(32);
+  return {
+    isEncryptionAvailable: () => true,
+    encryptString(text) {
+      const iv = crypto.randomBytes(12);
+      const c = crypto.createCipheriv("aes-256-gcm", key, iv);
+      const body = Buffer.concat([c.update(text, "utf8"), c.final()]);
+      return Buffer.concat([iv, c.getAuthTag(), body]);
+    },
+    decryptString(buf) {
+      const d = crypto.createDecipheriv("aes-256-gcm", key, buf.subarray(0, 12));
+      d.setAuthTag(buf.subarray(12, 28));
+      return Buffer.concat([d.update(buf.subarray(28)), d.final()]).toString("utf8");
+    },
+  };
+}
 // For agents and scripts testing the app: windows still "show" (so tests behave as usual) but
 // are fully transparent, click-through and never take focus, and notifications are skipped.
 const HEADLESS = process.env.POKEPETS_HEADLESS === "1";
@@ -81,7 +106,10 @@ const TRAY_SPACE = 360; // room for the expanded stack: 6 cards plus the "View a
 const PET_PAD = 8;
 
 let settingsStore, gameStore, usageStore, uiStore;
-let tracker, t3, hooks, codexRead, sprites, shortcutManager, t3Connection;
+let tracker, t3, hooks, codexRead, sprites, shortcutManager, t3Connection, quickChat, composer;
+// Threads just started or messaged from Quick Chat, shown as a working card until T3's own
+// database lists the new run (a couple of seconds). threadId → { title, project, at }.
+const quickChatPending = new Map();
 let petWin = null;
 let panelWin = null;
 let tray = null;
@@ -224,9 +252,36 @@ function sendEvent(evt) {
   for (const w of [petWin, panelWin]) if (w && !w.isDestroyed()) w.webContents.send("game-event", evt);
 }
 
+function withQuickChatPending(list) {
+  if (!quickChatPending.size) return list;
+  const now = Date.now();
+  const extra = [];
+  for (const [threadId, p] of quickChatPending) {
+    const live = list.find((x) => x.id === `t3:${threadId}`);
+    if (now - p.at > 20_000 || (live && live.updatedAt >= p.at - 1000)) {
+      quickChatPending.delete(threadId);
+      continue;
+    }
+    const env = t3.environmentId();
+    extra.push({
+      id: `t3:${threadId}`,
+      source: "t3",
+      agent: p.agent,
+      title: p.title,
+      project: p.project,
+      status: "working",
+      detail: p.queued ? "Queued after the current turn" : "Sending…",
+      startedAt: p.at,
+      updatedAt: p.at,
+      open: env ? { kind: "url", url: `t3code://threads/${env}/${threadId}` } : { kind: "app", bundleId: "com.t3tools.t3code" },
+    });
+  }
+  return [...extra, ...list.filter((x) => !extra.some((e) => e.id === x.id))];
+}
+
 function refreshSessions() {
   sessions = mergeSessions({
-    t3: t3.sessions,
+    t3: withQuickChatPending(t3.sessions),
     hooks: hooks.list(),
     t3Detail: (id) => hooks.t3Detail(id),
     subagents: (id) => hooks.subagents(id),
@@ -344,11 +399,17 @@ function defaultAnchor() {
   return { x: a.x + a.width - 110, y: a.y + a.height - 16 };
 }
 
-/** Places the window so the pet sits at `anchor`, with cards above it (or below near the top). */
-function computePetLayout(anchor) {
+/** How many cards fit in `tray` points (46-point cards, 6 apart, plus the "View all" chip). */
+const cardsThatFit = (tray) => Math.max(1, Math.min(6, Math.floor((tray - 30) / 52)));
+
+/**
+ * Places the window so the pet sits at `anchor`, with cards above it (or below near the top).
+ * `tray` is the room for cards; Quick Chat lowers it for a while when space is short.
+ */
+function computePetLayout(anchor, { tray = TRAY_SPACE } = {}) {
   const stage = PET_STAGE[settings().petSize] ?? PET_STAGE.medium;
   const w = PET_WIN_W;
-  const h = stage + PET_PAD * 2 + TRAY_SPACE;
+  const h = stage + PET_PAD * 2 + tray;
   const want = anchor ?? defaultAnchor();
   const display = screen.getDisplayNearestPoint({ x: Math.round(want.x), y: Math.round(want.y) });
   const a = display.workArea;
@@ -358,7 +419,56 @@ function computePetLayout(anchor) {
   const placement = ay - (h - PET_PAD) >= a.y ? "above" : "below";
   const x = Math.round(clamp(ax - w / 2, a.x, a.x + a.width - w));
   const y = Math.round(placement === "above" ? ay + PET_PAD - h : ay - stage - PET_PAD);
-  return { placement, petX: Math.round(ax - x), stage, anchor: { x: ax, y: ay }, bounds: { x, y, width: w, height: h } };
+  return { placement, petX: Math.round(ax - x), stage, room: cardsThatFit(tray), anchor: { x: ax, y: ay }, bounds: { x, y, width: w, height: h } };
+}
+
+// While Quick Chat is open the pet may sit somewhere else for a while, so its cards fit above it
+// and the composer right below it. This is never saved: closing Quick Chat goes back to the saved
+// spot (or wherever you dragged the pet meanwhile). { from, anchor, tray } or null.
+let quickChatLayout = null;
+
+/** The pet's layout now: the saved spot, or Quick Chat's temporary one while it's open. */
+function currentPetLayout(anchor = settings().petAnchor) {
+  if (!quickChatLayout) return computePetLayout(anchor);
+  return computePetLayout(quickChatLayout.anchor, { tray: quickChatLayout.tray });
+}
+
+/**
+ * Plans Quick Chat's layout for a composer `height` points tall (window height). The pet only
+ * ever moves up and the card area only shrinks while Quick Chat stays open, so typing, expanding
+ * the options and collapsing them again never makes the pet bounce.
+ */
+function planQuickChatLayout(height, { from } = {}) {
+  const start = from ?? quickChatLayout?.from ?? petLayout?.anchor ?? settings().petAnchor ?? defaultAnchor();
+  const stage = PET_STAGE[settings().petSize] ?? PET_STAGE.medium;
+  const display = screen.getDisplayNearestPoint({ x: Math.round(start.x), y: Math.round(start.y) });
+  const prev = from ? null : quickChatLayout;
+  const plan = planVertical({
+    want: prev ? prev.anchor : start,
+    stage,
+    workArea: display.workArea,
+    composerHeight: height - COMPOSER_INSET * 2,
+    tray: prev ? prev.tray : TRAY_SPACE,
+    minTray: 160,
+    pad: PET_PAD,
+  });
+  // Doesn't fit even compacted (a very small display): keep the pet where it is.
+  if (!plan) return prev ?? { from: start, anchor: start, tray: TRAY_SPACE, fallback: true };
+  return { from: start, anchor: prev ? { x: plan.anchor.x, y: Math.min(plan.anchor.y, prev.anchor.y) } : plan.anchor, tray: prev ? Math.min(plan.tray, prev.tray) : plan.tray };
+}
+
+function applyQuickChatLayout(height, opts) {
+  const next = planQuickChatLayout(height, opts);
+  const same = quickChatLayout && next.anchor.x === quickChatLayout.anchor.x && next.anchor.y === quickChatLayout.anchor.y && next.tray === quickChatLayout.tray;
+  quickChatLayout = next;
+  if (!same) swapPetLayout(currentPetLayout());
+}
+
+/** Quick Chat closed: back to the saved spot and the normal card area. */
+function endQuickChatLayout() {
+  if (!quickChatLayout) return;
+  quickChatLayout = null;
+  applyPetLayout();
 }
 
 /** The pet's own rectangle on screen (used to anchor the panel). */
@@ -370,8 +480,23 @@ function petRect() {
   return { x: x + petX - stage / 2, y: top, width: stage, height: stage };
 }
 
+/** The pet and the area its cards may use, for placing the Quick Chat composer. */
+function composerAnchor() {
+  const pet = petRect();
+  if (!pet) return null;
+  const [x, y] = petWin.getPosition();
+  const { bounds, placement } = petLayout;
+  const cards =
+    settings().tray === "off"
+      ? null
+      : placement === "above"
+        ? { x, y, width: bounds.width, height: pet.y - y }
+        : { x, y: pet.y + pet.height, width: bounds.width, height: y + bounds.height - (pet.y + pet.height) };
+  return { pet, cards };
+}
+
 function applyPetLayout(anchor = settings().petAnchor) {
-  return swapPetLayout(computePetLayout(anchor));
+  return swapPetLayout(currentPetLayout(anchor));
 }
 
 let pendingSwap = null;
@@ -387,8 +512,10 @@ function swapPetLayout(layout) {
   const [x, y] = petWin.getPosition();
   const same = prev && prev.placement === layout.placement && prev.petX === layout.petX && prev.stage === layout.stage;
   if (same) {
-    if (x !== layout.bounds.x || y !== layout.bounds.y) petWin.setBounds(layout.bounds);
+    const b = petWin.getBounds();
+    if (x !== layout.bounds.x || y !== layout.bounds.y || b.height !== layout.bounds.height) petWin.setBounds(layout.bounds);
     petWin.webContents.send("pet-layout", layout);
+    composer?.reposition();
     return layout;
   }
   pendingSwap = layout;
@@ -403,6 +530,7 @@ function finishSwap(layout) {
   pendingSwap = null;
   petWin.setBounds(layout.bounds);
   petWin.webContents.send("pet-layout-shown");
+  composer?.reposition();
 }
 
 const webPrefs = () => ({
@@ -414,7 +542,7 @@ const webPrefs = () => ({
 });
 
 function createPet() {
-  petLayout = computePetLayout(settings().petAnchor);
+  petLayout = currentPetLayout();
   petWin = new BrowserWindow({
     ...petLayout.bounds,
     frame: false,
@@ -531,6 +659,49 @@ function setPetVisible(visible) {
   if (visible) petWin.showInactive();
   else petWin.hide();
   broadcast();
+}
+
+// ---------- Quick Chat ----------
+
+/** Option+Space: opens Quick Chat, or closes it like Escape (draft kept, focus given back). */
+function toggleQuickChat() {
+  if (composer.isVisible() && !composer.opening) return composer.hide({ restoreFocus: true });
+  return openQuickChat();
+}
+
+function openQuickChat() {
+  if (!settings().petVisible) setPetVisible(true);
+  panelWin?.hide();
+  return composer.show().catch((err) => console.error("[quick chat]", err.message));
+}
+
+function registerQuickChatIpc() {
+  // Only the composer window may use these.
+  const fromComposer = (e) => composer?.webContents && e.sender === composer.webContents;
+  const qc = (ch, fn) =>
+    ipcMain.handle(ch, async (e, ...args) => {
+      if (!fromComposer(e)) return { ok: false, error: "not allowed" };
+      try {
+        return { ok: true, value: await fn(...args) };
+      } catch (err) {
+        return { ok: false, error: err.message };
+      }
+    });
+  qc("qc-load", (opts) => quickChat.load({ refresh: opts?.refresh === true }));
+  qc("qc-threads", (projectId, opts) => quickChat.threads(String(projectId ?? ""), { refresh: opts?.refresh === true }));
+  qc("qc-remember", (choice) => quickChat.remember(choice && typeof choice === "object" ? choice : {}));
+  qc("qc-submit", (choice) => quickChat.submit(choice && typeof choice === "object" ? choice : {}));
+  qc("qc-dismiss", () => composer.hide({ restoreFocus: true }));
+  qc("qc-open-settings", () => {
+    composer.hide({ restoreFocus: false });
+    togglePanel(undefined, "settings");
+  });
+  qc("qc-open-t3", () => {
+    composer.hide({ restoreFocus: false });
+    execFile("/usr/bin/open", ["-b", "com.t3tools.t3code"], () => {});
+  });
+  ipcMain.on("qc-draft", (e, text) => fromComposer(e) && quickChat.setDraft(text));
+  ipcMain.on("qc-resize", (e, h) => fromComposer(e) && composer.resize(h));
 }
 
 // ---------- tray ----------
@@ -694,6 +865,29 @@ function registerIpc() {
   handle("t3-cancel-connect", () => t3Connection.cancelConnect());
   // POKEPETS_DEBUG only, never in the installed profile: lets scripts/verify-keychain.mjs check
   // that profiles can't decrypt each other's data with the real Keychain.
+  handle("debug-quick-chat", (op, arg) => {
+    if (!DEBUG || PROFILE.kind === "prod") throw new Error("debug only");
+    if (op === "open") return openQuickChat();
+    if (op === "toggle") return toggleQuickChat();
+    if (op === "place-pet") {
+      // Moves the pet (and so the composer) for placement tests: arg is { x, y, size }.
+      const { x, y, size } = arg ?? {};
+      if (size && size !== settings().petSize) applySettings({ petSize: size });
+      // Like dragging the pet there: it becomes the saved spot.
+      const layout = computePetLayout({ x: Number(x), y: Number(y) });
+      settingsStore.data.petAnchor = layout.anchor;
+      if (quickChatLayout) quickChatLayout = planQuickChatLayout(composer.height, { from: layout.anchor });
+      applyPetLayout();
+      return new Promise((r) => setTimeout(r, 150)).then(() => composer.reposition());
+    }
+    if (op === "geometry") {
+      const anchor = composerAnchor();
+      const b = composer.win?.getBounds() ?? null;
+      return { composer: b, inset: COMPOSER_INSET, side: composer.side, pet: anchor?.pet ?? null, cards: anchor?.cards ?? null, petWindow: petWin.getBounds(), savedAnchor: settings().petAnchor ?? null, layoutAnchor: petLayout.anchor, tray: petLayout.bounds.height - petLayout.stage - 2 * PET_PAD, workArea: anchor ? screen.getDisplayMatching(anchor.pet).workArea : null };
+    }
+    if (op === "open-many") return Promise.all([openQuickChat(), openQuickChat(), openQuickChat()]).then(() => BrowserWindow.getAllWindows().filter((w) => w.webContents.getURL().endsWith("/quickchat.html")).length);
+    return { visible: composer.isVisible(), draft: quickChat.draft, pending: [...quickChatPending.keys()] };
+  });
   handle("debug-safe-storage", (op, value) => {
     if (!DEBUG || PROFILE.kind === "prod") throw new Error("debug only");
     if (op === "encrypt") return safeStorage.encryptString(String(value)).toString("base64");
@@ -707,6 +901,7 @@ function registerIpc() {
     throw new Error("bad op");
   });
   handle("t3-disconnect", () => t3Connection.disconnect());
+  registerQuickChatIpc();
   handle("toggle-panel", (tab) => togglePanel(undefined, tab));
   handle("hide-panel", () => panelWin?.hide());
   handle("set-pet-visible", (v) => setPetVisible(Boolean(v)));
@@ -793,10 +988,14 @@ function endDrag(what) {
   if (!petWin) return;
   if (d.moved) {
     const layout = computePetLayout({ x: d.anchor.x + d.dx, y: d.anchor.y + d.dy });
+    // You moved the pet: that's its new saved spot, also after Quick Chat closes.
     settingsStore.data.petAnchor = layout.anchor;
     settingsStore.saveSoon();
     petWin.webContents.send("pet-drag", { phase: "end" });
-    swapPetLayout(layout);
+    if (quickChatLayout) {
+      quickChatLayout = planQuickChatLayout(composer.height, { from: layout.anchor });
+      swapPetLayout(currentPetLayout());
+    } else swapPetLayout(layout);
     return;
   }
   petWin.webContents.send("pet-drag", { phase: "cancel" });
@@ -939,18 +1138,60 @@ app.whenReady().then(async () => {
   // the Keychain key Electron keeps under this profile's app name. Nothing runs until you
   // connect, and the Keychain isn't touched unless a sign-in is stored.
   t3Connection = new T3Connection({
-    store: new CredentialStore({ file: path.join(dir, "t3-auth.bin"), service: PROFILE.credentialService, cipher: safeStorage }),
+    store: new CredentialStore({ file: path.join(dir, "t3-auth.bin"), service: PROFILE.credentialService, cipher: TEST_BROWSER ? testCipher() : safeStorage }),
     clientName: PROFILE.clientName,
     clientVersion: app.getVersion(),
     home: t3Server.t3Home(),
     // Only T3's own approval page, on this Mac, is ever opened.
-    openExternal: (url) => {
+    openExternal: async (url) => {
       if (!t3Server.loopbackOrigin(new URL(url).origin)) throw new Error("Refusing to open a sign-in page that isn't on this Mac.");
+      // End-to-end tests against a fake T3 play the browser themselves. Never in the installed profile.
+      if (TEST_BROWSER) {
+        const r = await fetch(url, { redirect: "manual" });
+        const next = r.headers.get("location");
+        if (next && new URL(next).hostname === "127.0.0.1") await fetch(next).catch(() => {});
+        return;
+      }
       return shell.openExternal(url);
     },
   });
-  t3Connection.on("change", broadcast);
+  t3Connection.on("change", () => {
+    broadcast();
+    if (composer?.isVisible()) composer.webContents.send("qc-connection", t3Connection.view().status);
+  });
   t3Connection.init();
+
+  // Quick Chat's remembered choices live in this profile's settings; the draft never leaves memory.
+  quickChat = new QuickChat({
+    connection: t3Connection,
+    memory: {
+      get: () => settingsStore.data.quickChat ?? {},
+      set: (v) => {
+        settingsStore.data.quickChat = v;
+        settingsStore.saveSoon();
+      },
+    },
+    onSent: ({ summary, result }) => {
+      const threadId = result?.threadId ?? summary.threadId;
+      if (typeof threadId !== "string") return;
+      quickChatPending.set(threadId, { title: summary.thread ?? summary.title ?? "Quick Chat", project: summary.project, agent: agentName(summary.providerInstanceId), queued: summary.queued, at: Date.now() });
+      t3.poll?.();
+      refreshSessions();
+    },
+  });
+  composer = new ComposerWindow({
+    BrowserWindow,
+    screen,
+    app,
+    preload: path.join(__dirname, "quickchat-preload.js"),
+    html: path.join(RENDERER, "quickchat.html"),
+    anchor: () => (settings().petVisible ? composerAnchor() : null),
+    ownBundleIds: ["com.osirispatience.agent-pokepets", "com.github.Electron"],
+    headless: HEADLESS,
+    // Cards above the pet, composer below it, for as long as it's open.
+    beforePlace: (height) => settings().petVisible && applyQuickChatLayout(height, quickChatLayout ? undefined : { from: settings().petAnchor ?? petLayout?.anchor }),
+    onHide: endQuickChatLayout,
+  });
 
   tracker = new UsageTracker(usageStore, { applyCredit: onUsageCredit });
   tracker.on("error", (err) => console.error("[usage]", err.message));
@@ -963,9 +1204,20 @@ app.whenReady().then(async () => {
     globalShortcut,
     dev: DEV,
     onChange: broadcast,
-    handlers: { togglePet: () => setPetVisible(!settings().petVisible) },
+    handlers: { togglePet: () => setPetVisible(!settings().petVisible), quickChat: toggleQuickChat },
   });
+  // A shortcut added by an update starts on its fallback if a running app uses its default
+  // (Quick Chat: ⌃⌥Q instead of ⌥Space when ChatGPT, Codex or Raycast is running).
+  const storedShortcuts = settingsStore.data[SHORTCUTS_KEY];
+  if (!DEV) {
+    await shortcutManager.refreshConflicts({ maxAgeMs: 0 }).catch(() => {});
+    for (const def of shortcuts.SHORTCUTS) {
+      const fallback = shortcuts.firstRunAccelerator(def.id, storedShortcuts, shortcutManager.running);
+      if (fallback) settingsStore.data[SHORTCUTS_KEY] = { ...(settingsStore.data[SHORTCUTS_KEY] ?? {}), [def.id]: { enabled: true, accelerator: fallback } };
+    }
+  }
   settingsStore.data[SHORTCUTS_KEY] = shortcuts.cleanShortcutSettings(settingsStore.data[SHORTCUTS_KEY], { dev: DEV });
+  if (JSON.stringify(settingsStore.data[SHORTCUTS_KEY]) !== JSON.stringify(storedShortcuts)) settingsStore.saveSoon();
   shortcutManager.apply(settingsStore.data[SHORTCUTS_KEY]);
   refreshShortcutConflicts();
   screen.on("display-metrics-changed", () => applyPetLayout());
@@ -981,6 +1233,7 @@ app.whenReady().then(async () => {
 });
 
 app.on("will-quit", () => {
+  composer?.close();
   shortcutManager?.stop();
   globalShortcut.unregisterAll();
   tracker?.stop();
