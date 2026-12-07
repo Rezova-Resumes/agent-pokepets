@@ -29,7 +29,7 @@ const TARGETS = {
   },
   codex: {
     file: path.join(HOME, ".codex", "hooks.json"),
-    events: ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "SubagentStart", "SubagentStop", "Stop", "Interrupt", "SessionEnd"],
+    events: ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "SubagentStart", "SubagentStop", "PostModelRequest", "Stop", "Interrupt", "SessionEnd"],
     // Codex runs these synchronously and clamps them to 3s, so omit `async` and cap the timeout.
     syncEvents: { SessionEnd: 3 },
   },

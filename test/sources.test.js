@@ -10,7 +10,7 @@ const { stripHandlers, withOurHooks, withoutOurHooks, TARGETS } = require("../sr
 const { HookSource, toolDetail } = require("../src/main/sources/hooks");
 const { CodexReadSource } = require("../src/main/sources/codex-read");
 const { mergeSessions, summarize } = require("../src/main/sessions");
-const { buildQuery, toSession } = require("../src/main/sources/t3");
+const { T3Source, buildQuery, toSession } = require("../src/main/sources/t3");
 
 const settings = { sources: { t3: true, claude: true, codex: true }, showSubagents: true, readyRetentionMin: 60 };
 
@@ -35,7 +35,7 @@ test("hook install keeps other hooks, adds ours once, optionally removes AgentPe
   assert.equal(once.hooks.SubagentStop.length, 1);
   assert.ok(once.hooks.SubagentStop[0].hooks[0].command.includes("/.agent-pokepets/hook.sh"));
   assert.equal(once.hooks.Interrupt[0].hooks[0].timeout, 2);
-  assert.ok(once.hooks.SessionEnd && once.hooks.PostToolUse && once.hooks.SubagentStart);
+  assert.ok(once.hooks.SessionEnd && once.hooks.PostToolUse && once.hooks.SubagentStart && once.hooks.PostModelRequest);
   const claude = withOurHooks({}, "claude").hooks;
   assert.ok(claude.Elicitation && claude.ElicitationResult && claude.PostToolUse && claude.PostToolUseFailure);
   const kept = withOurHooks(config, "codex");
@@ -317,6 +317,7 @@ test("T3 clears a finished run only when its latest visit covers the completion"
        create table projection_projects(project_id, title, workspace_root);
        create table orchestration_v2_projection_runtime_requests(thread_id, status);
        create table orchestration_v2_projection_messages(thread_id, role, updated_at, payload_json);
+       create table orchestration_v2_projection_turn_items(turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json);
        create table orchestration_events(sequence integer primary key, aggregate_kind, stream_id, event_type, payload_json);
        insert into orchestration_v2_projection_threads values ('a', 'Test', null, '{}', null, null);
        insert into orchestration_v2_projection_runs values ('a', 'run-1', 1, 'claude', null, 'completed', '${visitedBefore}', '${completed}');
@@ -330,6 +331,184 @@ test("T3 clears a finished run only when its latest visit covers the completion"
   sql(`delete from orchestration_v2_projection_runtime_requests;
        insert into orchestration_events values (3, 'thread', 'a', 'thread.marked-unread', '{"lastVisitedAt":"${visitedBefore}"}');`);
   assert.equal(cards().length, 1);
+});
+
+test("Codex usage-limit exhaustion turns Working into Failed while recoverable retries stay Working", () => {
+  const h = new HookSource({ port: 0, token: "t" });
+  const env = { codexOriginator: "Codex Desktop" };
+  const sid = "019ad10b-187b-7e8b-abcd-1234567890ab";
+  const send = (hook_event_name, fields = {}) =>
+    h.ingest({ agent: "codex", env, payload: { hook_event_name, session_id: sid, cwd: "/repo/app", ...fields } });
+
+  // Recoverable retry stays Working and clears when the retry succeeds.
+  send("UserPromptSubmit", { turn_id: "turn-1", prompt: "Fix flaky parser" });
+  assert.equal(h.list()[0].status, "working");
+  send("PostModelRequest", {
+    turn_id: "turn-1",
+    status: "failed",
+    error: "429 Too Many Requests: Rate limit reached for gpt-5. Please try again in 20s.",
+  });
+  let [s] = h.list();
+  assert.equal(s.status, "working");
+  assert.equal(s.detail, "Rate limited · retrying…");
+  assert.equal(s.finishedAt, null);
+  assert.equal(s.reviewKey, null);
+
+  send("PostModelRequest", { turn_id: "turn-1", status: "failed", error: "529 server overloaded" });
+  assert.equal(h.list()[0].status, "working");
+  assert.equal(h.list()[0].detail, "Provider overloaded · retrying…");
+
+  send("PostModelRequest", { turn_id: "turn-1", status: "completed" });
+  assert.equal(h.list()[0].status, "working");
+  assert.equal(h.list()[0].detail, null);
+
+  // Subagent PostModelRequest failure never marks the parent thread failed.
+  send("SubagentStart", { turn_id: "turn-1", agent_id: "worker-1" });
+  send("PostModelRequest", {
+    turn_id: "turn-1",
+    agent_id: "worker-1",
+    status: "failed",
+    error: "You've hit your usage limit. Try again later.",
+  });
+  assert.equal(h.list()[0].status, "working");
+
+  // Terminal usage-limit exhaustion moves the card to Failed with a concise reason (no Stop hook needed).
+  send("PostModelRequest", {
+    turn_id: "turn-1",
+    status: "failed",
+    error: "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:00 PM.",
+  });
+  [s] = h.list();
+  assert.equal(s.status, "error");
+  assert.equal(s.detail, "Usage limit reached · resets 3:00 PM");
+  assert.ok(s.finishedAt);
+  assert.ok(s.reviewKey);
+  assert.deepEqual(h.subagents(`codex:${sid}`), []);
+
+  // Duplicate same-turn failure keeps the settled card stable, and SessionEnd preserves it for review.
+  const firstFailed = s;
+  send("PostModelRequest", { turn_id: "turn-1", status: "failed", error: "You've hit your usage limit." });
+  assert.equal(h.list()[0], firstFailed);
+  send("SessionEnd");
+  assert.equal(h.list().length, 1);
+
+  // A subsequent prompt starts a fresh Working state and ignores late failures from the prior turn.
+  send("UserPromptSubmit", { turn_id: "turn-2", prompt: "Resume after reset" });
+  [s] = h.list();
+  assert.equal(s.status, "working");
+  assert.equal(s.detail, null);
+  assert.equal(s.finishedAt, null);
+  assert.equal(s.reviewKey, null);
+  send("PostModelRequest", { turn_id: "turn-1", status: "failed", error: "You've hit your usage limit." });
+  assert.equal(h.list()[0].status, "working");
+
+  // Workspace credit and spend cap variants also map cleanly.
+  send("PostModelRequest", {
+    turn_id: "turn-2",
+    status: "failed",
+    error: "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.",
+  });
+  assert.equal(h.list()[0].status, "error");
+  assert.equal(h.list()[0].detail, "Out of credits");
+
+  send("UserPromptSubmit", { turn_id: "turn-3", prompt: "Retry again" });
+  send("Interrupt", { turn_id: "turn-3" });
+  send("PostModelRequest", { turn_id: "turn-3", status: "failed", error: "You've hit your usage limit." });
+  assert.equal(h.list()[0].status, "stopped");
+});
+
+test("Claude Code StopFailure extracts concise usage and billing reasons and recovers on the next prompt", () => {
+  const h = new HookSource({ port: 0, token: "t" });
+  const send = (hook_event_name, fields = {}) =>
+    h.ingest({ agent: "claude", env: {}, payload: { hook_event_name, session_id: "cl-1", cwd: "/repo/app", ...fields } });
+
+  send("UserPromptSubmit", { prompt: "Ship feature" });
+  send("Notification", { notification_type: "rate_limit_retry" });
+  assert.equal(h.list()[0].status, "working");
+
+  send("StopFailure", {
+    error: "rate_limit",
+    error_details: "429 Too Many Requests",
+    last_assistant_message: "You've hit your limit · resets 5pm",
+  });
+  let [s] = h.list();
+  assert.equal(s.status, "error");
+  assert.equal(s.detail, "Usage limit reached · resets 5pm");
+  assert.ok(s.reviewKey);
+
+  // Subsequent prompt starts a fresh Working state.
+  send("UserPromptSubmit", { prompt: "Continue work" });
+  [s] = h.list();
+  assert.equal(s.status, "working");
+  assert.equal(s.detail, null);
+  assert.equal(s.reviewKey, null);
+
+  // Missing last_assistant_message still yields a concise reason from structured StopFailure fields.
+  send("StopFailure", { error: "rate_limit", error_details: "429 Too Many Requests" });
+  assert.equal(h.list()[0].status, "error");
+  assert.equal(h.list()[0].detail, "Rate limit reached");
+
+  send("UserPromptSubmit", { prompt: "Check billing" });
+  send("StopFailure", { error: "billing_error", error_details: "Your credit balance is too low" });
+  assert.equal(h.list()[0].status, "error");
+  assert.equal(h.list()[0].detail, "Out of credits");
+
+  send("UserPromptSubmit", { prompt: "Check output tokens" });
+  send("StopFailure", { error: "max_output_tokens" });
+  assert.equal(h.list()[0].status, "error");
+  assert.equal(h.list()[0].detail, "Output token limit reached");
+});
+
+test("T3 failed usage-limit runs report a concise reason while active retries stay working", { timeout: 5000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-t3-limits-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const db = path.join(dir, "t3.sqlite");
+  const sql = (statement) => execFileSync("/usr/bin/sqlite3", ["-json", db, statement], { encoding: "utf8" });
+  const started = new Date(Date.now() - 8000).toISOString();
+  const ended = new Date(Date.now() - 2000).toISOString();
+  sql(`create table orchestration_v2_projection_runs(thread_id, run_id, ordinal, provider, provider_thread_id, status, requested_at, completed_at);
+       create table orchestration_v2_projection_threads(thread_id, title, project_id, payload_json, archived_at, deleted_at);
+       create table projection_projects(project_id, title, workspace_root);
+       create table orchestration_v2_projection_runtime_requests(thread_id, status);
+       create table orchestration_v2_projection_messages(thread_id, role, updated_at, payload_json);
+       create table orchestration_v2_projection_turn_items(turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json);
+       create table orchestration_events(sequence integer primary key, aggregate_kind, stream_id, event_type, payload_json);
+       insert into orchestration_v2_projection_threads values ('t-retry', 'Retry thread', null, '{}', null, null);
+       insert into orchestration_v2_projection_threads values ('t-limit', 'Limit thread', null, '{}', null, null);
+       insert into orchestration_v2_projection_threads values ('t-generic', 'Generic fail', null, '{}', null, null);
+       insert into orchestration_v2_projection_messages values ('t-limit', 'assistant', '${started}', '{"text":"Stale previous answer"}');
+       insert into orchestration_v2_projection_messages values ('t-generic', 'assistant', '${started}', '{"text":"Stale previous answer"}');
+       insert into orchestration_v2_projection_runs values ('t-retry', 'r-retry', 1, 'codex', null, 'running', '${started}', null);
+       insert into orchestration_v2_projection_turn_items values ('ti-1', 't-retry', 'r-retry', 1, 'error', 'completed', '${started}', '{"type":"error","status":"completed","failure":{"class":"transport_error","code":"responseStreamDisconnected","message":"Stream disconnected","retryable":true},"retry":{"attempt":1,"maxAttempts":3,"retryDelayMs":2000}}');
+       insert into orchestration_v2_projection_runs values ('t-limit', 'r-limit', 1, 'codex', null, 'failed', '${started}', '${ended}');
+       insert into orchestration_v2_projection_turn_items values ('ti-2', 't-limit', 'r-limit', 1, 'error', 'failed', '${ended}', '{"type":"error","status":"failed","failure":{"class":"usage_limit","code":"usageLimitExceeded","message":"You''ve hit your usage limit. Try again at 6:00 PM.","retryable":false,"resetAt":"2026-12-07T23:00:00Z"}}');
+       insert into orchestration_v2_projection_runs values ('t-generic', 'r-generic', 1, 'claude', null, 'failed', '${started}', '${ended}');
+       insert into orchestration_v2_projection_turn_items values ('ti-3', 't-generic', 'r-generic', 1, 'error', 'failed', '${ended}', '{"type":"error","status":"failed","failure":{"class":"provider_error","code":"-32603","message":"internal stack trace"}}');`);
+
+  const byId = () => new Map(JSON.parse(sql(buildQuery(60))).map((row) => [row.threadId, toSession(row, "env")]));
+  let rows = byId();
+  assert.equal(rows.get("t-retry").status, "working");
+  assert.equal(rows.get("t-limit").status, "error");
+  assert.equal(rows.get("t-limit").detail, "Usage limit reached · resets 6:00 PM");
+  assert.equal(rows.get("t-generic").status, "error");
+  assert.equal(rows.get("t-generic").detail, null);
+
+  // Starting a subsequent run on the failed thread returns it to Working.
+  sql(`insert into orchestration_v2_projection_runs values ('t-limit', 'r-limit-2', 2, 'codex', null, 'running', '${new Date().toISOString()}', null);`);
+  rows = byId();
+  assert.equal(rows.get("t-limit").status, "working");
+  assert.equal(rows.get("t-limit").reviewKey, "r-limit-2");
+
+  // Older T3 schemas without orchestration_v2_projection_turn_items fall back cleanly.
+  sql(`drop table orchestration_v2_projection_turn_items;`);
+  const source = new T3Source({ db, envFile: path.join(dir, "missing-env"), recentMinutes: 60 });
+  t.after(() => source.stop());
+  const changed = once(source, "change", { signal: AbortSignal.timeout(2000) });
+  source.poll();
+  const [sessions] = await changed;
+  assert.equal(source.hasTurnItems, false);
+  assert.equal(sessions.find((s) => s.id === "t3:t-retry")?.status, "working");
+  assert.equal(sessions.find((s) => s.id === "t3:t-generic")?.status, "error");
 });
 
 test("merge: reviewed and stale finished sessions drop out; waiting sorts first", () => {
