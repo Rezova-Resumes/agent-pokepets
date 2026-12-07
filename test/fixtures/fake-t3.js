@@ -157,7 +157,12 @@ async function startFakeT3({ environmentId = "11111111-2222-3333-4444-5555555555
         state.toolCalls.push({ name: msg.params.name, arguments: msg.params.arguments });
         const fn = state.tools[msg.params.name];
         if (!fn) return reply({ jsonrpc: "2.0", id: msg.id, result: { isError: true, content: [{ type: "text", text: JSON.stringify({ code: "unknown_tool", message: "No such tool" }) }] } });
-        const value = fn(msg.params.arguments, state.tokens.get(tok));
+        let value;
+        try {
+          value = fn(msg.params.arguments, state.tokens.get(tok));
+        } catch (err) {
+          return reply({ jsonrpc: "2.0", id: msg.id, result: { isError: true, content: [{ type: "text", text: JSON.stringify({ code: "tool_error", message: err.message }) }] } });
+        }
         return reply({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: JSON.stringify(value) }] } });
       }
       return json(200, { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Method not found" } });

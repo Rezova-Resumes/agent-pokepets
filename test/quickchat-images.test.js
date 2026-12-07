@@ -9,7 +9,9 @@ const os = require("node:os");
 const path = require("node:path");
 
 const { validateImages, sniff, cleanName } = require("../src/main/quickchat/attachments");
-const { QuickChat } = require("../src/main/quickchat/controller");
+const { QuickChat, describe: describeError } = require("../src/main/quickchat/controller");
+const { T3Unavailable } = require("../src/main/t3/server");
+const { McpProtocolError } = require("../src/main/t3/mcp");
 const { T3Connection } = require("../src/main/t3/connection");
 const { CredentialStore } = require("../src/main/t3/credentials");
 const { startFakeT3, testCipher } = require("./fixtures/fake-t3");
@@ -224,7 +226,11 @@ test("an unclear attachment send to a thread is never resent without asking agai
     const ask = await s.qc.submit(choice);
     s.conn.client.timeoutMs = 150;
     s.st.hooks.beforeTool = (name) => name === "t3_thread_send_attachments" && new Promise((r) => setTimeout(r, 400));
-    assert.equal((await s.qc.submit({ ...choice, confirmed: ask.confirm.token })).ok, false);
+    const lost = await s.qc.submit({ ...choice, confirmed: ask.confirm.token });
+    assert.equal(lost.ok, false);
+    assert.equal(lost.retrySafe, false);
+    assert.doesNotMatch(lost.error, /won't send it twice/, "no duplicate guarantee for a send that has none");
+    assert.match(lost.error, /may deliver it twice/);
     await new Promise((r) => setTimeout(r, 500));
     assert.equal(s.st.attachmentSends, 1);
     s.st.hooks.beforeTool = null;
@@ -243,14 +249,209 @@ test("a confirmed session loss on the attachment send isn't retried automaticall
   try {
     const choice = { prompt: "x", projectId: "p1", threadId: "t1", images: [{ name: "a.png", bytes: PNG() }] };
     const ask = await s.qc.submit(choice);
-    // The session drops after the upload, right before the send: T3 answers it with a 404.
-    s.st.hooks.beforeTool = async (name) => {
-      if (name === "t3_attachment_prepare_upload") setImmediate(() => s.t3.dropSessions());
+    // The session drops after the uploads and the recheck, right before the send: T3 answers it with a 404.
+    const clientFetch = s.conn.client.fetch;
+    s.conn.client.fetch = (url, init) => {
+      if (typeof init?.body === "string" && init.body.includes("t3_thread_send_attachments")) s.t3.dropSessions();
+      return clientFetch(url, init);
     };
     const r = await s.qc.submit({ ...choice, confirmed: ask.confirm.token });
     assert.equal(s.st.attachmentSends, 0, "not resent after the 404");
     assert.equal(r.ok, false);
     assert.match(r.error, /nothing was sent/);
+  } finally {
+    await s.done();
+  }
+});
+
+// ---------- regression: state rechecked after uploads, honest errors, scoped upload references ----------
+
+const threadChoice = (prompt = "Also this", bytes = PNG(500)) => ({ prompt, projectId: "p1", threadId: "t1", images: [{ name: "a.png", bytes }] });
+
+test("the thread is looked up again after the uploads; if it started running, it asks again and sends nothing", async () => {
+  const s = await setup();
+  try {
+    const choice = threadChoice();
+    const ask = await s.qc.submit(choice);
+    assert.equal(ask.confirm.steers, false);
+    // The agent starts while the image is uploading.
+    s.st.hooks.beforeTool = (name) => {
+      if (name === "t3_attachment_prepare_upload") s.st.threadState = "running";
+    };
+    const again = await s.qc.submit({ ...choice, confirmed: ask.confirm.token });
+    assert.equal(again.ok, false);
+    assert.ok(again.confirm, "asks again");
+    assert.equal(again.confirm.changed, true);
+    assert.equal(again.confirm.steers, true);
+    assert.equal(s.st.attachmentSends, 0, "nothing sent on the old yes");
+    assert.equal(s.st.uploadPosts.length, 1);
+    s.st.hooks.beforeTool = null;
+    // A yes for the new state sends it, reusing the upload.
+    const ok = await s.qc.submit({ ...choice, confirmed: again.confirm.token });
+    assert.equal(ok.ok, true, ok.error);
+    assert.equal(s.st.attachmentSends, 1);
+    assert.equal(s.st.uploadPosts.length, 1, "not uploaded again");
+    assert.equal(calls(s.st, "t3_attachment_prepare_upload").length, 1);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a thread that stopped running while uploading also needs a fresh yes; one that vanished sends nothing", async () => {
+  const s = await setup();
+  try {
+    s.st.threadState = "running";
+    const choice = threadChoice();
+    const ask = await s.qc.submit(choice);
+    assert.equal(ask.confirm.steers, true);
+    s.st.hooks.beforeTool = (name) => {
+      if (name === "t3_attachment_prepare_upload") s.st.threadState = "completed";
+    };
+    const again = await s.qc.submit({ ...choice, confirmed: ask.confirm.token });
+    assert.equal(again.confirm?.changed, true);
+    assert.equal(again.confirm.steers, false);
+    // Now the thread disappears before the next try's send.
+    s.st.hooks.beforeTool = null;
+    const list = s.st.tools.t3_thread_list;
+    let n = 0;
+    s.st.tools.t3_thread_list = (a) => (++n >= 2 ? { threads: [] } : list(a));
+    const gone = await s.qc.submit({ ...choice, confirmed: again.confirm.token });
+    assert.equal(gone.ok, false);
+    assert.match(gone.error, /isn't in this project anymore/);
+    assert.equal(s.st.attachmentSends, 0);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a failed recheck after uploading sends nothing and says so", async () => {
+  const s = await setup();
+  try {
+    const choice = threadChoice();
+    const ask = await s.qc.submit(choice);
+    const list = s.st.tools.t3_thread_list;
+    let n = 0;
+    s.st.tools.t3_thread_list = (a) => {
+      if (++n >= 2) throw new Error("database busy");
+      return list(a);
+    };
+    const r = await s.qc.submit({ ...choice, confirmed: ask.confirm.token });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /nothing was sent/);
+    assert.doesNotMatch(r.error, /twice/);
+    assert.equal(s.st.attachmentSends, 0);
+  } finally {
+    await s.done();
+  }
+});
+
+test("errors for T3's attachment send never promise duplicate protection", () => {
+  for (const err of [new T3Unavailable("T3 Code didn't answer."), new McpProtocolError("the stream ended without an answer"), new Error("socket hang up")]) {
+    const msg = describeError(err, { retryable: false });
+    assert.doesNotMatch(msg, /won't send it twice|can't run it twice|safe/i, msg);
+    assert.match(msg, /may deliver it twice/);
+  }
+  // Retryable sends still say they're safe to retry.
+  assert.match(describeError(new T3Unavailable("T3 Code didn't answer."), { retryable: true }), /won't send it twice/);
+  // A failed upload means nothing was sent.
+  const up = describeError(Object.assign(new T3Unavailable("T3 Code didn't accept a.png (500)."), { imageName: "a.png" }), { phase: "upload" });
+  assert.match(up, /Couldn't upload a\.png, so nothing was sent/);
+  assert.doesNotMatch(up, /twice/);
+});
+
+test("a failed upload to an existing thread reports that nothing was sent", async () => {
+  const s = await setup();
+  try {
+    const choice = threadChoice();
+    const ask = await s.qc.submit(choice);
+    const realFetch = s.conn.fetchImpl;
+    s.conn.fetchImpl = async (url, init) => {
+      if (String(url).includes("/api/attachments/upload/")) throw new Error("connection reset");
+      return realFetch(url, init);
+    };
+    const r = await s.qc.submit({ ...choice, confirmed: ask.confirm.token });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /nothing was sent/);
+    assert.doesNotMatch(r.error, /twice/);
+    assert.equal(s.st.attachmentSends, 0);
+    assert.equal(s.qc.maybeSent.size, 0, "not flagged as maybe sent");
+  } finally {
+    await s.done();
+  }
+});
+
+/** Makes the launch fail once with a lost answer, so its uploads are kept for a retry. */
+async function failLaunchOnce(s, choice) {
+  s.conn.client.timeoutMs = 150;
+  s.st.hooks.beforeTool = (name) => name === "t3_thread_launch" && new Promise((r) => setTimeout(r, 400));
+  assert.equal((await s.qc.submit(choice)).ok, false);
+  await new Promise((r) => setTimeout(r, 500));
+  s.st.hooks.beforeTool = null;
+  s.conn.client.timeoutMs = 15_000;
+}
+
+test("upload references are reused only for the same message and target", async () => {
+  const s = await setup();
+  try {
+    const bytes = PNG(700);
+    await failLaunchOnce(s, launchChoice([{ name: "a.png", bytes }], "First wording"));
+    assert.equal(s.st.uploadPosts.length, 1);
+    // A different message with the same image is a different submission: uploaded afresh.
+    const r = await s.qc.submit(launchChoice([{ name: "a.png", bytes }], "Second wording"));
+    assert.equal(r.ok, true, r.error);
+    assert.equal(s.st.uploadPosts.length, 2);
+    const ids = calls(s.st, "t3_thread_launch").map((c) => c.arguments.attachments[0].id);
+    assert.notEqual(ids.at(-1), ids[0], "not the first submission's upload");
+  } finally {
+    await s.done();
+  }
+});
+
+test("upload references belong to one sign-in: after signing in again they're uploaded afresh", async () => {
+  const s = await setup();
+  try {
+    const choice = launchChoice([{ name: "a.png", bytes: PNG(800) }]);
+    await failLaunchOnce(s, choice);
+    const before = s.conn.sessionKey();
+    await s.conn.connect(); // a new sign-in
+    assert.notEqual(s.conn.sessionKey(), before);
+    assert.doesNotMatch(s.conn.sessionKey(), new RegExp(s.conn.cred.token.slice(0, 12)), "not derived from the token");
+    const r = await s.qc.submit(choice);
+    assert.equal(r.ok, true, r.error);
+    assert.equal(s.st.uploadPosts.length, 2, "uploaded again for the new sign-in");
+    // Still one agent: the request id is the same.
+    assert.equal(s.st.launchCount, 1);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a sign-in change during the uploads sends nothing", async () => {
+  const s = await setup();
+  try {
+    s.st.hooks.beforeTool = (name) => {
+      if (name === "t3_attachment_prepare_upload") s.conn.cred = { ...s.conn.cred }; // what connect() does: a new sign-in object
+    };
+    const r = await s.qc.submit(launchChoice([{ name: "a.png", bytes: PNG(900) }]));
+    assert.equal(r.ok, false);
+    assert.match(r.error, /sign-in changed while uploading, so nothing was sent/);
+    assert.equal(s.st.launchCount, 0);
+  } finally {
+    await s.done();
+  }
+});
+
+test("closing Quick Chat forgets upload references", async () => {
+  const s = await setup();
+  try {
+    const choice = launchChoice([{ name: "a.png", bytes: PNG(1000) }]);
+    await failLaunchOnce(s, choice);
+    assert.equal(s.qc.uploaded.size, 1);
+    s.qc.discardImages();
+    assert.equal(s.qc.uploaded.size, 0);
+    assert.equal((await s.qc.submit(choice)).ok, true);
+    assert.equal(s.st.uploadPosts.length, 2);
+    assert.equal(s.st.launchCount, 1, "the request id still prevents a second agent");
   } finally {
     await s.done();
   }

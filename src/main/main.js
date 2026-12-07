@@ -1207,7 +1207,10 @@ app.whenReady().then(async () => {
     headless: HEADLESS,
     // Cards above the pet, composer below it, for as long as it's open.
     beforePlace: (height) => settings().petVisible && applyQuickChatLayout(height, quickChatLayout ? undefined : { from: settings().petAnchor ?? petLayout?.anchor }),
-    onHide: endQuickChatLayout,
+    onHide: () => {
+      quickChat.discardImages();
+      endQuickChatLayout();
+    },
   });
 
   tracker = new UsageTracker(usageStore, { applyCredit: onUsageCredit });

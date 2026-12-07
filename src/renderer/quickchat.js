@@ -668,6 +668,7 @@ async function submit(confirmed) {
     const c = res.confirm;
     const what = c.images === 1 ? "this image" : `these ${c.images} images`;
     const lines = [
+      ...(c.changed ? [c.steers ? `“${c.thread}” started running while the images uploaded. Nothing has been sent yet.` : `“${c.thread}” changed while the images uploaded. Nothing has been sent yet.`] : []),
       c.steers ? `“${c.thread}” is running. T3 sends ${what} to it right away, which steers the agent mid-turn.` : `T3 sends ${what} to “${c.thread}” right away. If it starts running before then, the agent is steered.`,
       c.maybeSent ? "The last try may already have arrived, and this can't be checked first, so it may appear twice." : "This can't be retried safely if the connection drops.",
     ];

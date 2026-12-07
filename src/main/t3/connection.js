@@ -10,6 +10,8 @@ const oauth = require("./oauth");
 const { McpClient, McpAuthError } = require("./mcp");
 
 const CACHE_MS = 10 * 60 * 1000;
+const crypto = require("node:crypto");
+const sessionKeys = new WeakMap(); // sign-in → random id, never derived from the token
 const ACCESS_LEVELS = ["read-only", "approval-required", "auto-accept-edits", "auto", "full-access"];
 
 /** The access level T3 granted, from the token's scope and T3's runtime-mode ceiling. */
@@ -180,6 +182,17 @@ class T3Connection extends EventEmitter {
     this.store.clear();
     this.cache.clear();
     this.#set({ status: "expired", cred: null, client: null, error: message });
+  }
+
+  /**
+   * A random id for the current sign-in and T3 address, or null when signed out. It changes
+   * whenever the sign-in does (a new connect, expiry, disconnect), so anything tied to one
+   * sign-in, like uploaded attachment ids, can't be used with another. Not derived from the token.
+   */
+  sessionKey() {
+    if (this.status !== "connected" || !this.cred) return null;
+    if (!sessionKeys.has(this.cred)) sessionKeys.set(this.cred, crypto.randomUUID());
+    return `${this.cred.origin}|${this.cred.environmentId}|${sessionKeys.get(this.cred)}`;
   }
 
   async #client() {

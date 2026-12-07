@@ -13,11 +13,14 @@
 // - The same message to the same target right after it was sent is refused for a few seconds.
 //
 // Images are checked here, then uploaded only when you press Send, each once: an image that
-// uploaded but whose message didn't go through is reused on the next try instead of uploaded
-// again. A new thread with images is as safe to retry as one without (same request id).
+// uploaded but whose message didn't go through is reused on the next try of the same message,
+// to the same target, on the same T3 sign-in, instead of uploaded again. Those references are
+// forgotten when Quick Chat closes, the message changes or the sign-in does. A new thread with
+// images is as safe to retry as one without (same request id).
 // Images to an existing thread use T3's attachment send, which steers a running agent and can't
 // be deduplicated, so it needs an explicit confirmation each time, and again after an unclear
-// outcome.
+// outcome. The thread is looked up again right before that send, after the uploads, and if its
+// state changed since the yes, it asks again instead of sending.
 
 const crypto = require("node:crypto");
 const model = require("./model");
@@ -47,7 +50,7 @@ class QuickChat {
     this.draft = ""; // never written to disk
     this.sending = false;
     this.uncertain = new Map(); // fingerprint → { clientRequestId, at }: submissions that didn't clearly succeed
-    this.uploaded = new Map(); // sha256 → T3 attachment reference, for images whose message hasn't gone through
+    this.uploaded = new Map(); // session|fingerprint|sha256 → { ref, at }: uploads whose message hasn't gone through
     this.maybeSent = new Set(); // fingerprints of image sends to a thread whose outcome is unknown
     this.lastSent = null; // { fingerprint, at }
   }
@@ -117,14 +120,16 @@ class QuickChat {
     this.memory.set(next);
   }
 
-  /**
-   * Sends once. Resolves { ok: true, result, summary } or { ok: false, error, retrySafe }.
-   * `retrySafe` means pressing Send again can't run it twice.
-   */
+  /** Quick Chat closed: its images are gone, so are their upload references. */
+  discardImages() {
+    if (!this.sending) this.uploaded.clear();
+  }
+
   /**
    * Sends once. Resolves { ok: true, result, summary }, { ok: false, error }, or
    * { ok: false, confirm } when images to an existing thread need an explicit yes first:
    * call again with `choice.confirmed` set to the `confirm.token` it returned.
+   * `retrySafe` means pressing Send again can't run it twice.
    */
   async submit(choice) {
     if (this.sending) return { ok: false, error: "Already sending.", retrySafe: false };
@@ -153,21 +158,33 @@ class QuickChat {
       const placeholders = images.map((i) => ({ type: "image", id: "pending", name: i.name, mimeType: i.mimeType, sizeBytes: i.sizeBytes }));
       // Check everything before uploading anything.
       const plan = model.buildSubmission({ choice, access, caps, projects: projects?.projects, threads, clientRequestId, attachments: placeholders });
+      const askFor = (p, extra = {}) => ({ ok: false, retrySafe: false, confirm: { token: this.#confirmToken(fp, p), thread: p.summary.thread, steers: p.summary.steers, maybeSent: this.maybeSent.has(fp), images: images.length, ...extra } });
+      if (plan.tool === "t3_thread_send_attachments" && choice.confirmed !== this.#confirmToken(fp, plan)) return askFor(plan);
+
+      const session = this.connection.sessionKey();
+      let refs;
+      try {
+        refs = await this.#uploadAll(images, session, fp);
+      } catch (err) {
+        return { ok: false, error: describe(err, { phase: "upload" }), retrySafe: true };
+      }
+      // The sign-in changed during the uploads: those ids belong to the old one.
+      if (this.connection.sessionKey() !== session) return { ok: false, error: "The T3 Code sign-in changed while uploading, so nothing was sent. Press Send to try again.", retrySafe: true };
+      // Uploads can take a while. Look at the thread again right before the send, and if it
+      // started or stopped running, or anything else the yes covered changed, ask again.
+      let fresh = threads;
       if (plan.tool === "t3_thread_send_attachments") {
-        // Tied to this exact message, images, thread state and history: a yes for one isn't a yes for another.
-        const token = crypto.createHash("sha256").update(`${fp}|${plan.summary.steers ? "steer" : "idle"}|${this.maybeSent.has(fp) ? "again" : "once"}`).digest("hex").slice(0, 32);
-        if (choice.confirmed !== token) {
-          return { ok: false, retrySafe: false, confirm: { token, thread: plan.summary.thread, steers: plan.summary.steers, maybeSent: this.maybeSent.has(fp), images: images.length } };
+        try {
+          fresh = await this.connection.threads({ projectId: choice.projectId, refresh: true });
+        } catch (err) {
+          return { ok: false, error: `Couldn't check “${plan.summary.thread}” again before sending, so nothing was sent. ${describe(err, { phase: "check" })}`, retrySafe: true };
         }
       }
-
-      const refs = [];
-      for (const img of images) {
-        const kept = this.uploaded.get(img.sha256);
-        // T3 removes unclaimed uploads after a day; reuse only well within that.
-        refs.push(kept && this.now() - kept.at < 12 * 3600e3 ? kept.ref : await this.#upload(img));
+      const { tool, args, summary, retryable } = model.buildSubmission({ choice, access, caps, projects: projects?.projects, threads: fresh, clientRequestId, attachments: refs });
+      if (tool === "t3_thread_send_attachments") {
+        const now = { tool, summary };
+        if (choice.confirmed !== this.#confirmToken(fp, now)) return askFor(now, { changed: true });
       }
-      const { tool, args, summary, retryable } = model.buildSubmission({ choice, access, caps, projects: projects?.projects, threads, clientRequestId, attachments: refs });
       // Recorded before the call, so any outcome short of success keeps it.
       if (retryable) this.uncertain.set(fp, { clientRequestId, at: this.now() });
       let result;
@@ -177,11 +194,11 @@ class QuickChat {
       } catch (err) {
         // No request id for T3's attachment send: a retry might send it twice, so it's flagged.
         if (!retryable && !(err instanceof McpNotExecutedError)) this.maybeSent.add(fp);
-        return { ok: false, error: describe(err), retrySafe: retryable };
+        return { ok: false, error: describe(err, { retryable }), retrySafe: retryable };
       }
       this.uncertain.delete(fp);
       this.maybeSent.delete(fp);
-      for (const d of digests) this.uploaded.delete(d); // T3 has claimed them now
+      for (const d of digests) this.uploaded.delete(`${session}|${fp}|${d}`); // T3 has claimed them now
       this.lastSent = { fingerprint: fp, at: this.now() };
       this.draft = "";
       this.remember({ ...choice, options: choice.threadId ? undefined : choice.options });
@@ -197,28 +214,68 @@ class QuickChat {
     }
   }
 
-  /** Uploads one image and remembers it until a message that uses it goes through. */
-  async #upload(img) {
-    const ref = await this.connection.uploadImage(img);
-    while (this.uploaded.size >= MAX_UPLOADED) this.uploaded.delete(this.uploaded.keys().next().value);
-    this.uploaded.set(img.sha256, { ref, at: this.now() });
-    return ref;
+  /** A yes covers this exact message, images, target, whether it steers, and whether it may already have arrived. */
+  #confirmToken(fp, plan) {
+    return crypto.createHash("sha256").update(`${fp}|${plan.summary.steers ? "steer" : "idle"}|${this.maybeSent.has(fp) ? "again" : "once"}`).digest("hex").slice(0, 32);
   }
 
+  /**
+   * Uploads each image once per submission and sign-in, reusing what an earlier try of the same
+   * submission already uploaded.
+   */
+  async #uploadAll(images, session, fp) {
+    const now = this.now();
+    for (const [k, v] of this.uploaded) {
+      // Another sign-in's, or past T3's clean-up of unclaimed uploads (a day; kept well within).
+      if (v.session !== session || now - v.at >= 12 * 3600e3) this.uploaded.delete(k);
+    }
+    const refs = [];
+    for (const img of images) {
+      const key = `${session}|${fp}|${img.sha256}`;
+      let kept = this.uploaded.get(key);
+      if (!kept) {
+        let ref;
+        try {
+          ref = await this.connection.uploadImage(img);
+        } catch (err) {
+          err.imageName = img.name;
+          throw err;
+        }
+        while (this.uploaded.size >= MAX_UPLOADED) this.uploaded.delete(this.uploaded.keys().next().value);
+        kept = { ref, session, at: this.now() };
+        this.uploaded.set(key, kept);
+      }
+      refs.push(kept.ref);
+    }
+    return refs;
+  }
 }
 
 function sanitizeOptions(o) {
   return Object.fromEntries(Object.entries(o).filter(([k, v]) => typeof k === "string" && k.length < 64 && (typeof v === "string" || typeof v === "boolean")));
 }
 
-/** A message for the composer. */
-function describe(err) {
+/**
+ * A message for the composer.
+ * `phase: "upload"`: nothing was sent yet. `retryable: false`: T3's attachment send, which has no
+ * request id, so an unclear outcome can't be made safe to retry and must never claim it is.
+ */
+function describe(err, { phase = "send", retryable = true } = {}) {
+  if (phase === "check") return err instanceof McpAuthError ? "T3 Code ended this sign-in. Connect again in Settings." : `${(err?.message ?? "Something went wrong.").replace(/\.?$/, ".")} Press Send to try again.`;
+  if (phase === "upload") {
+    if (err instanceof McpAuthError) return "T3 Code ended this sign-in. Connect again in Settings.";
+    const what = err?.imageName ? `upload ${err.imageName}` : "upload an image";
+    const why = err instanceof McpToolError ? `T3 Code: ${err.message}` : err?.message ?? "Something went wrong.";
+    return `Couldn't ${what}, so nothing was sent. ${why.replace(/\.?$/, ".")} Press Send to try again.`;
+  }
   if (err instanceof model.QuickChatError || err instanceof AttachmentError) return err.message;
   if (err instanceof McpNotExecutedError) return "T3 Code restarted its connection, so nothing was sent. Press Send to try again.";
   if (err instanceof McpAuthError) return "T3 Code ended this sign-in. Connect again in Settings.";
   if (err instanceof McpToolError) return `T3 Code: ${err.message}`;
-  if (err instanceof McpProtocolError || err instanceof T3Unavailable) return `${err.message} T3 Code may still have received it; pressing Send again won't send it twice.`;
   if (err instanceof T3Untrusted) return err.message;
+  const base = (err?.message ?? "Something went wrong.").replace(/\.?$/, ".");
+  if (!retryable) return `${base} T3 Code may still have received it, and this kind of send can't be checked or protected against duplicates. Look in the thread before sending again; sending again may deliver it twice.`;
+  if (err instanceof McpProtocolError || err instanceof T3Unavailable) return `${base} T3 Code may still have received it; pressing Send again won't send it twice.`;
   return err?.message ?? "Something went wrong.";
 }
 
