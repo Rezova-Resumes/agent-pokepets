@@ -65,10 +65,16 @@ function validateApp(version) {
   if (facts.agent !== "true") fail("LSUIElement isn't set; the app would show in the Dock");
   run("codesign", ["--verify", "--deep", "--strict", APP], { capture: true });
 
-  // Outside app.asar, Resources holds only what Electron and packager put there.
+  // Outside app.asar, Resources holds only what Electron and packager put there, plus the native
+  // helper. Never the dev channel marker, which would make the app use the dev app's profile.
   const resources = path.join(APP, "Contents/Resources");
-  const stray = fs.readdirSync(resources).filter((f) => !/^(app\.asar|electron\.icns|[A-Za-z0-9_]+\.lproj)$/.test(f));
+  const stray = fs.readdirSync(resources).filter((f) => !/^(app\.asar|electron\.icns|pokepets-helper|[A-Za-z0-9_]+\.lproj)$/.test(f));
   if (stray.length) fail(`Contents/Resources has unexpected files: ${stray.join(", ")}`);
+  // The helper must be the one built from this tree's source, validly signed.
+  const helper = path.join(resources, "pokepets-helper");
+  if (!fs.existsSync(helper)) fail("Contents/Resources/pokepets-helper is missing");
+  if (sha256(helper) !== sha256(path.join(ROOT, "dist/helper/pokepets-helper"))) fail("pokepets-helper differs from dist/helper/pokepets-helper");
+  run("codesign", ["--verify", "--strict", helper], { capture: true });
 
   // app.asar must be exactly the tracked, allowlisted files, unchanged, with no credentials.
   const archive = path.join(resources, "app.asar");
@@ -184,6 +190,7 @@ async function build({ version, out }) {
   run("node", ["scripts/e2e-shortcuts.mjs"]);
 
   log("Packaging");
+  run("node", ["scripts/build-helper.mjs", "--force"]);
   run("npm", ["run", "package"]);
   // electron-packager leaves a linker signature that fails strict verification; re-sign ad hoc.
   run("codesign", ["--force", "--deep", "--sign", "-", APP], { capture: true });

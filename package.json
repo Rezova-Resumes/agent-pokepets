@@ -15,6 +15,9 @@
     "dmg": "npm run package && sh scripts/make-dmg.sh",
     "install-app": "npm run package && rm -rf \"/Applications/Agent PokePets.app\" && cp -R \"dist/Agent PokePets-darwin-arm64/Agent PokePets.app\" /Applications/",
     "package": "node scripts/package.mjs",
+    "package:dev": "node scripts/package.mjs --dev && node scripts/sign-dev.mjs",
+    "build:helper": "node scripts/build-helper.mjs",
+    "probe:dev-permissions": "node scripts/probe-dev-permissions.mjs",
     "verify:keychain": "npm run package && node scripts/verify-keychain.mjs",
     "screens:quickchat": "node scripts/quickchat-screens.mjs"
   },

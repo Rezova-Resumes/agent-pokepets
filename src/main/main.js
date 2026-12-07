@@ -23,16 +23,26 @@ const t3Server = require("./t3/server");
 const { QuickChat } = require("./quickchat/controller");
 const { ComposerWindow, INSET: COMPOSER_INSET } = require("./quickchat/window");
 const { planVertical } = require("./quickchat/placement");
+const { Helper, helperPath } = require("./native");
 
 // Development and production keep separate data, hook dirs, ports and app names (the name also
 // keys Electron's Keychain item, so future credentials stay separate too). See profile.js.
+// The signed dev app carries a marker in its Resources; the released app has none.
+function packagedChannel() {
+  if (!app.isPackaged) return null;
+  try {
+    return JSON.parse(fs.readFileSync(path.join(process.resourcesPath, "pokepets-channel.json"), "utf8")).channel ?? null;
+  } catch {
+    return null;
+  }
+}
 const PROFILE = (() => {
   try {
     // On macOS, derive Application Support from the same home as the hook dir. Electron's
     // "appData" ignores HOME, which would let a test with a temporary HOME write real data.
     const home = require("node:os").homedir();
     const appData = process.platform === "darwin" ? path.join(home, "Library", "Application Support") : app.getPath("appData");
-    return resolveProfile({ packaged: app.isPackaged, env: process.env, home, appData });
+    return resolveProfile({ packaged: app.isPackaged, channel: packagedChannel(), env: process.env, home, appData });
   } catch (err) {
     console.error(err.message);
     process.exit(1);
@@ -1203,7 +1213,7 @@ app.whenReady().then(async () => {
     preload: path.join(__dirname, "quickchat-preload.js"),
     html: path.join(RENDERER, "quickchat.html"),
     anchor: () => (settings().petVisible ? composerAnchor() : null),
-    ownBundleIds: ["com.osirispatience.agent-pokepets", "com.github.Electron"],
+    ownBundleIds: ["com.osirispatience.agent-pokepets", "com.osirispatience.agent-pokepets.dev", "com.github.Electron"],
     headless: HEADLESS,
     // Cards above the pet, composer below it, for as long as it's open.
     beforePlace: (height) => settings().petVisible && applyQuickChatLayout(height, quickChatLayout ? undefined : { from: settings().petAnchor ?? petLayout?.anchor }),
@@ -1250,7 +1260,53 @@ app.whenReady().then(async () => {
   setInterval(refreshSessions, 30_000); // expire finished sessions on time
   broadcast();
   if (g.pets.length === 0) setTimeout(() => togglePanel(), 900);
+  if (process.env.POKEPETS_HELPER_PROBE && PROFILE.kind !== "prod") probeHelper(process.env.POKEPETS_HELPER_PROBE);
 });
+
+// The native helper (permissions, Command+Command, window capture). Started only by a feature
+// that needs it, and stopped with the app.
+const nativeHelper = new Helper({
+  path: helperPath({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, root: path.join(__dirname, "..", "..") }),
+  log: (msg) => console.error("[native]", msg),
+});
+
+// Development only (never the installed profile): checks what the helper can do from this build
+// and writes the result as JSON to `file`. With POKEPETS_HELPER_PROBE_REQUEST=1 it first asks
+// for Input Monitoring and Screen Recording, which shows macOS's prompts. Window capture is
+// checked against a window id that doesn't exist, so no pixels are ever read.
+async function probeHelper(file) {
+  const result = { at: new Date().toISOString(), profile: PROFILE.kind, appPath: app.getAppPath(), helper: nativeHelper.binary };
+  const step = async (name, fn) => {
+    try {
+      result[name] = await fn();
+    } catch (err) {
+      result[name] = { error: err.code ?? err.message };
+    }
+  };
+  await step("hello", async () => {
+    const r = await nativeHelper.call("hello");
+    return { version: r.version, build: r.build, permissions: r.permissions };
+  });
+  if (process.env.POKEPETS_HELPER_PROBE_REQUEST === "1") {
+    await step("requestInputMonitoring", async () => (await nativeHelper.call("request", { permission: "inputMonitoring" }, { timeoutMs: 120_000 })).granted);
+    await step("requestScreenRecording", async () => (await nativeHelper.call("request", { permission: "screenRecording" }, { timeoutMs: 120_000 })).granted);
+  }
+  await step("status", async () => (await nativeHelper.call("status")).permissions);
+  // Can the event tap actually be created? Stopped again right away.
+  await step("watch", async () => {
+    await nativeHelper.call("watch");
+    await nativeHelper.call("unwatch");
+    return "ok";
+  });
+  // "not-found" means ScreenCaptureKit listed the windows, which needs Screen Recording.
+  await step("capture", async () => {
+    await nativeHelper.call("capture", { windowId: 4294967040 });
+    return "captured";
+  });
+  nativeHelper.stop();
+  fs.writeFileSync(file, `${JSON.stringify(result, null, 2)}\n`);
+  if (process.env.POKEPETS_HELPER_PROBE_QUIT === "1") app.quit();
+}
 
 app.on("will-quit", () => {
   composer?.close();
@@ -1260,5 +1316,6 @@ app.on("will-quit", () => {
   t3?.stop();
   codexRead?.stop();
   hooks?.stop();
+  nativeHelper.stop();
   for (const s of [settingsStore, gameStore, usageStore, uiStore]) s?.flush();
 });

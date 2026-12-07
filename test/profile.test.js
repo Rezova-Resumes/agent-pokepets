@@ -45,6 +45,33 @@ test("a custom data dir keeps everything inside it, with a random port", () => {
   }
 });
 
+test("the signed dev app has its own name, data, hook dir, port and credentials, and counts as development", () => {
+  const p = resolveProfile({ packaged: true, channel: "devapp", home, appData });
+  assert.equal(p.kind, "devapp");
+  assert.equal(p.dev, true); // shortcuts start off and use the dev settings key
+  assert.equal(p.appName, "Agent PokePets Dev App"); // its own Keychain item, tied to its own signature
+  assert.equal(p.dataDir, `${appData}/Agent PokePets Dev App`);
+  assert.equal(p.appDir, `${home}/.agent-pokepets-devapp`);
+  assert.equal(p.port, 47623);
+  assert.equal(p.credentialService, "com.osirispatience.agent-pokepets.devapp");
+  assert.deepEqual([p.manageHooks, p.manageLoginItem, p.writeHookScript], [false, false, false]);
+  const others = [resolveProfile({ packaged: true, home, appData }), resolveProfile({ packaged: false, home, appData })];
+  for (const o of others) for (const k of ["appName", "dataDir", "appDir", "port", "credentialService"]) assert.notEqual(p[k], o[k], `${o.kind} ${k}`);
+  // With a throwaway folder it keeps its own name, so it never uses another build's Keychain item.
+  const t = resolveProfile({ packaged: true, channel: "devapp", env: { POKEPETS_DATA_DIR: "/tmp/pp-devapp" }, home, appData });
+  assert.equal(t.kind, "custom");
+  assert.equal(t.appName, "Agent PokePets Dev App");
+  assert.equal(t.manageHooks, false);
+  // It can't point at the installed app's folders either.
+  assert.throws(() => resolveProfile({ packaged: true, channel: "devapp", env: { POKEPETS_DATA_DIR: `${appData}/Agent PokePets` }, home, appData }), /overlaps the installed app/);
+});
+
+test("the dev channel only counts in a packaged build, and only the known value", () => {
+  assert.equal(resolveProfile({ packaged: false, channel: "devapp", home, appData }).kind, "dev");
+  assert.equal(resolveProfile({ packaged: true, channel: "something-else", home, appData }).kind, "prod");
+  assert.equal(resolveProfile({ packaged: true, channel: null, home, appData }).kind, "prod");
+});
+
 test("every profile has its own credential service; throwaway dirs get one each", () => {
   const prod = resolveProfile({ packaged: true, home, appData });
   const dev = resolveProfile({ packaged: false, home, appData });

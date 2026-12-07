@@ -8,12 +8,14 @@ Run every command yourself, check each result, and only ask the user for the ste
 ## 0. Check requirements
 
 ```sh
-sw_vers -productVersion   # macOS 13 or newer
+sw_vers -productVersion   # macOS 13 or newer (Appshots need 14)
 node -v                   # v20 or newer
 git --version
+xcrun swiftc --version    # Xcode command line tools, to build the small native helper
 ```
 
 - If Node is missing or older than 20, install it (`brew install node`, or nvm) and recheck.
+- If `xcrun swiftc` fails, ask the user to run `xcode-select --install` (it opens an installer they confirm) and recheck.
 - Linux and Windows aren't supported. Stop and tell the user if the machine isn't a Mac.
 
 If you're running inside an Electron-based host (T3 Code, VS Code, Cursor), it may set
