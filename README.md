@@ -52,6 +52,7 @@ npm test
 npm run e2e                                # launches a throwaway dev build; needs a desktop session
 npm start                                  # "Agent PokePets Dev": its own data, hook dir and port
 POKEPETS_DATA_DIR=/tmp/pp POKEPETS_DEBUG=1 npm start   # throwaway data, adds "Add tokens" buttons
+POKEPETS_HEADLESS=1 ...                    # invisible, click-through windows that never take focus (for agents and scripts)
 npm run package && cp -R "dist/Agent PokePets-darwin-arm64/Agent PokePets.app" ~/Applications/
 ```
 

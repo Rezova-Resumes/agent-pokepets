@@ -92,7 +92,7 @@ function launch({ customData = true } = {}) {
   // T3CODE_HOME points at an empty folder, so the test app can't see or sign in to the real
   // T3 Code. T3's own variables (a T3 terminal's MCP credentials among them) are dropped.
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^T3(CODE)?_/.test(k)));
-  Object.assign(env, { HOME: tmp, T3CODE_HOME: path.join(tmp, ".t3"), POKEPETS_DEBUG: "1", POKEPETS_KEEP_PANEL: "1" });
+  Object.assign(env, { HOME: tmp, T3CODE_HOME: path.join(tmp, ".t3"), POKEPETS_DEBUG: "1", POKEPETS_KEEP_PANEL: "1", POKEPETS_HEADLESS: "1" });
   if (customData) env.POKEPETS_DATA_DIR = dataDir;
   else delete env.POKEPETS_DATA_DIR;
   delete env.ELECTRON_RUN_AS_NODE; // set inside T3 Code's terminals; it would make Electron run as plain Node
