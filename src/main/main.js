@@ -6,6 +6,7 @@ const { execFile } = require("node:child_process");
 
 const { JsonStore } = require("./store");
 const { UsageTracker } = require("./usage/tracker");
+const { saveGameCredit } = require("./usage/credit");
 const { T3Source } = require("./sources/t3");
 const { HookSource, defaultIsT3Hosted } = require("./sources/hooks");
 const { CodexReadSource } = require("./sources/codex-read");
@@ -137,6 +138,7 @@ function petView(pet) {
     progress: level >= 100 ? 1 : (pet.xp - floor) / (next - floor),
     tokensToNextLevel: level >= 100 ? 0 : Math.ceil((next - pet.xp) * settings().tokensPerXp),
     shiny: pet.shiny,
+    favorite: pet.favorite === true,
     formId: pet.formId ?? pet.speciesId,
     stars: game.petStars(pet, POKEDEX),
     forms: game.formsOf(pet.speciesId, POKEDEX).map((id) => ({ id, name: speciesName(id) })),
@@ -249,9 +251,11 @@ function pruneReviewed() {
   for (const [k, t] of Object.entries(uiStore.data.reviewed)) if (t < cutoff) delete uiStore.data.reviewed[k];
 }
 
-function onUsage(credited) {
-  const tokens = credited.reduce((s, c) => s + c.tokens, 0);
-  applyTokens(tokens);
+function onUsageCredit(credit) {
+  const events = saveGameCredit(gameStore, credit, { pokedex: POKEDEX, settings: settings() });
+  if (events === null) return;
+  handleGameEvents(events);
+  broadcast();
 }
 
 function applyTokens(tokens) {
@@ -610,10 +614,20 @@ function registerIpc() {
   });
   handle("update-pet", (uid, patch) => {
     const clean = {};
+    const petUid = String(uid);
     if (patch && "nickname" in patch) clean.nickname = patch.nickname;
     if (patch && "everstone" in patch) clean.everstone = patch.everstone;
-    handleGameEvents(game.updatePet(gameStore.data, String(uid), clean, { pokedex: POKEDEX }));
-    gameStore.save();
+    if (typeof patch?.favorite === "boolean") clean.favorite = patch.favorite;
+    const favoritePet = "favorite" in clean ? gameStore.data.pets.find((p) => p.uid === petUid) : null;
+    const previousFavorite = favoritePet?.favorite;
+    const events = game.updatePet(gameStore.data, petUid, clean, { pokedex: POKEDEX });
+    try {
+      gameStore.save();
+    } catch (error) {
+      if (favoritePet) favoritePet.favorite = previousFavorite;
+      throw error;
+    }
+    handleGameEvents(events);
     broadcast();
   });
   handle("set-settings", (patch) => applySettings(patch ?? {}));
@@ -906,8 +920,7 @@ app.whenReady().then(async () => {
   t3Connection.on("change", broadcast);
   t3Connection.init();
 
-  tracker = new UsageTracker(usageStore);
-  tracker.on("usage", onUsage);
+  tracker = new UsageTracker(usageStore, { applyCredit: onUsageCredit });
   tracker.on("error", (err) => console.error("[usage]", err.message));
 
   registerIpc();

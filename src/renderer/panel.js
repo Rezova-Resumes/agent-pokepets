@@ -5,7 +5,6 @@ const $ = (id) => document.getElementById(id);
 
 let state = null;
 let tab = "agents";
-let selectedUid = null;
 let bannerDismissed = new Set();
 let catchingEncounter = false;
 let encounterError = null;
@@ -245,18 +244,103 @@ function renderAgents() {
 
 // ---------- party ----------
 
-function monCard(p, { onclick, selected, equipped }) {
-  const img = el("img", { alt: "", draggable: "false", class: "sprite-px" });
+let selectedUid = null;
+let favoritesOnly = false;
+let partyGridKey = null;
+let partyDetailKey = null;
+let partyPerksKey = null;
+const savingFavorites = new Set();
+const normalizePartyName = (name) => (name ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+function partyError(message) {
+  const error = $("party-error");
+  error.textContent = message;
+  error.classList.toggle("hidden", !message);
+}
+
+async function saveFavorite(p, button) {
+  if (savingFavorites.has(p.uid)) return;
+  savingFavorites.add(p.uid);
+  button.setAttribute("aria-busy", "true");
+  partyError("");
+  const favorite = !p.favorite;
+  try {
+    await api.updatePet(p.uid, { favorite });
+    // The save has succeeded. Reflect it immediately while the next state broadcast arrives.
+    const current = state.game.pets.find((pet) => pet.uid === p.uid);
+    if (current) current.favorite = favorite;
+  } catch {
+    partyError("Couldn’t save favorite. Try again.");
+  } finally {
+    savingFavorites.delete(p.uid);
+    button.removeAttribute("aria-busy");
+    if (tab === "party") renderParty();
+  }
+}
+
+function partyHeartIcon() {
+  return $("party-heart-icon").content.cloneNode(true);
+}
+
+function monCard(p, { selected, equipped }) {
+  const img = el("img", { alt: "", draggable: "false", class: "sprite-px", loading: "lazy" });
   setSprite(img, p.formId, { animated: false, shiny: p.shiny });
-  return el(
+  const card = el(
     "button",
-    { class: `mon${selected ? " selected" : ""}`, onclick },
+    {
+      type: "button",
+      class: "mon",
+      "aria-pressed": String(selected),
+      dataset: { uid: p.uid, action: "select" },
+      onclick: () => {
+        selectedUid = p.uid;
+        renderParty();
+      },
+    },
     equipped ? el("span", { class: "flag" }, "Out") : null,
-    p.shiny ? el("span", { class: "shiny", title: "Shiny" }, "✨") : null,
     img,
     el("span", { class: "n" }, p.name),
-    el("span", { class: "l" }, `Lv ${p.level}`),
+    el("span", { class: "l" }, `Lv ${p.level}`, p.shiny ? el("span", { title: "Shiny", "aria-label": "Shiny" }, " ✨") : null),
   );
+  const favorite = el(
+    "button",
+    {
+      type: "button",
+      class: "party-heart",
+      "aria-label": `Favorite ${p.name}`,
+      "aria-pressed": String(p.favorite),
+      "aria-busy": savingFavorites.has(p.uid) ? "true" : null,
+      title: p.favorite ? "Remove from favorites" : "Add to favorites",
+      dataset: { uid: p.uid, action: "favorite" },
+      onclick: () => saveFavorite(p, favorite),
+    },
+    partyHeartIcon(),
+  );
+  return el("li", { class: "party-card" }, card, favorite);
+}
+
+function partyButton(uid, action) {
+  return $("party-grid").querySelector(`[data-uid="${CSS.escape(uid)}"][data-action="${action}"]`);
+}
+
+function renderPartyGrid(pets, selected, equippedUid) {
+  const key = JSON.stringify([selected?.uid, equippedUid, pets.map((p) => [
+    p.uid, p.name, p.level, p.formId, p.shiny, p.favorite, savingFavorites.has(p.uid),
+  ])]);
+  if (key === partyGridKey) return;
+  partyGridKey = key;
+
+  const collection = $("party-collection");
+  const grid = $("party-grid");
+  const scrollTop = collection.scrollTop;
+  const active = document.activeElement;
+  const focused = grid.contains(active) ? active.dataset : null;
+  grid.replaceChildren(...pets.map((p) => monCard(p, { selected: p.uid === selected?.uid, equipped: p.uid === equippedUid })));
+  collection.scrollTop = scrollTop;
+  if (focused) {
+    const button = partyButton(focused.uid, focused.action) ?? $("party-favorites");
+    button.focus({ preventScroll: true });
+  }
 }
 
 function evolutionLine(p) {
@@ -280,35 +364,16 @@ function starHint(p) {
   return parts.join(", ");
 }
 
-function renderParty() {
-  const root = $("tab-party");
-  if (root.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
-  const g = state.game;
-  if (!g.pets.length) {
-    root.replaceChildren(el("div", { class: "empty" }, el("b", {}, "No Pokémon yet"), "Pick a starter to begin."));
-    return;
-  }
-  if (!g.pets.some((p) => p.uid === selectedUid)) selectedUid = g.equippedUid;
-  const sorted = [...g.pets].sort((a, b) => (b.uid === g.equippedUid) - (a.uid === g.equippedUid) || b.level - a.level);
-  const grid = el(
-    "div",
-    { class: "party-grid" },
-    sorted.map((p) =>
-      monCard(p, {
-        selected: p.uid === selectedUid,
-        equipped: p.uid === g.equippedUid,
-        onclick: () => {
-          selectedUid = p.uid;
-          renderParty();
-        },
-      }),
-    ),
-  );
-  const p = g.pets.find((x) => x.uid === selectedUid);
-  const nick = el("input", { type: "text", value: p.nickname ?? "", placeholder: p.species, maxlength: "24", style: "flex:1" });
-  const saveNick = () => api.updatePet(p.uid, { nickname: nick.value });
-  nick.addEventListener("keydown", (e) => e.key === "Enter" && (saveNick(), nick.blur()));
-  nick.addEventListener("blur", saveNick);
+function renderPartyDetail(p) {
+  const nick = el("input", { id: "party-nickname", type: "text", value: p.nickname ?? "", placeholder: p.species, maxlength: "24" });
+  nick.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) nick.blur();
+  });
+  nick.addEventListener("blur", () => {
+    if (nick.value.trim() !== (p.nickname ?? "")) {
+      api.updatePet(p.uid, { nickname: nick.value });
+    }
+  });
   const everstone = el("input", { type: "checkbox", class: "switch", checked: p.everstone });
   everstone.addEventListener("change", () => api.updatePet(p.uid, { everstone: everstone.checked }));
 
@@ -327,7 +392,7 @@ function renderParty() {
       el("span", { class: "label" }, "Trainer stars", el("small", {}, starHint(p))),
       el("span", { class: "pet-stars", title: `${p.stars} of 5` }, "★".repeat(p.stars) + "☆".repeat(5 - p.stars)),
     ),
-    el("div", { class: "field" }, el("span", { class: "label" }, "Nickname"), nick),
+    el("div", { class: "field" }, el("label", { class: "label", for: "party-nickname" }, "Nickname"), nick),
     p.forms.length > 1
       ? el(
           "div",
@@ -350,27 +415,136 @@ function renderParty() {
       el("span", { class: "label" }, "Everstone", el("small", {}, "Keeps it from evolving")),
       everstone,
     ),
-    el(
-      "div",
-      { class: "actions" },
-      p.uid === g.equippedUid
-        ? el("button", { class: "btn", disabled: true }, "On your desktop")
-        : el("button", { class: "btn primary", onclick: () => api.equip(p.uid) }, "Put on desktop"),
-      ...(p.awaitingChoice && !p.everstone ? p.options.map((o) => el("button", { class: "btn primary", onclick: () => api.evolve(p.uid, o.id) }, `Evolve → ${o.name}`)) : []),
-    ),
+    p.awaitingChoice && !p.everstone
+      ? el("div", { class: "actions" }, p.options.map((o) => el("button", { class: "btn primary", onclick: () => api.evolve(p.uid, o.id) }, `Evolve → ${o.name}`)))
+      : null,
   );
-  root.replaceChildren(
-    grid,
-    detail,
-    el(
-      "div",
-      { class: "perks" },
-      el("div", { class: "perks-title" }, `★ ${g.stars} Trainer stars`, el("small", {}, "Each Pokémon: Lv 10, 20, 30 and +2 for a final evolution (5 max)")),
-      g.perks.list.map((k) => el("div", { class: `perk${k.unlocked ? " on" : ""}` }, el("b", {}, `★ ${k.stars}`), el("span", {}, k.label))),
-    ),
-    el("div", { class: "dex-line" }, `Pokédex ${g.dexCaught} / ${g.dexTotal} · ${fmtTokens(g.lifetimeTokens)} tokens since you started · Only the pet on your desktop earns XP`),
+  $("party-detail").replaceChildren(detail);
+}
+
+function renderPartySummary(p, equippedUid) {
+  $("party-summary").classList.toggle("hidden", !p);
+  const details = $("party-details");
+  details.classList.toggle("hidden", !p);
+  if (!p) return;
+
+  const sprite = $("party-summary-sprite");
+  const opts = { animated: false, shiny: p.shiny };
+  if (sprite.dataset.want !== `${p.formId}:${JSON.stringify(opts)}`) setSprite(sprite, p.formId, opts);
+  $("party-summary-name").textContent = p.name;
+  $("party-summary-meta").textContent = `${p.nickname ? `${p.species} · ` : ""}Lv ${p.level}`;
+
+  const equip = $("party-equip");
+  const onDesktop = p.uid === equippedUid;
+  const shouldRestoreFocus = onDesktop && document.activeElement === equip;
+  equip.dataset.uid = p.uid;
+  equip.disabled = onDesktop;
+  equip.classList.toggle("primary", !onDesktop);
+  equip.textContent = onDesktop ? "On your desktop" : "Put on desktop";
+  if (shouldRestoreFocus) partyButton(p.uid, "select")?.focus({ preventScroll: true });
+
+  // Leave an in-progress nickname edit intact when usage or sessions update.
+  if (!details.open || (document.activeElement?.id === "party-nickname" && details.dataset.uid === p.uid)) return;
+  const key = JSON.stringify(p);
+  if (key === partyDetailKey) return;
+  partyDetailKey = key;
+  details.dataset.uid = p.uid;
+  renderPartyDetail(p);
+}
+
+function renderPartyProgress(g) {
+  $("party-dex").textContent = `Pokédex ${g.dexCaught} / ${g.dexTotal} · ${fmtTokens(g.lifetimeTokens)} tokens since you started · Only the pet on your desktop earns XP`;
+  const key = JSON.stringify([g.stars, g.perks.list]);
+  if (key === partyPerksKey) return;
+  partyPerksKey = key;
+  $("party-perks").replaceChildren(
+    el("div", { class: "perks-title" }, `★ ${g.stars} Trainer stars`, el("small", {}, "Each Pokémon: Lv 10, 20, 30 and +2 for a final evolution (5 max)")),
+    ...g.perks.list.map((k) => el("div", { class: `perk${k.unlocked ? " on" : ""}` }, el("b", {}, `★ ${k.stars}`), el("span", {}, k.label))),
   );
 }
+
+function renderParty() {
+  const g = state.game;
+  const hasPets = g.pets.length > 0;
+  $("party-start").classList.toggle("hidden", hasPets);
+  $("party-content").classList.toggle("hidden", !hasPets);
+  if (!hasPets) return;
+
+  const query = $("party-query");
+  const term = normalizePartyName(query.value.trim());
+  const favoriteCount = g.pets.filter((p) => p.favorite).length;
+  $("party-clear").classList.toggle("hidden", !query.value);
+  $("party-all").setAttribute("aria-pressed", String(!favoritesOnly));
+  $("party-favorites").setAttribute("aria-pressed", String(favoritesOnly));
+  $("party-all-count").textContent = g.pets.length;
+  $("party-favorite-count").textContent = favoriteCount;
+
+  const visible = g.pets
+    .filter((p) => (!favoritesOnly || p.favorite) && (!term || [p.species, p.nickname].some((name) => normalizePartyName(name).includes(term))))
+    .sort((a, b) => (b.uid === g.equippedUid) - (a.uid === g.equippedUid) || b.level - a.level);
+  const matches = term ? `${visible.length} ${visible.length === 1 ? "match" : "matches"}` : "";
+  const results = $("party-results");
+  if (results.textContent !== matches) results.textContent = matches;
+
+  if (!g.pets.some((p) => p.uid === selectedUid)) selectedUid = g.equippedUid;
+  const selected = visible.find((p) => p.uid === selectedUid) ?? visible[0];
+  const noFavorites = favoritesOnly && favoriteCount === 0;
+  $("party-empty").classList.toggle("hidden", Boolean(selected));
+  if (!selected) {
+    $("party-empty-title").textContent = noFavorites ? "No favorites yet" : "No Pokémon found";
+    $("party-empty-help").textContent = noFavorites
+      ? "Tap a heart in All to save a favorite."
+      : (favoritesOnly ? "Try another name or search in All." : "Try a different species or nickname.");
+  }
+  renderPartyGrid(visible, selected, g.equippedUid);
+  renderPartySummary(selected, g.equippedUid);
+  renderPartyProgress(g);
+}
+
+function updatePartyResults() {
+  renderParty();
+  $("party-collection").scrollTop = 0;
+}
+
+const partyQuery = $("party-query");
+function clearPartyQuery() {
+  partyQuery.value = "";
+  partyQuery.focus();
+  updatePartyResults();
+}
+
+partyQuery.addEventListener("input", updatePartyResults);
+partyQuery.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && partyQuery.value && !event.isComposing) {
+    event.preventDefault();
+    event.stopPropagation();
+    clearPartyQuery();
+  }
+});
+$("party-clear").addEventListener("click", clearPartyQuery);
+$("party-all").addEventListener("click", () => {
+  favoritesOnly = false;
+  updatePartyResults();
+});
+$("party-favorites").prepend(partyHeartIcon());
+$("party-favorites").addEventListener("click", () => {
+  favoritesOnly = true;
+  updatePartyResults();
+});
+$("party-details").addEventListener("toggle", () => {
+  if (tab === "party" && $("party-details").open) renderParty();
+});
+$("party-equip").addEventListener("click", async (event) => {
+  const uid = event.currentTarget.dataset.uid;
+  partyError("");
+  try {
+    await api.equip(uid);
+    selectedUid = uid;
+    $("party-collection").scrollTop = 0;
+  } catch {
+    partyError("Couldn’t put this Pokémon on your desktop. Try again.");
+  }
+});
 
 // ---------- settings ----------
 
@@ -712,10 +886,12 @@ function renderFooter() {
 
 function setTab(next) {
   stopRecording();
+  const enteringParty = next === "party" && tab !== next;
   tab = next;
   for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("active", b.dataset.tab === tab);
   for (const t of ["agents", "party", "settings"]) $(`tab-${t}`).classList.toggle("hidden", t !== tab);
   render();
+  if (enteringParty) $("tab-party").parentElement.scrollTop = 0;
 }
 
 function render(next) {
