@@ -351,9 +351,96 @@ function field(label, hint, control) {
   return el("div", { class: "field" }, el("span", { class: "label" }, label, hint ? el("small", {}, hint) : null), control);
 }
 
+// ---------- shortcuts ----------
+
+let recording = null; // { id, el, timer } while a shortcut is being recorded
+const RECORD_TIMEOUT_MS = 14_000; // the main process restores shortcuts after 15 s regardless
+
+function stopRecording() {
+  if (!recording) return;
+  document.removeEventListener("keydown", onRecordKey, true);
+  clearTimeout(recording.timer);
+  recording = null;
+  api.recordShortcut(false).catch(() => {});
+}
+
+function startRecording(id, button) {
+  stopRecording();
+  recording = {
+    id,
+    el: button,
+    timer: setTimeout(() => {
+      stopRecording();
+      render();
+    }, RECORD_TIMEOUT_MS),
+  };
+  button.classList.add("recording");
+  button.textContent = "Type shortcut…";
+  document.addEventListener("keydown", onRecordKey, true);
+  api.recordShortcut(true).catch(() => {});
+}
+
+function onRecordKey(e) {
+  if (!recording) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (["Control", "Alt", "Shift", "Meta", "CapsLock", "Fn"].includes(e.key)) return; // wait for the key
+  const { id } = recording;
+  if (e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    stopRecording();
+    render();
+    return;
+  }
+  const keys = { code: e.code, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey };
+  document.removeEventListener("keydown", onRecordKey, true);
+  clearTimeout(recording.timer);
+  recording = null;
+  api
+    .setShortcut(id, { keys })
+    .then(() => (shortcutErrors[id] = null))
+    .catch((err) => (shortcutErrors[id] = err.message))
+    .finally(() => {
+      api.recordShortcut(false).catch(() => {});
+      render();
+    });
+}
+
+const shortcutErrors = {};
+
+function shortcutHint(sc) {
+  if (shortcutErrors[sc.id]) return el("small", { class: "warn" }, shortcutErrors[sc.id]);
+  if (!sc.enabled) return el("small", {}, "Off");
+  if (sc.state === "failed") return el("small", { class: "warn" }, sc.error ?? "Couldn't register");
+  if (sc.conflicts.length) {
+    const who = sc.conflicts.join(", ");
+    const other = sc.fallbackDisplay ? `Try ${sc.fallbackDisplay} if both respond.` : "Pick another if both respond.";
+    return el("small", { class: "warn" }, `${who[0].toUpperCase()}${who.slice(1)} may also use ${sc.display}. ${other}`);
+  }
+  if (sc.isDefault) return el("small", {}, "Works in any app");
+  const reset = el("a", { href: "#", class: "link" }, `Reset to ${sc.defaultDisplay}`);
+  reset.addEventListener("click", (e) => {
+    e.preventDefault();
+    shortcutErrors[sc.id] = null;
+    api.setShortcut(sc.id, { reset: true }).catch(() => {});
+  });
+  return el("small", {}, "Works in any app · ", reset);
+}
+
+function shortcutRow(sc) {
+  const cap = el("button", { class: "keycap", title: "Click, then press a new shortcut" }, sc.display);
+  cap.addEventListener("click", () => startRecording(sc.id, cap));
+  const onOff = toggle(sc.enabled, (v) => {
+    shortcutErrors[sc.id] = null;
+    api.setShortcut(sc.id, { enabled: v }).catch(() => {});
+  });
+  return el("div", { class: "field" }, el("span", { class: "label" }, sc.label, shortcutHint(sc)), el("div", { class: "shortcut-controls" }, cap, onOff));
+}
+
 function renderSettings() {
   const root = $("tab-settings");
+  if (recording) return;
   if (root.contains(document.activeElement) && document.activeElement.tagName === "INPUT" && document.activeElement.type !== "checkbox") return;
+  const petShortcut = (state.shortcuts ?? []).find((x) => x.id === "togglePet");
   const s = state.settings;
   const set = (patch) => api.setSettings(patch);
   const hooks = state.health.hooks ?? {};
@@ -369,7 +456,7 @@ function renderSettings() {
     el(
       "div",
       { class: "settings-group" },
-      field("Show pet", "Control-Option-P toggles it", toggle(s.petVisible, (v) => set({ petVisible: v }))),
+      field("Show pet", petShortcut?.enabled && petShortcut.state === "active" ? `${petShortcut.display} toggles it` : null, toggle(s.petVisible, (v) => set({ petVisible: v }))),
       field("Size", null, seg(s.petSize, [["small", "S"], ["medium", "M"], ["large", "L"]], (v) => set({ petSize: v }))),
       field(
         "Motion",
@@ -418,6 +505,13 @@ function renderSettings() {
         el("span", { class: "label" }, "Hooks show terminal sessions. T3 threads don't need them."),
         needsInstall ? el("button", { class: "btn primary", onclick: () => api.installHooks({ removeAgentPet: true }) }, "Install") : el("button", { class: "btn", onclick: () => api.uninstallHooks() }, "Remove"),
       ),
+    ),
+    el("div", { class: "settings-title" }, "Keyboard shortcuts"),
+    el(
+      "div",
+      { class: "settings-group" },
+      (state.shortcuts ?? []).map(shortcutRow),
+      state.dev ? el("div", { class: "field" }, el("span", { class: "label" }, el("small", {}, "Development build: shortcuts start off and are saved apart from the installed app's. If both use the same combo, both respond."))) : null,
     ),
     el("div", { class: "settings-title" }, "App"),
     el(
@@ -496,6 +590,7 @@ function renderFooter() {
 }
 
 function setTab(next) {
+  stopRecording();
   tab = next;
   for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("active", b.dataset.tab === tab);
   for (const t of ["agents", "party", "settings"]) $(`tab-${t}`).classList.toggle("hidden", t !== tab);
@@ -515,7 +610,15 @@ function render(next) {
 }
 
 document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
-document.addEventListener("keydown", (e) => e.key === "Escape" && api.hidePanel());
+document.addEventListener("keydown", (e) => e.key === "Escape" && !recording && api.hidePanel());
+const cancelRecording = () => {
+  if (!recording) return;
+  stopRecording();
+  render();
+};
+window.addEventListener("blur", cancelRecording);
+window.addEventListener("pagehide", cancelRecording);
+document.addEventListener("visibilitychange", () => document.hidden && cancelRecording());
 api.onPanelTab((t) => setTab(t));
 api.onGameEvent((e) => {
   if (e.type === "evolution-choice") bannerDismissed.delete(e.uid);

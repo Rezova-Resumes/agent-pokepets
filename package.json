@@ -7,6 +7,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.js",
+    "e2e": "node scripts/e2e-shortcuts.mjs",
     "build:pokedex": "node scripts/build-pokedex.mjs",
     "hooks:install": "node src/main/hooks-install.js install",
     "hooks:uninstall": "node src/main/hooks-install.js uninstall",
