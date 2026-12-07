@@ -2,7 +2,7 @@
 // A fake WebSocket stands in for the page, so each DevTools reply shape is tested directly.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DevToolsError, evalIn, evalWhenReady } from "../scripts/lib/devtools.mjs";
+import { DevToolsError, evalIn, evalWhenReady, interpretReply } from "../scripts/lib/devtools.mjs";
 
 /** A WebSocket double: `script` maps the request to what the "page" does, one call per connection. */
 function fakeSocket(scripts) {
@@ -18,12 +18,14 @@ function fakeSocket(scripts) {
       this.script = script;
     }
     send(raw) {
+      if (this.script === "sendThrows") throw new Error("InvalidStateError: the socket isn't open");
       this.sent = JSON.parse(raw);
       const reply = this.script;
       setTimeout(() => {
         if (reply === "silent") return;
         if (reply === "close") return this.onclose?.({});
-        for (const r of [].concat(reply)) this.onmessage?.({ data: typeof r === "string" ? r : JSON.stringify(r) });
+        // { raw } delivers a message event's data as is (not a string, or no event at all).
+        for (const r of [].concat(reply)) this.onmessage?.(r && Object.hasOwn(r, "event") ? r.event : r && Object.hasOwn(r, "raw") ? { data: r.raw } : { data: typeof r === "string" ? r : JSON.stringify(r) });
       }, 0);
     }
     close() {
@@ -77,6 +79,87 @@ test("bad JSON, a missing result, a closed or failed connection all reject", asy
     const ws = fakeSocket([script]);
     await assert.rejects(evalIn("ws://x", "1", { WebSocketImpl: ws.WebSocketImpl }), re);
   }
+});
+
+test("null, non-object and wrongly shaped replies reject instead of throwing in onmessage", async () => {
+  // Each of these used to throw a TypeError inside the socket callback, which nothing caught.
+  const cases = [
+    ["null", /isn't a JSON object: null/, false],
+    ["[1,2]", /isn't a JSON object: \[1,2\]/, false],
+    ['"hello"', /isn't a JSON object: "hello"/, false],
+    ["42", /isn't a JSON object: 42/, false],
+    [{ raw: null }, /isn't text/, false],
+    [{ raw: new ArrayBuffer(4) }, /isn't text/, false],
+    [{ event: undefined }, /isn't text/, false],
+    [{ event: null }, /isn't text/, false],
+    [{ id: 1, result: null }, /without a result/, true],
+    [{ id: 1, result: "ok" }, /without a result/, true],
+    [{ id: 1, result: [] }, /without a result/, true],
+    [{ id: 1, result: { result: null } }, /without a result/, true],
+    [{ id: 1, result: { result: "x" } }, /without a result/, true],
+    [{ id: 1, error: "boom" }, /DevTools: error "boom"/, true],
+    [{ id: 1, error: 7 }, /DevTools: error 7/, true],
+    [{ id: 1, error: [] }, /DevTools: error \[\]/, true],
+    [{ id: 1, error: { code: -32000 } }, /DevTools: error \{"code":-32000\}/, true],
+    [{ id: 1, error: { message: "Target closed", data: { why: 1 } } }, /DevTools: Target closed \(\{"why":1\}\)/, true],
+  ];
+  for (const [reply, re, transient] of cases) {
+    const ws = fakeSocket([reply]);
+    const err = await evalIn("ws://x", "1", { WebSocketImpl: ws.WebSocketImpl, timeoutMs: 1000 }).catch((e) => e);
+    assert.ok(err instanceof DevToolsError, `${JSON.stringify(reply)} → ${err}`);
+    assert.match(err.message, re);
+    assert.equal(err.transient, transient, JSON.stringify(reply));
+    assert.equal(ws.opened[0].closed, true);
+  }
+});
+
+test("wrongly shaped exception details still reject as a script error", async () => {
+  for (const [ex, msg] of [
+    ["oops", "the expression threw"],
+    [{ text: 5 }, "the expression threw"],
+    [{ exception: null, text: "Uncaught" }, "Uncaught"],
+    [{ exception: { description: 3 }, text: "Uncaught" }, "Uncaught"],
+    [[], "the expression threw"],
+  ]) {
+    const ws = fakeSocket([{ id: 1, result: { result: {}, exceptionDetails: ex } }]);
+    const err = await evalIn("ws://x", "1", { WebSocketImpl: ws.WebSocketImpl }).catch((e) => e);
+    assert.equal(err.message, msg, JSON.stringify(ex));
+    assert.equal(err instanceof DevToolsError, false);
+  }
+});
+
+test("interpretReply never throws on odd shapes", () => {
+  const circular = {};
+  circular.self = circular;
+  for (const d of [{}, { id: 1 }, { id: 1, error: circular }, { id: 1, error: { message: "m", data: circular } }, { id: 1, result: { result: { value: undefined } } }]) {
+    assert.doesNotThrow(() => interpretReply(d));
+  }
+  assert.deepEqual(interpretReply({ id: 1, result: { result: { type: "undefined" } } }), { value: undefined });
+  assert.match(interpretReply({ id: 1, error: circular }).error.message, /DevTools: error \[object Object\]/);
+});
+
+test("a send() that throws synchronously rejects (transient) and closes the socket", async () => {
+  const ws = fakeSocket(["sendThrows"]);
+  const err = await evalIn("ws://x", "1", { WebSocketImpl: ws.WebSocketImpl, timeoutMs: 1000 }).catch((e) => e);
+  assert.ok(err instanceof DevToolsError);
+  assert.equal(err.transient, true);
+  assert.match(err.message, /couldn't be sent: InvalidStateError/);
+  assert.equal(ws.opened[0].closed, true);
+  // ...and evalWhenReady retries it like any other transient failure.
+  const flaky = fakeSocket(["sendThrows", value("sent")]);
+  assert.equal(await evalWhenReady("ws://x", "1", { WebSocketImpl: flaky.WebSocketImpl, retryDelayMs: 1 }), "sent");
+  assert.equal(flaky.opened.length, 2);
+});
+
+test("evalIn settles once: later messages, errors and closes are ignored", async () => {
+  const ws = fakeSocket([[value(1), value(2), cdpError("late")]]);
+  assert.equal(await evalIn("ws://x", "1", { WebSocketImpl: ws.WebSocketImpl }), 1);
+  const sock = ws.opened[0];
+  assert.doesNotThrow(() => {
+    sock.onerror?.({});
+    sock.onclose?.({});
+    sock.onmessage?.({ data: "null" });
+  });
 });
 
 test("evalIn times out with the caller's message and closes the socket", async () => {
