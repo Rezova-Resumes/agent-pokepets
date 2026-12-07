@@ -10,6 +10,7 @@ const { EventEmitter } = require("node:events");
 const { plainText } = require("./t3");
 const { BUNDLE_ID: ANTIGRAVITY_BUNDLE_ID, normalizeAntigravityHook } = require("./antigravity");
 const { usesCodexAutoReview } = require("./codex-approval");
+const { isTerminalUsageLimit, retryDetail, failureDetail } = require("./usage-limit");
 
 const MAX_BODY = 256 * 1024;
 const STALE_MS = 3 * 3600 * 1000;
@@ -52,6 +53,13 @@ function statusFor(agent, event, payload) {
       if (agent !== "claude") return null;
       if (payload.notification_type === "idle_prompt") return "ready";
       return CLAUDE_ATTENTION.has(payload.notification_type) ? "waiting" : null;
+    case "PostModelRequest":
+      if (agent !== "codex") return null;
+      if (payload.status === "failed") {
+        return isTerminalUsageLimit({ error: payload.error, code: payload.error_code ?? payload.codex_error_info }) ? "error" : "working";
+      }
+      if (payload.status === "completed") return "working";
+      return null;
     case "Stop":
       return "ready";
     case "StopFailure":
@@ -90,11 +98,17 @@ function toolDetail(payload) {
   return `Using ${name.replace(/[_-]+/g, " ")}`;
 }
 
-function eventDetail(event, payload) {
+function eventDetail(agent, event, payload, status) {
   if (event === "PermissionRequest" && payload.tool_name === "ask_question") return "Waiting for your answer";
   if (event === "PreToolUse" || event === "PermissionRequest") return toolDetail(payload);
   if (event === "PostToolUseFailure") return clip(`${payload.tool_name || "Tool"} failed`);
   if (event === "Elicitation") return "MCP server requested input";
+  if (event === "StopFailure") return payload.failure_reason ?? failureDetail(agent, payload);
+  if (event === "PostModelRequest") {
+    if (status === "error") return failureDetail(agent, payload);
+    if (payload.status === "failed") return retryDetail(payload.error);
+    return null;
+  }
   if (typeof payload.last_assistant_message === "string") return plainText(payload.last_assistant_message.slice(0, 400));
   return null;
 }
@@ -188,16 +202,16 @@ class HookSource extends EventEmitter {
       if (workerId) this.#recordWorker(id, `${agent}:${workerId}`, event, reportedId(payload.turn_id), now);
       return;
     }
-    // Worker tool hooks can carry the parent session id. They don't complete or block the parent.
-    if (workerId && this.children.get(id)?.has(`${agent}:${workerId}`)) return;
+    // Worker tool and model hooks can carry the parent session id. They don't complete or block the parent.
+    if (workerId && (event === "PostModelRequest" || this.children.get(id)?.has(`${agent}:${workerId}`))) return;
 
     const autoReview = agent === "codex" && event === "PermissionRequest" && usesCodexAutoReview(payload, env.codexHome);
     const status = autoReview ? "working" : statusFor(agent, event, payload);
     if (!status && event !== "SessionEnd") return;
-    const detail = autoReview ? "Automatic permission review" : eventDetail(event, payload);
+    let detail = autoReview ? "Automatic permission review" : eventDetail(agent, event, payload, status);
 
     if (env.t3ThreadId) {
-      if (event === "SessionEnd" || event === "Interrupt") this.#finishWorkers(id, now);
+      if (event === "SessionEnd" || event === "Interrupt" || status === "error") this.#finishWorkers(id, now);
       this.t3Details.set(env.t3ThreadId, { detail, status, at: now });
       this.emit("change");
       return;
@@ -216,9 +230,14 @@ class HookSource extends EventEmitter {
     const toolId = reportedId(payload.tool_use_id);
     const sameTurn = turnId && turnId === prev?.turnId;
     const differentTurn = turnId && prev?.turnId && !sameTurn;
+    const turnEnded = TURN_END_EVENTS.has(event) || (event === "PostModelRequest" && status === "error");
     if (event === "SessionStart" && payload.source === "compact" && prev) return;
     if (event === "Notification" && status === "ready" && prev?.status !== "working") return;
     if (event === "Notification" && prev?.status === "waiting") return;
+    if (event === "PostModelRequest" && status === "working") {
+      if (!prev || prev.status !== "working" || differentTurn) return;
+      if (payload.status === "failed" && !detail) detail = prev.detail;
+    }
     if (TOOL_RESULTS.has(event) || event === "ElicitationResult") {
       if (!prev || TERMINAL_STATUSES.has(prev.status) || differentTurn) return;
       if (event === "ElicitationResult") {
@@ -230,11 +249,12 @@ class HookSource extends EventEmitter {
     }
     if (event === "PreToolUse" && prev?.status === "waiting" && (prev.wait?.kind !== "tool" || !prev.wait.id || prev.wait.id !== toolId)) return;
     if (sameTurn && TERMINAL_STATUSES.has(prev.status) && (event === "PreToolUse" || status === "waiting")) return;
-    if (TURN_END_EVENTS.has(event) && (differentTurn || (prev?.status === "stopped" && !turnId))) return;
-    if (event === "Stop" && prev?.status === "stopped" && sameTurn) return;
+    if (turnEnded && (differentTurn || (prev?.status === "stopped" && !turnId))) return;
+    if (turnEnded && prev?.status === "stopped" && sameTurn) return;
+    if (event === "PostModelRequest" && status === "error" && prev?.status === "error" && sameTurn) return;
     if (event === "Stop" && turnId && prev?.completedTurnId === turnId) return;
     if (agent === "antigravity" && TURN_END_EVENTS.has(event) && prev?.status === status) return;
-    if (event === "Interrupt") this.#finishWorkers(id, now);
+    if (event === "Interrupt" || status === "error") this.#finishWorkers(id, now);
 
     const cwd = typeof payload.cwd === "string" ? payload.cwd : "";
     const startsWork = event === "UserPromptSubmit" ||

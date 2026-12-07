@@ -78,6 +78,41 @@ test("Antigravity transitions through work, exact questions, background work, co
   assert.equal(agentEvent(source, "PreInvocation", { conversationId: "malformed" }), canceled);
 });
 
+test("Antigravity reports concise token-budget and quota failures while keeping continuations working", () => {
+  const source = new HookSource({ port: 0, token: "test" });
+  agentEvent(source, "PreInvocation", { invocationNum: 0, lastUserInput: "Refactor module" });
+  assert.equal(agentEvent(source, "Stop", { terminationReason: "NO_TOOL_CALL", fullyIdle: false }).status, "working");
+  const stillActive = agentEvent(source, "Stop", {
+    terminationReason: "ERROR",
+    fullyIdle: false,
+    error: "RESOURCE_EXHAUSTED: Quota exceeded.",
+  });
+  assert.equal(stillActive.status, "working");
+  assert.equal(stillActive.reviewKey, null);
+
+  const budget = agentEvent(source, "Stop", { terminationReason: "MAX_TOKEN_BUDGET_EXCEEDED", fullyIdle: true });
+  assert.equal(budget.status, "error");
+  assert.equal(budget.detail, "Token budget reached");
+  assert.ok(budget.reviewKey);
+
+  const resumed = agentEvent(source, "PreInvocation", { invocationNum: 1, lastUserInput: "Continue with smaller scope" });
+  assert.equal(resumed.status, "working");
+  assert.equal(resumed.detail, null);
+  assert.equal(resumed.reviewKey, null);
+
+  const quota = agentEvent(source, "Stop", {
+    terminationReason: "ERROR",
+    fullyIdle: true,
+    error: "RESOURCE_EXHAUSTED: Quota exceeded. Try again at 4:00 PM.",
+  });
+  assert.equal(quota.status, "error");
+  assert.equal(quota.detail, "Quota exceeded · resets 4:00 PM");
+
+  const restarted = agentEvent(source, "PreInvocation", { invocationNum: 0, lastUserInput: "Try again" });
+  assert.equal(restarted.status, "working");
+  assert.equal(restarted.detail, null);
+});
+
 test("Antigravity CLI uses its terminal when detected and T3-hosted hooks avoid a duplicate card", () => {
   const source = new HookSource({ port: 0, token: "test", isT3Hosted: defaultIsT3Hosted });
   agentEvent(source, "PreInvocation", { invocationNum: 0 }, { bundleId: "com.t3tools.t3code" });
