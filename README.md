@@ -37,6 +37,7 @@ Handing this to someone else's coding agent? Point it at [INSTALL-FOR-AGENTS.md]
 ```sh
 npm install
 npm test
+npm run e2e                                # launches a throwaway dev build; needs a desktop session
 npm start                                  # uses ~/Library/Application Support/Agent PokePets
 POKEPETS_DATA_DIR=/tmp/pp POKEPETS_DEBUG=1 npm start   # throwaway data, adds "Add tokens" buttons
 npm run package && cp -R "dist/Agent PokePets-darwin-arm64/Agent PokePets.app" ~/Applications/

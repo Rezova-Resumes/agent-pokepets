@@ -406,7 +406,11 @@ function createPanel() {
   });
   panelWin.on("hide", endShortcutRecording);
   panelWin.webContents.on("did-start-navigation", endShortcutRecording);
-  panelWin.webContents.on("render-process-gone", endShortcutRecording);
+  panelWin.webContents.on("render-process-gone", (_e, details) => {
+    endShortcutRecording();
+    // A crashed panel would stay blank until the app restarts.
+    if (details?.reason !== "clean-exit") setTimeout(() => panelWin?.webContents.reload(), 300);
+  });
   panelWin.webContents.on("unresponsive", endShortcutRecording);
   panelWin.on("closed", () => {
     panelWin = null;

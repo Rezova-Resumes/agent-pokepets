@@ -1,0 +1,234 @@
+// End-to-end check of shortcut recording in a real (development) Electron build.
+//
+//   node scripts/e2e-shortcuts.mjs
+//
+// Isolation: a temporary HOME and data directory, so it never touches ~/.agent-pokepets, the
+// installed app's settings or its single-instance lock. The DevTools port is chosen by Electron
+// (port 0) and read from the data directory.
+// Reliability: every DevTools call has a timeout, the whole run has a deadline, and Electron runs
+// in its own process group that is killed on exit, error, timeout or Ctrl-C.
+
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const ELECTRON = path.join(ROOT, "node_modules/electron/dist/Electron.app/Contents/MacOS/Electron");
+const DEADLINE_MS = 90_000;
+const CALL_TIMEOUT_MS = 5_000;
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-e2e-"));
+const dataDir = path.join(tmp, "data");
+let child = null;
+let failed = 0;
+
+function cleanup() {
+  if (child && child.exitCode === null) {
+    try {
+      process.kill(-child.pid, "SIGKILL"); // the whole group: main, GPU, network and renderer helpers
+    } catch {}
+  }
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+process.on("exit", cleanup);
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => process.exit(130));
+const deadline = setTimeout(() => {
+  console.error(`✖ deadline: run exceeded ${DEADLINE_MS / 1000}s`);
+  process.exit(2);
+}, DEADLINE_MS);
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function withTimeout(promise, ms, what) {
+  let t;
+  return Promise.race([promise, new Promise((_, rej) => (t = setTimeout(() => rej(new Error(`timed out after ${ms}ms: ${what}`)), ms)))]).finally(() => clearTimeout(t));
+}
+async function until(fn, what, ms = CALL_TIMEOUT_MS) {
+  const end = Date.now() + ms;
+  let last;
+  while (Date.now() < end) {
+    try {
+      last = await fn();
+      if (last) return last;
+    } catch (err) {
+      last = err;
+    }
+    await sleep(150);
+  }
+  throw new Error(`timed out after ${ms}ms: ${what}${last instanceof Error ? ` (${last.message})` : ""}`);
+}
+
+function launch() {
+  const env = { ...process.env, HOME: tmp, POKEPETS_DATA_DIR: dataDir, POKEPETS_DEBUG: "1", POKEPETS_KEEP_PANEL: "1" };
+  delete env.ELECTRON_RUN_AS_NODE; // set inside T3 Code's terminals; it would make Electron run as plain Node
+  child = spawn(ELECTRON, [ROOT, "--remote-debugging-port=0"], { env, detached: true, stdio: ["ignore", "ignore", "pipe"] });
+  child.stderr.on("data", () => {}); // drain
+  child.on("exit", (code, sig) => child && console.log(`  (electron exited: ${code ?? sig})`));
+}
+
+async function devtoolsPort() {
+  const file = path.join(dataDir, "DevToolsActivePort");
+  return until(() => fs.existsSync(file) && Number(fs.readFileSync(file, "utf8").split("\n")[0]), "DevToolsActivePort", 15_000);
+}
+
+/** A DevTools connection to the panel page, re-found after reloads and crashes. */
+class Panel {
+  constructor(port) {
+    this.port = port;
+    this.ws = null;
+    this.id = 0;
+    this.pending = new Map();
+  }
+
+  async connect() {
+    this.close();
+    const target = await until(async () => {
+      const list = await withTimeout(fetch(`http://127.0.0.1:${this.port}/json/list`).then((r) => r.json()), 2000, "target list");
+      return list.find((t) => t.type === "page" && t.url.endsWith("/panel.html"));
+    }, "panel target");
+    const ws = new WebSocket(target.webSocketDebuggerUrl);
+    ws.onmessage = (m) => {
+      const d = JSON.parse(m.data);
+      this.pending.get(d.id)?.resolve(d);
+      this.pending.delete(d.id);
+    };
+    ws.onclose = () => {
+      for (const p of this.pending.values()) p.reject(new Error("DevTools connection closed"));
+      this.pending.clear();
+    };
+    await withTimeout(new Promise((res, rej) => ((ws.onopen = res), (ws.onerror = () => rej(new Error("websocket error"))))), 3000, "websocket open");
+    this.ws = ws;
+    // Wait for the preload bridge and first state.
+    await until(() => this.eval("typeof window.pokepets === 'object' && document.readyState === 'complete'"), "panel ready");
+  }
+
+  send(method, params = {}, ms = CALL_TIMEOUT_MS) {
+    const id = ++this.id;
+    const p = new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
+    this.ws.send(JSON.stringify({ id, method, params }));
+    return withTimeout(p, ms, method).finally(() => this.pending.delete(id));
+  }
+
+  /** Fire-and-forget, for commands that destroy the page before replying (reload, crash). */
+  fire(method, params = {}) {
+    this.ws.send(JSON.stringify({ id: ++this.id, method, params }));
+  }
+
+  async eval(expression) {
+    const r = await this.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description ?? r.result.exceptionDetails.text);
+    return r.result?.result?.value;
+  }
+
+  close() {
+    try {
+      this.ws?.close();
+    } catch {}
+    this.ws = null;
+  }
+}
+
+async function check(name, fn) {
+  try {
+    await fn();
+    console.log(`✔ ${name}`);
+  } catch (err) {
+    failed++;
+    console.log(`✖ ${name}\n    ${err.message}`);
+  }
+}
+const eq = (a, b, what) => {
+  if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what}: expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`);
+};
+
+const registered = (panel) => panel.eval("window.pokepets.debugShortcuts().then((r) => r[0].registered)");
+const shortcut = (panel) => panel.eval("window.pokepets.state().then((s) => s.shortcuts[0])");
+const openSettings = (panel) => panel.eval(`(async () => { document.querySelector("[data-tab=settings]").click(); await new Promise(r => setTimeout(r, 300)); return Boolean(document.querySelector(".keycap")); })()`);
+const startRecording = (panel) => panel.eval(`(async () => { document.querySelector(".keycap").click(); await new Promise(r => setTimeout(r, 200)); return document.querySelector(".keycap").textContent; })()`);
+const press = (panel, init) =>
+  panel.eval(`(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...${JSON.stringify(init)} })); await new Promise(r => setTimeout(r, 400)); return document.querySelector(".keycap").closest(".field").innerText; })()`);
+
+launch();
+const panel = new Panel(await devtoolsPort());
+await panel.connect();
+await panel.eval("window.pokepets.chooseStarter(1)");
+
+await check("development build starts with shortcuts off", async () => {
+  const s = await shortcut(panel);
+  eq([s.enabled, s.state], [false, "off"], "togglePet");
+  eq(await registered(panel), false, "registered");
+});
+
+await check("enabling registers ⌃⌥P", async () => {
+  await panel.eval("window.pokepets.setShortcut('togglePet', { enabled: true })");
+  eq(await registered(panel), true, "registered");
+});
+
+await check("recording releases the shortcut; Escape restores it", async () => {
+  await until(() => openSettings(panel), "settings tab");
+  eq(await startRecording(panel), "Type shortcut…", "keycap");
+  await until(async () => (await registered(panel)) === false, "released while recording");
+  await press(panel, { key: "Escape", code: "Escape" });
+  await until(() => registered(panel), "restored after Escape");
+});
+
+await check("recording ⌃⌥K applies it", async () => {
+  await startRecording(panel);
+  await press(panel, { key: "˚", code: "KeyK", ctrlKey: true, altKey: true });
+  eq((await shortcut(panel)).accelerator, "Control+Alt+K", "accelerator");
+  await until(() => registered(panel), "⌃⌥K registered");
+});
+
+for (const [combo, keys, msg] of [
+  ["⌘,", { key: ",", code: "Comma", metaKey: true }, "standard app shortcut"],
+  ["⌘=", { key: "=", code: "Equal", metaKey: true }, "standard app shortcut"],
+  ["⌃A", { key: "a", code: "KeyA", ctrlKey: true }, "text editing"],
+  ["⌃⌥Space", { key: " ", code: "Space", ctrlKey: true, altKey: true }, "input sources"],
+]) {
+  await check(`recording ${combo} is refused and leaves ⌃⌥K active`, async () => {
+    await startRecording(panel);
+    const text = await press(panel, keys);
+    if (!text.includes(msg)) throw new Error(`message: ${JSON.stringify(text)}`);
+    eq((await shortcut(panel)).accelerator, "Control+Alt+K", "accelerator");
+    await until(() => registered(panel), "still registered");
+  });
+}
+
+await check("reloading the panel mid-recording restores the shortcut", async () => {
+  await startRecording(panel);
+  await until(async () => (await registered(panel)) === false, "released");
+  panel.fire("Page.reload");
+  await sleep(500);
+  await panel.connect();
+  await until(() => registered(panel), "restored after reload");
+});
+
+await check("a crashed panel restores the shortcut and reloads", async () => {
+  await until(() => openSettings(panel), "settings tab");
+  await startRecording(panel);
+  await until(async () => (await registered(panel)) === false, "released");
+  panel.fire("Page.crash");
+  await sleep(800);
+  await panel.connect(); // only succeeds if the app reloaded the panel
+  await until(() => registered(panel), "restored after crash");
+});
+
+await check("hiding the panel mid-recording restores the shortcut", async () => {
+  await until(() => openSettings(panel), "settings tab");
+  await startRecording(panel);
+  await until(async () => (await registered(panel)) === false, "released");
+  await panel.eval("window.pokepets.hidePanel()");
+  await until(() => registered(panel), "restored after hide");
+});
+
+await check("a suspend the panel never ends times out after 15 s", async () => {
+  await panel.eval("window.pokepets.recordShortcut(true)"); // main process only; no recorder in the page
+  eq(await registered(panel), false, "released");
+  await until(() => registered(panel), "restored by timeout", 17_000);
+});
+
+clearTimeout(deadline);
+console.log(failed ? `\n${failed} failed` : "\nall passed");
+panel.close();
+process.exit(failed ? 1 : 0);
