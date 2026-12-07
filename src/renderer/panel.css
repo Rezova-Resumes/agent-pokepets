@@ -276,10 +276,222 @@ footer {
 }
 
 /* ---- party ---- */
+#tab-party {
+  --party-heart: #9d2c54;
+  --party-selected: color-mix(in srgb, var(--blue) 12%, var(--card));
+}
+@media (prefers-color-scheme: dark) {
+  #tab-party {
+    --party-heart: #ff9cbb;
+  }
+}
+.party-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  color: var(--fg-2);
+}
+.party-icon {
+  flex: none;
+  display: block;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.party-search > .party-icon {
+  position: absolute;
+  left: 10px;
+  pointer-events: none;
+}
+#party-query {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 36px 6px 33px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--card);
+  font: inherit;
+  color: var(--fg);
+  user-select: text;
+}
+#party-query::placeholder {
+  color: var(--fg-2);
+  opacity: 1;
+}
+#party-query::-webkit-search-cancel-button {
+  appearance: none;
+}
+.party-clear, .party-heart {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  color: var(--fg-2);
+  background: transparent;
+}
+.party-clear {
+  right: 4px;
+}
+.party-clear:hover, .party-filters button:hover {
+  background: var(--card-hover);
+}
+.party-filters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 0 6px;
+}
+.party-filters button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 29px;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-2);
+}
+.party-filters button[aria-pressed="true"] {
+  border-color: transparent;
+  background: var(--party-selected);
+  color: var(--fg);
+}
+.party-filters .party-icon {
+  width: 13px;
+  height: 13px;
+}
+#party-results {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--fg-2);
+}
+#party-error {
+  margin: 4px 2px;
+  color: var(--fg);
+  font-size: 12px;
+}
+#party-collection {
+  max-height: 224px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--muted) transparent;
+  margin: 0 -2px;
+  padding: 3px 3px 3px 2px;
+  overscroll-behavior: contain;
+}
 .party-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.party-card {
+  position: relative;
+  min-width: 0;
+}
+.party-card .mon {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  width: 100%;
+  height: 105px;
+  border: 1px solid var(--line);
+}
+.party-card .mon[aria-pressed="true"] {
+  border-color: var(--blue);
+  background: var(--party-selected);
+}
+.party-card .mon .n {
+  max-width: 100%;
+}
+.party-card .mon img {
+  width: 66px;
+  height: 66px;
+  margin: 0 auto -3px;
+}
+.party-heart {
+  right: 4px;
+  top: 4px;
+}
+.party-heart:hover, .party-heart[aria-pressed="true"] {
+  color: var(--party-heart);
+  background: color-mix(in srgb, var(--party-heart) 15%, var(--card));
+}
+.party-heart[aria-pressed="true"] .party-icon {
+  fill: currentColor;
+}
+.party-heart[aria-busy="true"] {
+  opacity: 0.65;
+}
+#party-query:focus-visible, #party-collection:focus-visible, #party-content button:focus-visible, .party-details > summary:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.party-summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 60px;
+  margin-top: 9px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--card);
+}
+.party-summary img {
+  flex: none;
+  width: 42px;
+  height: 42px;
+  object-fit: contain;
+  border-radius: 7px;
+  background: var(--chip);
+}
+.party-summary-info {
+  flex: 1;
+  min-width: 0;
+}
+.party-summary h3, .party-summary p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.party-summary h3 {
+  font-size: 14px;
+}
+.party-summary p {
+  font-size: 11px;
+  color: var(--fg-2);
+}
+.party-summary .btn {
+  flex: none;
+  min-height: 32px;
+  font-size: 12px;
+}
+.party-details {
+  margin-top: 8px;
+}
+.party-details > summary {
+  padding: 5px 4px;
+  color: var(--fg-2);
+  cursor: pointer;
+}
+#party-nickname {
+  flex: 1;
+  min-width: 0;
 }
 .mon {
   position: relative;
@@ -291,9 +503,6 @@ footer {
 }
 .mon:hover {
   background: var(--card-hover);
-}
-.mon.selected {
-  box-shadow: inset 0 0 0 2px var(--blue);
 }
 .mon img {
   width: 80px;
@@ -324,11 +533,6 @@ footer {
   background: var(--blue);
   color: white;
   font-weight: 650;
-}
-.mon .shiny {
-  position: absolute;
-  top: 5px;
-  right: 7px;
 }
 .detail-card {
   margin-top: 10px;

@@ -1,7 +1,11 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const game = require("../src/main/game");
+const { JsonStore } = require("../src/main/store");
 const POKEDEX = require("../data/pokedex.json");
 
 const settings = { tokensPerXp: 25_000, encounterEvery: 100_000_000 };
@@ -70,6 +74,43 @@ test("Charmander auto-evolves through Charmeleon to Charizard", () => {
   const evolved = events.filter((e) => e.type === "evolved").map((e) => e.toId);
   assert.deepEqual(evolved, [5, 6]);
   assert.equal(game.equipped(s).speciesId, 6);
+});
+
+test("a favorite survives evolution and a profile reload, and can be cleared", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-favorites-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "game.json");
+  const oldSave = starter(4);
+  delete oldSave.pets[0].favorite;
+  fs.writeFileSync(file, JSON.stringify(oldSave));
+
+  const store = new JsonStore(file, game.initialState());
+  const pet = game.equipped(store.data);
+  assert.deepEqual(game.updatePet(store.data, pet.uid, { favorite: true }, ctx()), []);
+  game.addTokens(store.data, (game.xpForLevel(16) - pet.xp) * settings.tokensPerXp, ctx());
+  store.save();
+
+  const reloaded = new JsonStore(file, game.initialState());
+  const evolved = game.equipped(reloaded.data);
+  assert.equal(evolved.uid, pet.uid);
+  assert.equal(evolved.speciesId, 5);
+  assert.equal(evolved.favorite, true);
+  game.updatePet(reloaded.data, pet.uid, { favorite: false }, ctx());
+  reloaded.save();
+  assert.equal(game.equipped(new JsonStore(file, game.initialState()).data).favorite, false);
+});
+
+test("favorites belong to individual pets even when they share a species", () => {
+  const s = starter(25);
+  const pet = game.equipped(s);
+  const duplicate = { ...pet, uid: "second-pikachu", shiny: true };
+  s.pets.push(duplicate);
+
+  game.updatePet(s, duplicate.uid, { favorite: true }, ctx());
+  assert.equal(pet.favorite, false);
+  assert.equal(duplicate.favorite, true);
+  assert.equal(s.equippedUid, pet.uid);
+  assert.throws(() => game.updatePet(s, "missing", { favorite: true }, ctx()), /No such pet/);
 });
 
 test("Everstone blocks evolution; removing it evolves", () => {
