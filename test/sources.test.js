@@ -351,3 +351,19 @@ test("tray: running threads fold into one card; finished ones get their own", ()
   r = trayEntries([mk("r1", "ready"), mk("w1", "working"), mk("w2", "working")], { expanded: true });
   assert.deepEqual(shape(r), ["r1", "w1", "w2"]);
 });
+
+test("hook providers: each round-trips through apply, inspect and remove", () => {
+  const { PROVIDERS, install, uninstall } = require("../src/main/hooks-install");
+  const foreign = { model: "x", hooks: { Stop: [{ hooks: [{ type: "command", command: "node other.mjs" }] }] } };
+  for (const [id, p] of Object.entries(PROVIDERS)) {
+    assert.ok(p.label && ["core", "optional"].includes(p.tier) && p.file && p.detectDir, id);
+    assert.equal(p.inspect(foreign).installed, false, id);
+    const on = p.apply(foreign, {});
+    assert.equal(p.inspect(on).installed, true, id);
+    assert.deepEqual(p.apply(on, {}), on, id);
+    assert.deepEqual(p.remove(on), foreign, id);
+  }
+  assert.deepEqual(Object.keys(PROVIDERS).filter((id) => PROVIDERS[id].tier === "core"), ["claude", "codex"]);
+  assert.throws(() => install({ provider: "nope" }), /Unknown hook provider/);
+  assert.throws(() => uninstall({ provider: "toString" }), /Unknown hook provider/);
+});

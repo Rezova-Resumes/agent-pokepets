@@ -436,17 +436,18 @@ function shortcutRow(sc) {
   return el("div", { class: "field" }, el("span", { class: "label" }, sc.label, shortcutHint(sc)), el("div", { class: "shortcut-controls" }, cap, onOff));
 }
 
-function antigravityHookControl(hook, manageHooks) {
+/** Install/Remove control for one optional provider's hooks. */
+function providerHookControl(id, hook, manageHooks) {
   if (!manageHooks) return el("small", { class: "muted-note" }, "Installed app only");
   if (!hook || hook.error) return el("span", { class: "warn" }, "Unreadable");
   if (hook.conflict) return el("span", { class: "warn" }, "Hook name in use");
-  const note = el("small", { class: "warn", role: "alert" }, hook.disabled ? "Disabled in Antigravity" : "");
+  const note = el("small", { class: "warn", role: "alert" }, hook.disabled ? `Disabled in ${hook.label}` : "");
   const button = el("button", { class: hook.installed ? "btn" : "btn primary" }, hook.installed ? "Remove" : "Install");
   button.addEventListener("click", async () => {
     button.disabled = true;
     try {
-      if (hook.installed) await api.uninstallHooks({ antigravity: true });
-      else await api.installHooks({ antigravity: true });
+      if (hook.installed) await api.uninstallHooks({ provider: id });
+      else await api.installHooks({ provider: id });
     } catch (err) {
       note.textContent = err.message;
     } finally {
@@ -520,7 +521,7 @@ function renderSettings() {
       { class: "settings-group" },
       field("Claude Code", hooks.claude?.file, hookLine(hooks.claude)),
       field("Codex", "New Codex hooks need approval once in Codex's hook settings", hookLine(hooks.codex)),
-      field("Antigravity", "Opt in to Antigravity conversation cards", antigravityHookControl(hooks.antigravity, state.profile?.manageHooks)),
+      field("Antigravity", "Opt in to Antigravity conversation cards", providerHookControl("antigravity", hooks.antigravity, state.profile?.manageHooks)),
       el(
         "div",
         { class: "field" },

@@ -30,6 +30,9 @@ window.PP = (() => {
     opencode: { label: "OpenCode", color: "#10b981" },
     grok: { label: "Grok", color: "#111827" },
     gemini: { label: "Gemini", color: "#4f8df7" },
+    muse: { label: "Muse Code", color: "#0866ff" },
+    fx: { label: "fx", color: "#f59e0b" },
+    pi: { label: "Pi", color: "#14b8a6" },
   };
   const agentInfo = (a) => AGENTS[a] ?? { label: a ? a[0].toUpperCase() + a.slice(1) : "Agent", color: "#9ca3af" };
 
