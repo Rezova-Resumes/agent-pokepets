@@ -104,7 +104,10 @@ macOS ties those permissions to an app's code signature. An ad hoc signature cha
 npm run package:dev                        # dist/Agent PokePets Dev-darwin-arm64/Agent PokePets Dev.app
 npm run probe:dev-permissions              # what it can do, launched as macOS would launch it
 npm run probe:dev-permissions -- --request # also shows macOS's permission prompts
+npm run probe:dev-permissions -- --live    # then press both Command keys over a window: a real Appshot, never sent
 ```
+
+On macOS 14, asking for Screen Recording shows a prompt but doesn't add the app to System Settings → Privacy & Security → Screen & System Audio Recording, so add it there with **+** (Settings → Appshots says so and has a **Show in Finder** button). Permissions follow the signing identity, not the build: in testing, both Input Monitoring and Screen Recording stayed on across rebuilds and restarts of the dev app.
 
 It has its own bundle id (`com.osirispatience.agent-pokepets.dev`), name, data (`Application Support/Agent PokePets Dev App`), hook dir (`~/.agent-pokepets-devapp`), port 47623, Keychain item and permissions, and like `npm start` it never touches hooks or the login item. `scripts/sign-dev.mjs` signs it with a local self-signed certificate, "Agent PokePets Local", kept in its own keychain in `~/Library/Application Support/Agent PokePets Dev Signing/` (not the login keychain, never trusted system-wide, private key not exportable). It refuses to sign anything but the dev app. Without that keychain, `package:dev` fails at signing; the installed app and releases stay ad hoc signed and don't need it.
 

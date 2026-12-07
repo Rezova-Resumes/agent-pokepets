@@ -803,6 +803,28 @@ await check("Appshots: a window that's gone shows an error, no image", async () 
   await escapeComposer();
 });
 
+await check("Appshots: without Screen Recording, Settings explains adding the app with +", async () => {
+  const v = await qcPanel.eval("window.pokepets.debugAppshots('fake-permissions', { screenRecording: false })");
+  eq(v.permissions?.screenRecording, false, "Screen Recording off");
+  await openSettings(qcPanel);
+  const text = await until(async () => {
+    const t = await qcPanel.eval("document.querySelector('#appshots-manual-add')?.innerText ?? ''");
+    return t || null;
+  }, "add-by-hand steps shown");
+  if (!/Screen & System Audio Recording, click \+/.test(text) || /Input Monitoring/.test(text)) throw new Error(`steps: ${text}`);
+  // Running from source there is no .app of its own to show.
+  eq(await qcPanel.eval("[...document.querySelectorAll('#appshots button')].some((b) => b.textContent === 'Show in Finder')"), false, "no Finder button from source");
+  if (process.env.E2E_SHOTS) {
+    await qcPanel.eval("(document.querySelector('#appshots-manual-add').scrollIntoView({ block: 'center' }), true)");
+    const { data } = (await qcPanel.send("Page.captureScreenshot", { format: "png" })).result;
+    fs.writeFileSync(path.join(process.env.E2E_SHOTS, "10-appshots-manual-add.png"), Buffer.from(data, "base64"));
+  }
+  // Allowed again: the steps go away.
+  const back = await qcPanel.eval("window.pokepets.debugAppshots('fake-permissions', { screenRecording: true })");
+  eq(back.permissions?.screenRecording, true, "Screen Recording back");
+  await until(async () => !(await qcPanel.eval("Boolean(document.querySelector('#appshots-manual-add'))")), "steps hidden");
+});
+
 await check("Appshots: turning them off stops the helper and releases ⌃⌥A", async () => {
   const v = await qcPanel.eval("window.pokepets.setAppshots({ enabled: false })");
   eq([v.enabled, v.watching], [false, false], "off");

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 "use strict";
 // Stands in for pokepets-helper in tests: the same line protocol, no native code.
-// Extra commands: "emit" sends an event, "crash" exits, "hang" never answers.
+// Extra commands: "emit" sends an event, "set-perms" changes what it reports, "crash" exits,
+// "hang" never answers.
 // Env: FAKE_IM / FAKE_SR = "0" turn a permission off; FAKE_WINDOW sets the front window's id
 // ("none" for no window); FAKE_CAPTURE_MS delays captures. Window 404 is never on screen.
 const readline = require("node:readline");
@@ -43,6 +44,9 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     case "emit":
       send({ event: m.event, target: m.target });
       return send({ id: m.id, ok: true });
+    case "set-perms":
+      for (const k of Object.keys(perms)) if (typeof m[k] === "boolean") perms[k] = m[k];
+      return send({ id: m.id, ok: true, permissions: perms });
     case "capture": {
       if (!perms.screenRecording) return send({ id: m.id, ok: false, error: "Screen Recording isn't allowed.", code: "screen-recording" });
       if (m.windowId === 404) return send({ id: m.id, ok: false, error: "That window isn't on screen anymore.", code: "not-found" });

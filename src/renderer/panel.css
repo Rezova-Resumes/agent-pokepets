@@ -892,3 +892,17 @@ a.link:hover {
   font-size: 12px;
   white-space: nowrap;
 }
+.muted-note.wrap {
+  white-space: normal;
+}
+.field .label small.manual-add {
+  line-height: 1.4;
+}
+.manual-add .bundle-path {
+  display: block;
+  margin-top: 2px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}

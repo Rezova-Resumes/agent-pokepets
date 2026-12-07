@@ -24,7 +24,7 @@ const { QuickChat } = require("./quickchat/controller");
 const { ComposerWindow, INSET: COMPOSER_INSET } = require("./quickchat/window");
 const { planVertical } = require("./quickchat/placement");
 const { Helper, helperPath } = require("./native");
-const { Appshots } = require("./appshots");
+const { Appshots, appBundle, pngSize } = require("./appshots");
 
 // Development and production keep separate data, hook dirs, ports and app names (the name also
 // keys Electron's Keychain item, so future credentials stay separate too). See profile.js.
@@ -883,11 +883,23 @@ function registerIpc() {
     if (!pane) throw new Error("Unknown setting.");
     return shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${pane}`);
   });
+  // Shows this app in Finder, for adding it to that list with "+" when macOS didn't.
+  handle("reveal-app-bundle", () => {
+    const bundle = appshots.app;
+    if (!bundle) throw new Error("Only the installed app can be added.");
+    shell.showItemInFolder(bundle.path);
+    return true;
+  });
   handle("debug-appshots", async (op, arg) => {
     if (!DEBUG || PROFILE.kind === "prod") throw new Error("debug only");
     if (op === "trigger") return appshots.trigger({ source: "debug" });
     // The test helper (test/fixtures/fake-helper.js) sends a Command+Command event.
     if (op === "emit-gesture") return nativeHelper.call("emit", { event: "gesture", target: arg ?? null });
+    // ...and can pretend a permission was taken away.
+    if (op === "fake-permissions") {
+      await nativeHelper.call("set-perms", arg ?? {});
+      return appshots.refresh();
+    }
     return { running: nativeHelper.running, watching: nativeHelper.watching, view: appshots.view() };
   });
   handle("record-shortcut", (on) => {
@@ -1272,6 +1284,7 @@ app.whenReady().then(async () => {
     },
     listApps: shortcuts.runningBundleIds,
     onChange: broadcast,
+    app: appBundle({ packaged: app.isPackaged, execPath: process.execPath }),
     log: (msg) => console.error("[appshots]", msg),
   });
 
@@ -1359,9 +1372,85 @@ async function probeHelper(file) {
     await nativeHelper.call("capture", { windowId: 4294967040 });
     return "captured";
   });
+  // POKEPETS_HELPER_PROBE_LIVE=<seconds>: the real thing, in this throwaway profile. Turns
+  // Appshots and Command+Command on and waits for you to press both Command keys; then takes the
+  // ⌃⌥A path too (no key needed). Reports what reached Quick Chat; never sends anything.
+  const live = Number(process.env.POKEPETS_HELPER_PROBE_LIVE);
+  if (live > 0) await step("live", () => liveAppshotProbe(live * 1000, process.env.POKEPETS_HELPER_PROBE_SHOTS || null));
   nativeHelper.stop();
   fs.writeFileSync(file, `${JSON.stringify(result, null, 2)}\n`);
   if (process.env.POKEPETS_HELPER_PROBE_QUIT === "1") app.quit();
+}
+
+// Development only, from probeHelper. `shotsDir`, if set, gets the captured PNGs so they can be
+// checked by eye; otherwise only their sizes are reported.
+async function liveAppshotProbe(waitMs, shotsDir) {
+  const out = { app: appshots.app, shots: [] };
+  const deliveries = [];
+  const realSend = appshots.composer.send;
+  appshots.composer.send = (channel, payload) => {
+    if (channel === "qc-appshot") deliveries.push(payload);
+    return realSend(channel, payload);
+  };
+  const shot = (label, result, target) => {
+    const done = deliveries.find((d) => d.key === result?.key && d.phase === "done");
+    const errors = deliveries.filter((d) => d.phase === "error").map((d) => d.error);
+    const bytes = done ? Buffer.from(done.bytes) : null;
+    const entry = { label, result, target, name: done?.name ?? null, png: bytes ? { bytes: bytes.length, ...pngSize(bytes) } : null, errors };
+    if (bytes && shotsDir) {
+      entry.file = path.join(shotsDir, `${label}.png`);
+      fs.writeFileSync(entry.file, bytes);
+    }
+    deliveries.length = 0;
+    return entry;
+  };
+  // What the helper said it was about to capture (no window title, only app and bounds).
+  let gestureTarget = null;
+  const onGesture = (e) => {
+    const t = e?.target ?? {};
+    gestureTarget = { app: t.app ?? null, bundleId: t.bundleId ?? null, windowId: t.windowId ?? null, bounds: t.bounds ?? null };
+  };
+  nativeHelper.on("gesture", onGesture);
+  const realTrigger = appshots.trigger.bind(appshots);
+  try {
+    out.enable = await appshots.setEnabled(true);
+    out.commandCommand = await appshots.setCommandCommand(true);
+    out.watching = appshots.watching;
+    out.watchError = appshots.watchError;
+    if (!appshots.watching) return out;
+    console.error(`[probe] Press both Command keys together within ${Math.round(waitMs / 1000)} s.`);
+    const started = Date.now();
+    const gesture = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), waitMs);
+      appshots.trigger = async (o) => {
+        const r = await realTrigger(o);
+        if (o?.source === "gesture") {
+          clearTimeout(timer);
+          resolve(r);
+        }
+        return r;
+      };
+    });
+    appshots.trigger = realTrigger;
+    if (!gesture) {
+      out.gesture = "timed-out";
+      return out;
+    }
+    out.gestureAfterMs = Date.now() - started;
+    out.shots.push(shot("command-command", gesture, gestureTarget));
+    out.quickChatOpen = composer.isVisible();
+    out.previousApp = composer.previousApp ?? null;
+    // The ⌃⌥A path, with Quick Chat open: it should pick the app you were in, not Quick Chat.
+    // (Headless test windows never take focus, so previousApp stays null and the app in front is
+    // still yours.)
+    out.shots.push(shot("shortcut", await appshots.trigger({ source: "shortcut" }), null));
+    return out;
+  } finally {
+    appshots.trigger = realTrigger;
+    appshots.composer.send = realSend;
+    nativeHelper.off("gesture", onGesture);
+    composer.hide({ restoreFocus: false });
+  }
 }
 
 app.on("will-quit", () => {

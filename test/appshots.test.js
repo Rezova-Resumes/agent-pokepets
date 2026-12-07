@@ -5,7 +5,7 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
 const { Helper } = require("../src/main/native");
-const { Appshots, supported, cleanAppName, MESSAGES } = require("../src/main/appshots");
+const { Appshots, supported, cleanAppName, appBundle, pngSize, MESSAGES } = require("../src/main/appshots");
 
 const FAKE = path.join(__dirname, "fixtures", "fake-helper.js");
 
@@ -71,6 +71,36 @@ test("cleanAppName: safe for a file name, short, never empty", () => {
   assert.equal(cleanAppName(""), "App");
   assert.equal(cleanAppName(null), "App");
   assert.equal(cleanAppName("x".repeat(100)).length, 60);
+});
+
+test("appBundle: the packaged .app to add by hand, never Electron.app from npm start", () => {
+  const exec = "/Users/me/Code/x/dist/Agent PokePets Dev-darwin-arm64/Agent PokePets Dev.app/Contents/MacOS/Agent PokePets Dev";
+  assert.deepEqual(appBundle({ packaged: true, execPath: exec, platform: "darwin" }), {
+    path: "/Users/me/Code/x/dist/Agent PokePets Dev-darwin-arm64/Agent PokePets Dev.app",
+    name: "Agent PokePets Dev",
+  });
+  assert.deepEqual(appBundle({ packaged: true, execPath: "/Applications/Agent PokePets.app/Contents/MacOS/Agent PokePets", platform: "darwin" }), {
+    path: "/Applications/Agent PokePets.app",
+    name: "Agent PokePets",
+  });
+  assert.equal(appBundle({ packaged: false, execPath: "/x/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron", platform: "darwin" }), null);
+  assert.equal(appBundle({ packaged: true, execPath: exec, platform: "linux" }), null);
+  assert.equal(appBundle({ packaged: true, execPath: "/usr/bin/agent-pokepets", platform: "darwin" }), null);
+});
+
+test("pngSize: reads width and height, refuses anything else", () => {
+  const png = Buffer.from("89504e470d0a1a0a0000000d4948445200000280000001e00806000000", "hex");
+  assert.deepEqual(pngSize(png), { width: 640, height: 480 });
+  assert.equal(pngSize(Buffer.from("not a png at all, really not")), null);
+  assert.equal(pngSize(png.subarray(0, 20)), null);
+});
+
+test("view: carries the app bundle for the add-by-hand steps", async () => {
+  const ctx = setup();
+  assert.equal(ctx.a.view().app, null);
+  ctx.a.app = { name: "Agent PokePets Dev", path: "/x/Agent PokePets Dev.app" };
+  assert.deepEqual(ctx.a.view().app, { name: "Agent PokePets Dev", path: "/x/Agent PokePets Dev.app" });
+  await done(ctx);
 });
 
 test("off by default: nothing runs, nothing is asked, a trigger does nothing", async () => {

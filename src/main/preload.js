@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld("pokepets", {
   appshots: () => call("appshots-status"),
   setAppshots: (patch) => call("set-appshots", patch),
   openPrivacySettings: (kind) => call("open-privacy-settings", kind),
+  revealAppBundle: () => call("reveal-app-bundle"),
   debugAppshots: (op, arg) => call("debug-appshots", op, arg),
   petHover: (over) => ipcRenderer.send("pet-hover", over),
   petDragStart: () => ipcRenderer.send("pet-drag-start"),

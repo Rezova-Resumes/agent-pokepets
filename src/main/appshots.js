@@ -39,6 +39,21 @@ function cleanAppName(name) {
   return n || "App";
 }
 
+/**
+ * The .app bundle macOS lists under Privacy & Security, for adding it by hand with "+".
+ * Only a packaged app has one of its own; `npm start` runs inside Electron.app.
+ */
+function appBundle({ packaged, execPath, platform = process.platform }) {
+  if (!packaged || platform !== "darwin") return null;
+  const m = /^(.*\/([^/]+)\.app)\/Contents\/MacOS\/[^/]+$/.exec(String(execPath ?? ""));
+  return m ? { path: m[1], name: m[2] } : null;
+}
+
+/** Width and height from a PNG's header. */
+function pngSize(buf) {
+  return isPng(buf) && buf.length >= 24 ? { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) } : null;
+}
+
 function isPng(buf) {
   return buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 && buf[4] === 0x0d && buf[5] === 0x0a;
 }
@@ -54,8 +69,9 @@ class Appshots {
    * @param {boolean} [o.isSupported]
    * @param {(msg: string) => void} [o.log]
    */
-  constructor({ helper, store, composer, listApps = async () => [], onChange = () => {}, isSupported = supported(), log = () => {}, idleStopMs = IDLE_STOP_MS }) {
+  constructor({ helper, store, composer, listApps = async () => [], onChange = () => {}, isSupported = supported(), log = () => {}, idleStopMs = IDLE_STOP_MS, app = null }) {
     this.helper = helper;
+    this.app = app; // { name, path } of this .app, shown with the steps for adding it by hand
     this.store = store;
     this.composer = composer;
     this.listApps = listApps;
@@ -101,6 +117,7 @@ class Appshots {
       watchError: this.watchError,
       permissions: s.enabled ? this.permissions : null,
       conflicts: this.conflicts,
+      app: this.app,
     };
   }
 
@@ -288,4 +305,4 @@ class Appshots {
   }
 }
 
-module.exports = { Appshots, supported, cleanAppName, DOUBLE_COMMAND_APPS, MESSAGES };
+module.exports = { Appshots, supported, cleanAppName, appBundle, pngSize, DOUBLE_COMMAND_APPS, MESSAGES };

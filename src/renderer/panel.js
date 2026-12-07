@@ -727,10 +727,23 @@ function appshotsRows() {
   const p = a.permissions ?? {};
   rows.push(perm("Screen Recording", "screenRecording", p.screenRecording, "Needed to capture the window"));
   if (a.commandCommand) rows.push(perm("Input Monitoring", "inputMonitoring", p.inputMonitoring, "Needed to notice Command+Command; only modifier keys are watched"));
-  if (p.screenRecording === false || (a.commandCommand && p.inputMonitoring === false)) {
-    rows.push(field(el("small", { class: "muted-note" }, "After allowing it, reopen Settings. macOS may ask you to quit and reopen the app."), null, null));
+  const missing = [p.screenRecording === false && "Screen & System Audio Recording", a.commandCommand && p.inputMonitoring === false && "Input Monitoring"].filter(Boolean);
+  if (missing.length) {
+    rows.push(field(el("small", { class: "muted-note wrap" }, "After allowing it, reopen Settings. macOS may ask you to quit and reopen the app."), null, null));
+    rows.push(manualAddRow(a.app, missing));
   }
   return rows;
+}
+
+// macOS doesn't always list an app that asked (Screen Recording often stays empty), so say how
+// to add it by hand.
+function manualAddRow(bundle, lists) {
+  const name = bundle?.name ?? "the app";
+  const where = lists.join(" and ");
+  const steps = `macOS doesn't always add apps by itself. In System Settings → Privacy & Security → ${where}, click +, choose ${name}, then turn it on.`;
+  const reveal = bundle ? el("button", { class: "btn", onclick: () => api.revealAppBundle().catch(() => {}) }, "Show in Finder") : null;
+  const hint = el("small", { class: "manual-add", id: "appshots-manual-add" }, steps, bundle ? el("span", { class: "bundle-path" }, bundle.path) : null);
+  return field("Not in the list?", hint, reveal);
 }
 
 // ---------- T3 Code connection ----------
