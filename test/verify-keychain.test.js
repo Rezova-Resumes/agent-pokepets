@@ -8,7 +8,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLEANABLE, ITEMS, cleanupCreated, createdItems, itemInfo, parseItem, snapshot, withKeychainCleanup } from "../scripts/lib/keychain-check.mjs";
+import crypto from "node:crypto";
+import { ITEMS, accountFor, cleanupOwned, createLedger, itemInfo, parseItem, parseKeychainDate, snapshot, stopOwned, validateProfile, withKeychainCleanup } from "../scripts/lib/keychain-check.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SCRIPT = path.join(ROOT, "scripts/verify-keychain.mjs");
@@ -101,90 +102,211 @@ test("snapshot throws if any lookup fails", () => {
   assert.throws(() => snapshot({ run: kc.run }), /couldn't look up "Agent PokePets Dev Safe Storage"/);
 });
 
-test("createdItems: only Dev and Test items that were absent before, never the installed app's", () => {
-  assert.deepEqual(CLEANABLE, ["dev", "test"]);
-  const before = { prod: null, dev: { account: "a" }, test: null };
-  const after = { prod: { account: "p" }, dev: { account: "a" }, test: { account: "t" } };
-  assert.deepEqual(
-    createdItems(before, after).map((i) => i.key),
-    ["test"],
-  );
-  assert.deepEqual(createdItems(after, after), []);
+const at = (stamp) => parseKeychainDate(stamp);
+/** Observes `key` as the experiment does, around a first launch and encrypt that ran from 0.4 s before to 0.6 s after the item's timestamp. */
+function observe(ledger, key, kc, { runBefore = null, pre = null, startedAt, finishedAt } = {}) {
+  const post = itemInfo(ITEMS[key], { run: kc.run });
+  const t = at(post?.created ?? TEST.created);
+  return ledger.observe(key, { runBefore, pre, post, startedAt: startedAt ?? t - 400, finishedAt: finishedAt ?? t + 600 });
+}
+
+const ROOT_TMP = "/private/var/folders/xy/T/pp-keychain-abc";
+const DATA = `${ROOT_TMP}/packaged-data`;
+const goodProfile = (over = {}) => ({
+  kind: "custom",
+  dev: false,
+  appName: "Agent PokePets Test",
+  dataDir: DATA,
+  appDir: `${DATA}/app-dir`,
+  port: 0,
+  manageHooks: false,
+  manageLoginItem: false,
+  credentialService: `com.osirispatience.agent-pokepets.test.${crypto.createHash("sha256").update(DATA).digest("hex").slice(0, 16)}`,
+  ...over,
+});
+const EXPECT = { appName: "Agent PokePets Test", dev: false, dataDir: DATA, root: ROOT_TMP };
+
+test("validateProfile accepts only the expected throwaway profile", () => {
+  validateProfile(goodProfile(), EXPECT);
+  const bad = {
+    "the installed profile": goodProfile({ kind: "prod", appName: "Agent PokePets", dataDir: "/Users/someone/Library/Application Support/Agent PokePets", appDir: "/Users/someone/.agent-pokepets", manageHooks: true, manageLoginItem: true, credentialService: "com.osirispatience.agent-pokepets.prod" }),
+    "the default dev profile": goodProfile({ kind: "dev", dev: true, appName: "Agent PokePets Dev" }),
+    "another app name": goodProfile({ appName: "Agent PokePets Dev" }),
+    "the wrong dev flag": goodProfile({ dev: true }),
+    "another data folder": goodProfile({ dataDir: `${ROOT_TMP}/dev-data` }),
+    "a data folder outside the temp root": goodProfile({ dataDir: "/Users/someone/Library/Application Support/Agent PokePets Dev" }),
+    "the temp root itself": goodProfile({ dataDir: ROOT_TMP }),
+    "an app folder outside the data folder": goodProfile({ appDir: "/Users/someone/.agent-pokepets-dev" }),
+    "hook management": goodProfile({ manageHooks: true }),
+    "login item management": goodProfile({ manageLoginItem: true }),
+    "a shared credential namespace": goodProfile({ credentialService: "com.osirispatience.agent-pokepets.dev" }),
+  };
+  for (const [label, profile] of Object.entries(bad)) assert.throws(() => validateProfile(profile, EXPECT), /not the expected throwaway Agent PokePets Test profile, so nothing was encrypted/, label);
+  for (const profile of [null, undefined, "prod", 0]) assert.throws(() => validateProfile(profile, EXPECT), /reported no profile/);
 });
 
-test("cleanupCreated removes only what the run created, by service, account and keychain", () => {
+test("a profile that fails validation stops the run before any encrypt, and nothing is deleted", async () => {
+  const kc = fakeKeychain({ [ITEMS.prod]: PROD });
+  const encrypts = [];
+  const out = await withKeychainCleanup({
+    run: kc.run,
+    keychain: LOGIN,
+    log: quiet,
+    experiment: async () => {
+      // As runRealCheck does: validate, then encrypt.
+      validateProfile(goodProfile({ kind: "prod", appName: "Agent PokePets" }), EXPECT);
+      encrypts.push("encrypt");
+    },
+  });
+  assert.deepEqual(encrypts, []);
+  assert.match(out.errors[0].message, /nothing was encrypted/);
+  assert.deepEqual(kc.deletes(), []);
+});
+
+test("parseKeychainDate reads Keychain timestamps as UTC and rejects anything else", () => {
+  assert.equal(at("20261207205911Z"), Date.UTC(2026, 11, 7, 20, 59, 11));
+  for (const s of [null, "", "20261207205911", "2026-12-07T20:59:11Z", "20261207205911Z\\000"]) assert.ok(Number.isNaN(at(s)), String(s));
+});
+
+test("the ledger claims an item only with full evidence that this run's encrypt created it", () => {
+  const kc = fakeKeychain({ [ITEMS.test]: TEST });
+  assert.equal(accountFor("test"), TEST.account);
+  const ok = createLedger({ keychain: LOGIN });
+  assert.equal(observe(ok, "test", kc).claim?.account, TEST.account);
+  assert.match(observe(ok, "test", kc).reason, /already claimed/);
+
+  const t = at(TEST.created);
+  const refused = {
+    "it existed before the run": [kc, { runBefore: { account: TEST.account } }],
+    "it existed before this profile was first started": [kc, { pre: { account: TEST.account } }],
+    "first launch and encrypt didn't create it": [fakeKeychain({}), {}],
+    "unexpected account": [fakeKeychain({ [ITEMS.test]: { ...TEST, account: "Someone Else" } }), {}],
+    "not /Users/someone/Library/Keychains/login.keychain-db": [fakeKeychain({ [ITEMS.test]: { ...TEST, keychain: "/Users/someone/Library/Keychains/other.keychain-db" } }), {}],
+    "outside this profile's first launch and encrypt": [kc, { startedAt: t + 1500, finishedAt: t + 3000 }],
+    "outside this profile's first launch and encrypt ": [kc, { startedAt: t - 5000, finishedAt: t - 1200 }],
+  };
+  for (const [reason, [k, opts]] of Object.entries(refused)) {
+    const r = observe(createLedger({ keychain: LOGIN }), "test", k, opts);
+    assert.equal(r.claim, undefined, reason);
+    assert.ok(r.reason.includes(reason.trim()), `${reason}: ${r.reason}`);
+  }
+  const modified = fakeKeychain({});
+  modified.state.set(ITEMS.test, TEST);
+  const post = { ...itemInfo(ITEMS.test, { run: modified.run }), modified: "20261207210000Z" };
+  assert.match(createLedger({ keychain: LOGIN }).observe("test", { runBefore: null, pre: null, post, startedAt: t, finishedAt: t + 500 }).reason, /modified after it was created/);
+  const prod = fakeKeychain({ [ITEMS.prod]: PROD });
+  assert.match(observe(createLedger({ keychain: LOGIN }), "prod", prod).reason, /only the Dev and Test items/);
+});
+
+test("cleanupOwned removes a claimed item, by service, account and keychain", () => {
   const kc = fakeKeychain({ [ITEMS.prod]: PROD, [ITEMS.dev]: DEV });
   const before = snapshot({ run: kc.run });
-  kc.state.set(ITEMS.test, TEST); // created by the run
+  const ledger = createLedger({ keychain: LOGIN });
+  kc.state.set(ITEMS.test, TEST); // the packaged test profile's first encrypt
+  assert.ok(observe(ledger, "test", kc).claim);
   const logs = [];
-  const r = cleanupCreated(before, { run: kc.run, log: (m) => logs.push(m) });
+  const r = cleanupOwned(before, ledger, { run: kc.run, log: (m) => logs.push(m) });
   assert.deepEqual(r.errors, []);
+  assert.deepEqual(r.remaining, []);
   assert.deepEqual(r.removed, [ITEMS.test]);
-  assert.deepEqual(kc.deletes(), [ITEMS.test]);
-  const del = kc.calls.find((a) => a[0] === "delete-generic-password");
-  assert.deepEqual(del, ["delete-generic-password", "-s", ITEMS.test, "-a", TEST.account, LOGIN]);
+  assert.deepEqual(
+    kc.calls.find((a) => a[0] === "delete-generic-password"),
+    ["delete-generic-password", "-s", ITEMS.test, "-a", TEST.account, LOGIN],
+  );
   assert.ok(kc.state.has(ITEMS.prod) && kc.state.has(ITEMS.dev), "pre-existing items stay");
   assert.match(logs.join("\n"), /removed the Agent PokePets Test Safe Storage item/);
 });
 
-test("cleanupCreated never deletes pre-existing Dev or Test items, or the installed app's item even if it appeared during the run", () => {
+test("absent before and present after isn't proof: an unclaimed item is left in place and reported", () => {
+  const kc = fakeKeychain({ [ITEMS.prod]: PROD });
+  const before = snapshot({ run: kc.run });
+  kc.state.set(ITEMS.test, TEST);
+  kc.state.set(ITEMS.dev, DEV);
+  const r = cleanupOwned(before, createLedger({ keychain: LOGIN }), { run: kc.run, log: quiet });
+  assert.deepEqual(kc.deletes(), []);
+  assert.deepEqual(r.removed, []);
+  assert.deepEqual(
+    r.remaining.map((i) => [i.service, i.account, i.reason]),
+    [
+      [ITEMS.dev, DEV.account, "this run didn't establish that it created it"],
+      [ITEMS.test, TEST.account, "this run didn't establish that it created it"],
+    ],
+  );
+  assert.ok(kc.state.has(ITEMS.test) && kc.state.has(ITEMS.dev));
+});
+
+test("a claimed item that was replaced or changed since is left in place", () => {
+  const kc = fakeKeychain({});
+  const before = snapshot({ run: kc.run });
+  const ledger = createLedger({ keychain: LOGIN });
+  kc.state.set(ITEMS.test, TEST);
+  assert.ok(observe(ledger, "test", kc).claim);
+  kc.state.set(ITEMS.test, { ...TEST, created: "20261207210500Z" }); // something recreated it
+  const r = cleanupOwned(before, ledger, { run: kc.run, log: quiet });
+  assert.deepEqual(kc.deletes(), []);
+  assert.match(r.remaining[0].reason, /changed since this run created it/);
+});
+
+test("cleanupOwned never deletes pre-existing Dev or Test items, or the installed app's item", () => {
   const kc = fakeKeychain({ [ITEMS.dev]: DEV, [ITEMS.test]: TEST });
   const before = snapshot({ run: kc.run });
+  const ledger = createLedger({ keychain: LOGIN });
+  assert.match(observe(ledger, "test", kc, { runBefore: before.test }).reason, /existed before the run/);
   kc.state.set(ITEMS.prod, PROD); // appeared during the run, still not ours to delete
-  const r = cleanupCreated(before, { run: kc.run, log: quiet });
+  const r = cleanupOwned(before, ledger, { run: kc.run, log: quiet });
   assert.deepEqual(r.errors, []);
+  assert.deepEqual(r.remaining, [], "prod is never even considered; pre-existing items aren't the run's");
   assert.deepEqual(kc.deletes(), []);
   assert.deepEqual([...kc.state.keys()].sort(), [ITEMS.prod, ITEMS.dev, ITEMS.test].sort());
 });
 
-test("cleanupCreated reports, never swallows, a failed or ineffective delete and still tries the rest", () => {
+test("cleanupOwned reports, never swallows, a failed or ineffective delete and still tries the rest", () => {
   const kc = fakeKeychain({}, { failDelete: (s) => s === ITEMS.dev });
   const before = snapshot({ run: kc.run });
-  kc.state.set(ITEMS.dev, DEV);
+  const ledger = createLedger({ keychain: LOGIN });
+  kc.state.set(ITEMS.dev, { ...DEV, created: TEST.created });
   kc.state.set(ITEMS.test, TEST);
-  const r = cleanupCreated(before, { run: kc.run, log: quiet });
+  assert.ok(observe(ledger, "dev", kc).claim && observe(ledger, "test", kc).claim);
+  const r = cleanupOwned(before, ledger, { run: kc.run, log: quiet });
   assert.equal(r.errors.length, 1);
   assert.match(r.errors[0].message, /couldn't remove "Agent PokePets Dev Safe Storage" \(account "Agent PokePets Dev Key"\): exit 25: security: delete failed/);
   assert.deepEqual(r.removed, [ITEMS.test]);
 
   const noop = fakeKeychain({}, { deleteIsNoop: true });
   const before2 = snapshot({ run: noop.run });
+  const ledger2 = createLedger({ keychain: LOGIN });
   noop.state.set(ITEMS.test, TEST);
-  const r2 = cleanupCreated(before2, { run: noop.run, log: quiet });
+  assert.ok(observe(ledger2, "test", noop).claim);
+  const r2 = cleanupOwned(before2, ledger2, { run: noop.run, log: quiet });
   assert.match(r2.errors[0]?.message ?? "", /still there after deleting/);
   assert.deepEqual(r2.removed, []);
 });
 
-test("cleanupCreated deletes nothing when it can't read the items, and says so", () => {
+test("cleanupOwned deletes nothing when it can't read the items, and says so", () => {
   const kc = fakeKeychain({});
   const before = snapshot({ run: kc.run });
+  const ledger = createLedger({ keychain: LOGIN });
   kc.state.set(ITEMS.test, TEST);
+  assert.ok(observe(ledger, "test", kc).claim);
   const broken = fakeKeychain({ [ITEMS.test]: TEST }, { failLookup: (s) => s === ITEMS.prod });
-  const r = cleanupCreated(before, { run: broken.run, log: quiet });
+  const r = cleanupOwned(before, ledger, { run: broken.run, log: quiet });
   assert.equal(r.after, null);
   assert.deepEqual(broken.deletes(), []);
   assert.match(r.errors[0].message, /cleanup skipped, couldn't read the items/);
 });
 
-test("cleanupCreated refuses to delete an item whose account couldn't be read", () => {
-  const kc = fakeKeychain({});
-  const before = snapshot({ run: kc.run });
-  const run = (args) => (args[0] === "find-generic-password" && args[2] === ITEMS.test ? { status: 0, stdout: output({ service: ITEMS.test, account: "" }).replace(/"acct".*\n/, ""), stderr: "" } : kc.run(args));
-  const r = cleanupCreated(before, { run, log: quiet });
-  assert.match(r.errors[0].message, /left "Agent PokePets Test Safe Storage" in place/);
-  assert.deepEqual(kc.deletes(), []);
-});
-
-test("withKeychainCleanup cleans up after a successful run, after teardown", async () => {
+test("withKeychainCleanup removes the run's claimed items after a successful run, after teardown", async () => {
   const kc = fakeKeychain({ [ITEMS.prod]: PROD });
   const order = [];
   const out = await withKeychainCleanup({
     run: kc.run,
+    keychain: LOGIN,
     log: quiet,
-    experiment: async ({ before }) => {
+    experiment: async ({ before, ledger }) => {
       assert.deepEqual(before, { prod: { keychain: LOGIN, service: ITEMS.prod, account: PROD.account, created: PROD.created, modified: PROD.created }, dev: null, test: null });
-      kc.state.set(ITEMS.dev, DEV);
+      kc.state.set(ITEMS.dev, { ...DEV, created: TEST.created });
       kc.state.set(ITEMS.test, TEST);
+      assert.ok(observe(ledger, "dev", kc).claim && observe(ledger, "test", kc).claim);
       order.push("experiment");
       return "ok";
     },
@@ -197,15 +319,17 @@ test("withKeychainCleanup cleans up after a successful run, after teardown", asy
   assert.deepEqual([...kc.state.keys()], [ITEMS.prod]);
 });
 
-test("withKeychainCleanup still tears down and cleans up when the experiment fails, and returns the error", async () => {
+test("withKeychainCleanup still cleans up the claimed item when the experiment fails, and returns the error", async () => {
   const kc = fakeKeychain({ [ITEMS.prod]: PROD, [ITEMS.dev]: DEV });
   let tornDown = false;
   const out = await withKeychainCleanup({
     run: kc.run,
+    keychain: LOGIN,
     log: quiet,
-    experiment: async () => {
+    experiment: async ({ ledger }) => {
       kc.state.set(ITEMS.test, TEST);
-      throw new Error("timed out: packagedTest panel");
+      assert.ok(observe(ledger, "test", kc).claim);
+      throw new Error("timed out: packagedTest-again panel");
     },
     teardown: async () => {
       tornDown = true;
@@ -214,44 +338,85 @@ test("withKeychainCleanup still tears down and cleans up when the experiment fai
   assert.ok(tornDown);
   assert.deepEqual(
     out.errors.map((e) => e.message),
-    ["timed out: packagedTest panel"],
+    ["timed out: packagedTest-again panel"],
   );
   assert.deepEqual(kc.deletes(), [ITEMS.test], "only the item the failed run created");
   assert.ok(kc.state.has(ITEMS.prod) && kc.state.has(ITEMS.dev));
 });
 
-test("withKeychainCleanup reports a failing teardown and still cleans up", async () => {
+test("withKeychainCleanup leaves an item that appeared during a failed run but was never claimed", async () => {
   const kc = fakeKeychain({});
   const out = await withKeychainCleanup({
     run: kc.run,
+    keychain: LOGIN,
     log: quiet,
-    experiment: async () => kc.state.set(ITEMS.test, TEST),
-    teardown: async () => {
-      throw new Error("kill failed");
+    experiment: async () => {
+      kc.state.set(ITEMS.test, TEST); // e.g. the launch failed before the claim was recorded
+      throw new Error("timed out: packagedTest start");
     },
   });
+  assert.deepEqual(kc.deletes(), []);
   assert.deepEqual(
-    out.errors.map((e) => e.message),
-    ["teardown failed: kill failed"],
+    out.cleanup.remaining.map((i) => i.service),
+    [ITEMS.test],
   );
-  assert.deepEqual(kc.deletes(), [ITEMS.test]);
 });
 
-test("withKeychainCleanup runs nothing if the first snapshot fails", async () => {
+test("if teardown fails, nothing is deleted and the remaining items are listed", async () => {
+  const kc = fakeKeychain({ [ITEMS.prod]: PROD });
+  const out = await withKeychainCleanup({
+    run: kc.run,
+    keychain: LOGIN,
+    log: quiet,
+    experiment: async ({ ledger }) => {
+      kc.state.set(ITEMS.test, TEST);
+      assert.ok(observe(ledger, "test", kc).claim);
+    },
+    teardown: async () => {
+      throw new Error("app processes still running: 4242");
+    },
+  });
+  assert.deepEqual(kc.deletes(), [], "a claimed item isn't deleted while the app may still be running");
+  assert.deepEqual(
+    out.errors.map((e) => e.message),
+    ["teardown failed: app processes still running: 4242"],
+  );
+  assert.deepEqual(
+    out.cleanup.remaining.map((i) => [i.service, i.account, i.keychain, i.reason]),
+    [[ITEMS.test, TEST.account, LOGIN, "not deleted because the app processes couldn't be confirmed stopped"]],
+  );
+  assert.ok(kc.state.has(ITEMS.test) && kc.state.has(ITEMS.prod));
+});
+
+test("withKeychainCleanup runs nothing if the first snapshot fails or the keychain isn't given", async () => {
   const kc = fakeKeychain({}, { failLookup: () => true });
   let ran = false;
-  await assert.rejects(
-    withKeychainCleanup({
-      run: kc.run,
-      log: quiet,
-      experiment: async () => {
-        ran = true;
-      },
-    }),
-    /couldn't look up/,
-  );
+  const experiment = async () => {
+    ran = true;
+  };
+  await assert.rejects(withKeychainCleanup({ run: kc.run, keychain: LOGIN, log: quiet, experiment }), /couldn't look up/);
+  await assert.rejects(withKeychainCleanup({ run: fakeKeychain({}).run, log: quiet, experiment }), /needs the expected keychain path/);
   assert.equal(ran, false);
   assert.deepEqual(kc.deletes(), []);
+});
+
+test("stopOwned kills every owned process and fails, listing PIDs, if any survive or can't be checked", async () => {
+  const owner = (alive) => {
+    const o = { killed: 0, killAllSync: () => o.killed++, verified: () => alive() };
+    return o;
+  };
+  const a = owner(() => []);
+  let polls = 0;
+  const b = owner(() => (++polls < 3 ? [{ pid: 11 }] : []));
+  await stopOwned([a, b], { timeoutMs: 1000, intervalMs: 5 });
+  assert.equal(a.killed + b.killed, 2);
+
+  const stuck = owner(() => [{ pid: 4242 }, { pid: 4243 }]);
+  await assert.rejects(stopOwned([a, stuck], { timeoutMs: 30, intervalMs: 5 }), /app processes still running: 4242, 4243/);
+  const blind = owner(() => {
+    throw new Error("ps failed");
+  });
+  await assert.rejects(stopOwned([blind], { timeoutMs: 30, intervalMs: 5 }), /ps failed/);
 });
 
 /** Runs node with a recording stand-in `security` first on PATH and a private TMPDIR. */

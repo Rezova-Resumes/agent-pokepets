@@ -13,8 +13,11 @@
 // through it, and a temporary HOME makes it ask to create a new keychain. Preferences are
 // redirected with CFFIXED_USER_HOME instead. It never starts the installed profile, checks that the
 // installed app's Keychain item ("Agent PokePets Safe Storage") is left exactly as it was, and
-// deletes only the Dev and Test items it created itself. That cleanup also runs when a check or a
-// launch fails partway (see scripts/lib/keychain-check.mjs). Keychain calls are never retried.
+// encrypts nothing until the app confirms it's the expected throwaway profile. It deletes only
+// the Dev and Test items it can prove it created. That cleanup also runs when a check or a launch
+// fails partway, but it's skipped if the app processes couldn't be confirmed stopped. Items it
+// can't prove are its own, or couldn't delete, are left in place and listed. See
+// scripts/lib/keychain-check.mjs for the rules. Keychain calls are never retried.
 
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -23,12 +26,13 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { evalIn, evalWhenReady } from "./lib/devtools.mjs";
-import { snapshot, withKeychainCleanup } from "./lib/keychain-check.mjs";
+import { ITEMS, itemInfo, snapshot, stopOwned, validateProfile, withKeychainCleanup } from "./lib/keychain-check.mjs";
 import { createOwnership } from "./lib/owned-processes.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DEV_BUNDLE = path.join(ROOT, "node_modules/electron/dist/Electron.app/");
 const PKG_BUNDLE = path.join(ROOT, "dist/Agent PokePets-darwin-arm64/Agent PokePets.app/");
+const LOGIN_KEYCHAIN = path.join(os.homedir(), "Library/Keychains/login.keychain-db");
 export const REAL_FLAG = "--real-keychain";
 export const USAGE = `This check creates and deletes items in your login Keychain, so it only runs when asked for explicitly:
 
@@ -118,18 +122,28 @@ async function runRealCheck({ log = console.log, error = console.error } = {}) {
   }
 
   const PROFILES = {
-    dev: { bundle: DEV_BUNDLE, exe: path.join(DEV_BUNDLE, "Contents/MacOS/Electron"), args: [ROOT], env: { POKEPETS_DATA_DIR: path.join(tmp, "dev-data") } },
-    packagedTest: { bundle: PKG_BUNDLE, exe: path.join(PKG_BUNDLE, "Contents/MacOS/Agent PokePets"), env: { POKEPETS_DATA_DIR: path.join(tmp, "packaged-data") } },
+    dev: { bundle: DEV_BUNDLE, exe: path.join(DEV_BUNDLE, "Contents/MacOS/Electron"), args: [ROOT], env: { POKEPETS_DATA_DIR: path.join(tmp, "dev-data") }, expect: { appName: "Agent PokePets Dev", dev: true, item: "dev" } },
+    packagedTest: { bundle: PKG_BUNDLE, exe: path.join(PKG_BUNDLE, "Contents/MacOS/Agent PokePets"), env: { POKEPETS_DATA_DIR: path.join(tmp, "packaged-data") }, expect: { appName: "Agent PokePets Test", dev: false, item: "test" } },
   };
+  const validate = (p, spec) => validateProfile(p.profile, { appName: spec.expect.appName, dev: spec.expect.dev, dataDir: spec.env.POKEPETS_DATA_DIR, root: tmp });
 
-  async function experiment({ before }) {
+  async function experiment({ before, ledger }) {
     const blobs = {};
     const names = {};
     for (const [name, spec] of Object.entries(PROFILES)) {
+      // The ownership window spans this profile's first launch and first encrypt: Electron may
+      // create its item during either.
+      const service = ITEMS[spec.expect.item];
+      const pre = itemInfo(service);
+      const startedAt = Date.now();
       const p = await launch(name, spec);
+      validate(p, spec); // throws before any encrypt if this isn't the expected throwaway profile
       names[name] = p.profile.appName;
       const marker = `marker-${name}-${Date.now()}`;
       blobs[name] = { marker, blob: await p.call(`window.pokepets.debugSafeStorage("encrypt", ${JSON.stringify(marker)})`) };
+      const finishedAt = Date.now();
+      const seen = ledger.observe(spec.expect.item, { runBefore: before[spec.expect.item], pre, post: itemInfo(service), startedAt, finishedAt });
+      log(seen.claim ? `✔ this run created the ${service} item` : `ℹ ${seen.reason}; it won't be deleted`);
       const own = await p.call(`window.pokepets.debugSafeStorage("decrypt", ${JSON.stringify(blobs[name].blob)})`);
       check(`${name} (${p.profile.appName}, ${p.profile.kind}) decrypts its own data`, own.ok && own.value === marker);
       // Installed-profile probe is refused even with POKEPETS_DEBUG.
@@ -140,6 +154,7 @@ async function runRealCheck({ log = console.log, error = console.error } = {}) {
     // Restart each and try every other profile's data.
     for (const [name, spec] of Object.entries(PROFILES)) {
       const p = await launch(`${name}-again`, { ...spec, env: { ...spec.env } });
+      validate(p, spec);
       const own = await p.call(`window.pokepets.debugSafeStorage("decrypt", ${JSON.stringify(blobs[name].blob)})`);
       check(`${name} still decrypts its data after a restart (key persisted in the Keychain)`, own.ok && own.value === blobs[name].marker);
       for (const [other, { blob, marker }] of Object.entries(blobs)) {
@@ -162,9 +177,8 @@ async function runRealCheck({ log = console.log, error = console.error } = {}) {
   try {
     outcome = await withKeychainCleanup({
       experiment,
-      teardown: async () => {
-        for (const o of owners) o.killAllSync();
-      },
+      teardown: () => stopOwned(owners),
+      keychain: LOGIN_KEYCHAIN,
       log,
     });
   } catch (err) {
@@ -186,6 +200,11 @@ async function runRealCheck({ log = console.log, error = console.error } = {}) {
       error(`✖ ${err?.message ?? err}`);
       failed++;
     }
+    for (const it of outcome.cleanup.remaining) {
+      error(`✖ left in place: "${it.service}" (account "${it.account}", created ${it.created}, in ${it.keychain}): ${it.reason}`);
+      failed++;
+    }
+    if (outcome.cleanup.remaining.length) error("  Check these by hand before removing anything; they may not be from this run.");
   }
   check("the installed app's files, the dev data folder and the agents' hook files are unchanged", fingerprint() === filesBefore);
   log(failed ? `\n${failed} failed` : "\nall passed");
