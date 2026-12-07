@@ -13,7 +13,12 @@ const { execFile } = require("node:child_process");
  * Every configurable shortcut. Later features add entries here. `fallback` is suggested when a
  * running app may also use the default.
  */
-const SHORTCUTS = [{ id: "togglePet", label: "Show or hide pet", accelerator: "Control+Alt+P" }];
+const SHORTCUTS = [
+  { id: "togglePet", label: "Show or hide pet", accelerator: "Control+Alt+P" },
+  // ⌥Space like Codex. ChatGPT, Codex and Raycast may use it too; then ⌃⌥Q is suggested, and a
+  // first launch with one of them running starts on ⌃⌥Q (see firstRunAccelerator).
+  { id: "quickChat", label: "Quick Chat", accelerator: "Alt+Space", fallback: "Control+Alt+Q" },
+];
 
 /**
  * Combos planned for later features, kept here so the tests check them against the same rules:
@@ -238,6 +243,16 @@ function cleanShortcutSettings(stored, { dev = false, defs = SHORTCUTS } = {}) {
   return out;
 }
 
+/**
+ * The combo a shortcut starts with when it has never been configured: its default, or its
+ * fallback when a running app is known to use the default. Null keeps the default.
+ */
+function firstRunAccelerator(id, stored, runningBundleIds, defs = SHORTCUTS) {
+  const def = defs.find((s) => s.id === id);
+  if (!def?.fallback || (stored && typeof stored === "object" && stored[id])) return null;
+  return knownConflicts(def.accelerator, runningBundleIds).length ? def.fallback : null;
+}
+
 /** Lists bundle ids of running apps (no permission needed). */
 function runningBundleIds() {
   return new Promise((resolve) => {
@@ -414,5 +429,6 @@ module.exports = {
   defaultShortcutSettings,
   cleanShortcutSettings,
   updateShortcut,
+  firstRunAccelerator,
   runningBundleIds,
 };

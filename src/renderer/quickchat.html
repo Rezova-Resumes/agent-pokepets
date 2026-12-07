@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self';" />
+    <link rel="stylesheet" href="theme.css" />
+    <link rel="stylesheet" href="quickchat.css" />
+  </head>
+  <body>
+    <div id="root">
+      <div id="menu" class="menu hidden" role="dialog" aria-modal="false">
+        <div class="menu-head">
+          <span id="menu-title" class="menu-title"></span>
+          <input id="menu-search" class="menu-search hidden" type="text" placeholder="Search" aria-label="Search" spellcheck="false" autocomplete="off" />
+        </div>
+        <div id="menu-list" class="menu-list" role="listbox" tabindex="-1"></div>
+      </div>
+      <main id="card" class="card">
+        <div id="notice" class="notice hidden" role="status"></div>
+        <textarea id="prompt" rows="1" placeholder="Ask an agent…" aria-label="Message" spellcheck="true"></textarea>
+        <div id="error" class="error hidden" role="alert"></div>
+        <div class="bar">
+          <div id="chips" class="chips" role="toolbar" aria-label="Where to send"></div>
+          <button id="send" class="send" type="button" title="Send (↩)" aria-label="Send">
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          </button>
+        </div>
+        <div class="foot">
+          <span id="summary" class="summary"></span>
+          <span class="keys" title="⇧↩ new line · ⌘1–5 open the pickers"><kbd>↩</kbd> send <kbd>esc</kbd> close</span>
+        </div>
+      </main>
+    </div>
+    <script src="quickchat.js"></script>
+  </body>
+</html>

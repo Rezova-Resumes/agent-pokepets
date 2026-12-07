@@ -6,7 +6,7 @@ const { execFile } = require("node:child_process");
 
 const { JsonStore } = require("./store");
 const { UsageTracker } = require("./usage/tracker");
-const { T3Source } = require("./sources/t3");
+const { T3Source, agentName } = require("./sources/t3");
 const { HookSource, defaultIsT3Hosted } = require("./sources/hooks");
 const { CodexReadSource } = require("./sources/codex-read");
 const { mergeSessions, summarize } = require("./sessions");
@@ -19,6 +19,8 @@ const { resolveProfile, publicProfile } = require("./profile");
 const { T3Connection } = require("./t3/connection");
 const { CredentialStore } = require("./t3/credentials");
 const t3Server = require("./t3/server");
+const { QuickChat } = require("./quickchat/controller");
+const { ComposerWindow } = require("./quickchat/window");
 
 // Development and production keep separate data, hook dirs, ports and app names (the name also
 // keys Electron's Keychain item, so future credentials stay separate too). See profile.js.
@@ -37,6 +39,28 @@ const PROFILE = (() => {
 app.setName(PROFILE.appName);
 app.setPath("userData", PROFILE.dataDir);
 const DEBUG = process.env.POKEPETS_DEBUG === "1";
+// Lets the e2e test approve a sign-in on its fake T3 without a browser, and encrypt it with a
+// key that lives only in memory: its temporary HOME has no login keychain, and macOS would block
+// on a dialog. Test profiles only; npm run verify:keychain covers the real Keychain.
+const TEST_BROWSER = DEBUG && PROFILE.kind === "custom" && process.env.POKEPETS_E2E_BROWSER === "1";
+function testCipher() {
+  const crypto = require("node:crypto");
+  const key = crypto.randomBytes(32);
+  return {
+    isEncryptionAvailable: () => true,
+    encryptString(text) {
+      const iv = crypto.randomBytes(12);
+      const c = crypto.createCipheriv("aes-256-gcm", key, iv);
+      const body = Buffer.concat([c.update(text, "utf8"), c.final()]);
+      return Buffer.concat([iv, c.getAuthTag(), body]);
+    },
+    decryptString(buf) {
+      const d = crypto.createDecipheriv("aes-256-gcm", key, buf.subarray(0, 12));
+      d.setAuthTag(buf.subarray(12, 28));
+      return Buffer.concat([d.update(buf.subarray(28)), d.final()]).toString("utf8");
+    },
+  };
+}
 // Development builds start with global shortcuts off. Turned on with the same combo as the
 // installed app, both respond; Settings warns about that.
 const DEV = PROFILE.dev;
@@ -77,7 +101,10 @@ const TRAY_SPACE = 360; // room for the expanded stack: 6 cards plus the "View a
 const PET_PAD = 8;
 
 let settingsStore, gameStore, usageStore, uiStore;
-let tracker, t3, hooks, codexRead, sprites, shortcutManager, t3Connection;
+let tracker, t3, hooks, codexRead, sprites, shortcutManager, t3Connection, quickChat, composer;
+// Threads just started or messaged from Quick Chat, shown as a working card until T3's own
+// database lists the new run (a couple of seconds). threadId → { title, project, at }.
+const quickChatPending = new Map();
 let petWin = null;
 let panelWin = null;
 let tray = null;
@@ -215,9 +242,36 @@ function sendEvent(evt) {
   for (const w of [petWin, panelWin]) if (w && !w.isDestroyed()) w.webContents.send("game-event", evt);
 }
 
+function withQuickChatPending(list) {
+  if (!quickChatPending.size) return list;
+  const now = Date.now();
+  const extra = [];
+  for (const [threadId, p] of quickChatPending) {
+    const live = list.find((x) => x.id === `t3:${threadId}`);
+    if (now - p.at > 20_000 || (live && live.updatedAt >= p.at - 1000)) {
+      quickChatPending.delete(threadId);
+      continue;
+    }
+    const env = t3.environmentId();
+    extra.push({
+      id: `t3:${threadId}`,
+      source: "t3",
+      agent: p.agent,
+      title: p.title,
+      project: p.project,
+      status: "working",
+      detail: p.queued ? "Queued after the current turn" : "Sending…",
+      startedAt: p.at,
+      updatedAt: p.at,
+      open: env ? { kind: "url", url: `t3code://threads/${env}/${threadId}` } : { kind: "app", bundleId: "com.t3tools.t3code" },
+    });
+  }
+  return [...extra, ...list.filter((x) => !extra.some((e) => e.id === x.id))];
+}
+
 function refreshSessions() {
   sessions = mergeSessions({
-    t3: t3.sessions,
+    t3: withQuickChatPending(t3.sessions),
     hooks: hooks.list(),
     t3Detail: (id) => hooks.t3Detail(id),
     subagents: (id) => hooks.subagents(id),
@@ -498,6 +552,43 @@ function setPetVisible(visible) {
   broadcast();
 }
 
+// ---------- Quick Chat ----------
+
+function openQuickChat() {
+  if (!settings().petVisible) setPetVisible(true);
+  panelWin?.hide();
+  composer.show().catch((err) => console.error("[quick chat]", err.message));
+}
+
+function registerQuickChatIpc() {
+  // Only the composer window may use these.
+  const fromComposer = (e) => composer?.webContents && e.sender === composer.webContents;
+  const qc = (ch, fn) =>
+    ipcMain.handle(ch, async (e, ...args) => {
+      if (!fromComposer(e)) return { ok: false, error: "not allowed" };
+      try {
+        return { ok: true, value: await fn(...args) };
+      } catch (err) {
+        return { ok: false, error: err.message };
+      }
+    });
+  qc("qc-load", (opts) => quickChat.load({ refresh: opts?.refresh === true }));
+  qc("qc-threads", (projectId, opts) => quickChat.threads(String(projectId ?? ""), { refresh: opts?.refresh === true }));
+  qc("qc-remember", (choice) => quickChat.remember(choice && typeof choice === "object" ? choice : {}));
+  qc("qc-submit", (choice) => quickChat.submit(choice && typeof choice === "object" ? choice : {}));
+  qc("qc-dismiss", () => composer.hide({ restoreFocus: true }));
+  qc("qc-open-settings", () => {
+    composer.hide({ restoreFocus: false });
+    togglePanel(undefined, "settings");
+  });
+  qc("qc-open-t3", () => {
+    composer.hide({ restoreFocus: false });
+    execFile("/usr/bin/open", ["-b", "com.t3tools.t3code"], () => {});
+  });
+  ipcMain.on("qc-draft", (e, text) => fromComposer(e) && quickChat.setDraft(text));
+  ipcMain.on("qc-resize", (e, h) => fromComposer(e) && composer.resize(h));
+}
+
 // ---------- tray ----------
 
 function updateTray(v) {
@@ -634,6 +725,11 @@ function registerIpc() {
   handle("t3-cancel-connect", () => t3Connection.cancelConnect());
   // POKEPETS_DEBUG only, never in the installed profile: lets scripts/verify-keychain.mjs check
   // that profiles can't decrypt each other's data with the real Keychain.
+  handle("debug-quick-chat", (op) => {
+    if (!DEBUG || PROFILE.kind === "prod") throw new Error("debug only");
+    if (op === "open") return openQuickChat();
+    return { visible: composer.isVisible(), focused: Boolean(composer.win && !composer.win.isDestroyed() && composer.win.isFocused()), pending: [...quickChatPending.keys()] };
+  });
   handle("debug-safe-storage", (op, value) => {
     if (!DEBUG || PROFILE.kind === "prod") throw new Error("debug only");
     if (op === "encrypt") return safeStorage.encryptString(String(value)).toString("base64");
@@ -647,6 +743,7 @@ function registerIpc() {
     throw new Error("bad op");
   });
   handle("t3-disconnect", () => t3Connection.disconnect());
+  registerQuickChatIpc();
   handle("toggle-panel", (tab) => togglePanel(undefined, tab));
   handle("hide-panel", () => panelWin?.hide());
   handle("set-pet-visible", (v) => setPetVisible(Boolean(v)));
@@ -879,18 +976,56 @@ app.whenReady().then(async () => {
   // the Keychain key Electron keeps under this profile's app name. Nothing runs until you
   // connect, and the Keychain isn't touched unless a sign-in is stored.
   t3Connection = new T3Connection({
-    store: new CredentialStore({ file: path.join(dir, "t3-auth.bin"), service: PROFILE.credentialService, cipher: safeStorage }),
+    store: new CredentialStore({ file: path.join(dir, "t3-auth.bin"), service: PROFILE.credentialService, cipher: TEST_BROWSER ? testCipher() : safeStorage }),
     clientName: PROFILE.clientName,
     clientVersion: app.getVersion(),
     home: t3Server.t3Home(),
     // Only T3's own approval page, on this Mac, is ever opened.
-    openExternal: (url) => {
+    openExternal: async (url) => {
       if (!t3Server.loopbackOrigin(new URL(url).origin)) throw new Error("Refusing to open a sign-in page that isn't on this Mac.");
+      // End-to-end tests against a fake T3 play the browser themselves. Never in the installed profile.
+      if (TEST_BROWSER) {
+        const r = await fetch(url, { redirect: "manual" });
+        const next = r.headers.get("location");
+        if (next && new URL(next).hostname === "127.0.0.1") await fetch(next).catch(() => {});
+        return;
+      }
       return shell.openExternal(url);
     },
   });
-  t3Connection.on("change", broadcast);
+  t3Connection.on("change", () => {
+    broadcast();
+    if (composer?.isVisible()) composer.webContents.send("qc-connection", t3Connection.view().status);
+  });
   t3Connection.init();
+
+  // Quick Chat's remembered choices live in this profile's settings; the draft never leaves memory.
+  quickChat = new QuickChat({
+    connection: t3Connection,
+    memory: {
+      get: () => settingsStore.data.quickChat ?? {},
+      set: (v) => {
+        settingsStore.data.quickChat = v;
+        settingsStore.saveSoon();
+      },
+    },
+    onSent: ({ summary, result }) => {
+      const threadId = result?.threadId ?? summary.threadId;
+      if (typeof threadId !== "string") return;
+      quickChatPending.set(threadId, { title: summary.thread ?? summary.title ?? "Quick Chat", project: summary.project, agent: agentName(summary.providerInstanceId), queued: summary.queued, at: Date.now() });
+      t3.poll?.();
+      refreshSessions();
+    },
+  });
+  composer = new ComposerWindow({
+    BrowserWindow,
+    screen,
+    app,
+    preload: path.join(__dirname, "quickchat-preload.js"),
+    html: path.join(RENDERER, "quickchat.html"),
+    anchor: () => (settings().petVisible ? petRect() : null),
+    ownBundleIds: ["com.osirispatience.agent-pokepets", "com.github.Electron"],
+  });
 
   tracker = new UsageTracker(usageStore);
   tracker.on("usage", onUsage);
@@ -904,9 +1039,20 @@ app.whenReady().then(async () => {
     globalShortcut,
     dev: DEV,
     onChange: broadcast,
-    handlers: { togglePet: () => setPetVisible(!settings().petVisible) },
+    handlers: { togglePet: () => setPetVisible(!settings().petVisible), quickChat: openQuickChat },
   });
+  // A shortcut added by an update starts on its fallback if a running app uses its default
+  // (Quick Chat: ⌃⌥Q instead of ⌥Space when ChatGPT, Codex or Raycast is running).
+  const storedShortcuts = settingsStore.data[SHORTCUTS_KEY];
+  if (!DEV) {
+    await shortcutManager.refreshConflicts({ maxAgeMs: 0 }).catch(() => {});
+    for (const def of shortcuts.SHORTCUTS) {
+      const fallback = shortcuts.firstRunAccelerator(def.id, storedShortcuts, shortcutManager.running);
+      if (fallback) settingsStore.data[SHORTCUTS_KEY] = { ...(settingsStore.data[SHORTCUTS_KEY] ?? {}), [def.id]: { enabled: true, accelerator: fallback } };
+    }
+  }
   settingsStore.data[SHORTCUTS_KEY] = shortcuts.cleanShortcutSettings(settingsStore.data[SHORTCUTS_KEY], { dev: DEV });
+  if (JSON.stringify(settingsStore.data[SHORTCUTS_KEY]) !== JSON.stringify(storedShortcuts)) settingsStore.saveSoon();
   shortcutManager.apply(settingsStore.data[SHORTCUTS_KEY]);
   refreshShortcutConflicts();
   screen.on("display-metrics-changed", () => applyPetLayout());
@@ -922,6 +1068,7 @@ app.whenReady().then(async () => {
 });
 
 app.on("will-quit", () => {
+  composer?.close();
   shortcutManager?.stop();
   globalShortcut.unregisterAll();
   tracker?.stop();

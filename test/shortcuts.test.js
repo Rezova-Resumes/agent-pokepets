@@ -113,13 +113,13 @@ test("known apps are named only when running and using that combo", () => {
 });
 
 test("defaults keep Control-Option-P on in production and off in development", () => {
-  assert.deepEqual(sc.defaultShortcutSettings(), { togglePet: { enabled: true, accelerator: "Control+Alt+P" } });
-  assert.deepEqual(sc.defaultShortcutSettings({ dev: true }), { togglePet: { enabled: false, accelerator: "Control+Alt+P" } });
+  assert.deepEqual(sc.defaultShortcutSettings(), { togglePet: { enabled: true, accelerator: "Control+Alt+P" }, quickChat: { enabled: true, accelerator: "Alt+Space" } });
+  assert.deepEqual(sc.defaultShortcutSettings({ dev: true }), { togglePet: { enabled: false, accelerator: "Control+Alt+P" }, quickChat: { enabled: false, accelerator: "Alt+Space" } });
   // Older settings files have no shortcuts at all: they get the existing ⌃⌥P behaviour.
-  assert.deepEqual(sc.cleanShortcutSettings(undefined), { togglePet: { enabled: true, accelerator: "Control+Alt+P" } });
+  assert.deepEqual(sc.cleanShortcutSettings(undefined), { togglePet: { enabled: true, accelerator: "Control+Alt+P" }, quickChat: { enabled: true, accelerator: "Alt+Space" } });
   // Bad stored values fall back to the default combo but keep the on/off choice.
-  assert.deepEqual(sc.cleanShortcutSettings({ togglePet: { enabled: false, accelerator: "Command+Space" } }), { togglePet: { enabled: false, accelerator: "Control+Alt+P" } });
-  assert.deepEqual(sc.cleanShortcutSettings({ togglePet: { enabled: "yes", accelerator: "option+ctrl+k" } }), { togglePet: { enabled: true, accelerator: "Control+Alt+K" } });
+  assert.deepEqual(sc.cleanShortcutSettings({ togglePet: { enabled: false, accelerator: "Command+Space" } }).togglePet, { enabled: false, accelerator: "Control+Alt+P" });
+  assert.deepEqual(sc.cleanShortcutSettings({ togglePet: { enabled: "yes", accelerator: "option+ctrl+k" } }).togglePet, { enabled: true, accelerator: "Control+Alt+K" });
 });
 
 test("updateShortcut records, toggles, resets and rejects bad combos", () => {
@@ -178,6 +178,8 @@ test("manager registers enabled shortcuts and reports state", () => {
   let toggles = 0;
   const m = new sc.ShortcutManager({ globalShortcut: gs, handlers: { togglePet: () => toggles++ }, listApps: async () => [] });
   m.apply(sc.defaultShortcutSettings());
+  assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P", "Alt+Space"]);
+  m.apply({ ...sc.defaultShortcutSettings(), quickChat: { enabled: false, accelerator: "Alt+Space" } });
   assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P"]);
   gs.registered.get("Control+Alt+P")();
   assert.equal(toggles, 1);
@@ -185,11 +187,12 @@ test("manager registers enabled shortcuts and reports state", () => {
   assert.equal(m.activeAccelerator("togglePet"), "Control+Alt+P");
 
   // Changing the combo releases the old one.
-  m.apply({ togglePet: { enabled: true, accelerator: "Control+Alt+K" } });
+  const qcOff = { quickChat: { enabled: false, accelerator: "Alt+Space" } };
+  m.apply({ togglePet: { enabled: true, accelerator: "Control+Alt+K" }, ...qcOff });
   assert.deepEqual([...gs.registered.keys()], ["Control+Alt+K"]);
 
   // Disabling releases it entirely.
-  m.apply({ togglePet: { enabled: false, accelerator: "Control+Alt+K" } });
+  m.apply({ togglePet: { enabled: false, accelerator: "Control+Alt+K" }, ...qcOff });
   assert.equal(gs.registered.size, 0);
   assert.equal(m.view()[0].state, "off");
   assert.equal(m.activeAccelerator("togglePet"), null);
@@ -215,7 +218,7 @@ test("suspending releases shortcuts while recording and restores them after", ()
   m.suspend(true);
   assert.equal(gs.registered.size, 0);
   m.suspend(false);
-  assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P"]);
+  assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P", "Alt+Space"]);
   m.stop();
   assert.equal(gs.registered.size, 0);
 });
@@ -229,7 +232,7 @@ test("shortcuts come back on their own if recording never ends", async () => {
   assert.equal(gs.registered.size, 0);
   await new Promise((r) => setTimeout(r, 60));
   assert.equal(m.suspended, false);
-  assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P"]);
+  assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P", "Alt+Space"]);
   assert.equal(changes, 1);
   // Ending it normally cancels the timer.
   m.suspend(true);

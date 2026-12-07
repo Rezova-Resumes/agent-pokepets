@@ -31,6 +31,17 @@ Tokens are counted the way T3 Code's usage page counts them: fresh input + cache
 - Click the pet for the agent list, party and settings. Drag it anywhere; it walks in the direction you carry it and lands with a bounce. Control-Option-P hides or shows it; change or turn off the shortcut in Settings → Keyboard shortcuts.
 - Click the menu-bar Poké Ball for the same panel; right-click for the menu.
 
+## Quick Chat
+
+Press Option-Space (Control-Option-Q if ChatGPT, Codex or Raycast was running when you first got this version) to open a composer next to the pet. It needs the T3 Code sign-in below.
+
+- Type and press Return to send; Shift-Return adds a line. Escape closes it and returns you to the app you were in, keeping your draft in memory (never on disk).
+- The chips choose where it goes: project (pinned and recently used first), a new thread or a recent one, model, thinking effort, other model options, and the runtime mode. ⌘1–5 open the pickers; arrows, typing to filter, Return and Escape work inside them. The line under the chips says exactly what will happen.
+- A new thread starts with Approval required unless you pick a higher mode, and only modes your T3 sign-in allows are offered. A message to an existing thread is always queued: a running agent is never steered or interrupted. Threads that run with more access than your sign-in has are shown but can't be picked.
+- Each send happens once. While one is in flight Send is disabled. If T3's answer is lost, pressing Send again reuses the same request id, so T3 doesn't start a second agent.
+- The new thread shows up as a working card on the pet straight away.
+- Change or turn off the shortcut in Settings → Keyboard shortcuts. Development builds start with it off.
+
 ## T3 Code sign-in
 
 Settings → T3 Code sign-in → Connect opens T3 Code's approval page in your browser. There you pick what Agent PokePets may do, from Read only to Full access; Approval required is the safest level that can still start threads. T3 enforces that level on every thread the app starts, so the app can't raise it. The sign-in lasts 30 days. Disconnect ends it on T3's side too.
