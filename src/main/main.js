@@ -310,7 +310,8 @@ function onUsage(credited) {
 
 function applyTokens(tokens) {
   const events = game.addTokens(gameStore.data, tokens, { pokedex: POKEDEX, settings: settings() });
-  gameStore.saveSoon();
+  if (events.some((e) => e.type === "encounter-ready")) gameStore.save();
+  else gameStore.saveSoon();
   handleGameEvents(events);
   broadcast();
 }
@@ -319,14 +320,14 @@ function handleGameEvents(events) {
   for (const e of events) {
     sendEvent(e);
     if (settings().notifications && Notification.isSupported()) {
-      if (e.type === "encounter") notify(`A wild ${e.name} appeared!`, `Gotcha! ${e.name} was caught.`);
       if (e.type === "evolved") notify(`${e.fromName} evolved!`, `It became ${e.toName}.`);
       if (e.type === "evolution-choice") notify(`${speciesName(e.speciesId)} is ready to evolve`, "Pick its evolution in the panel.");
-      if (e.type === "encounter-choice") notify(`${e.options.length} wild Pokémon appeared!`, "Pick one to catch.");
+      if (e.type === "encounter-ready") notify("Wild Pokémon is waiting", "Open the encounter card when you're ready.");
     }
   }
   const ids = events.flatMap((e) => [e.speciesId, e.toId, ...(e.options ?? []).map((o) => o.speciesId)].filter(Boolean));
-  if (ids.length) sprites.prefetch(ids).catch(() => {});
+  const shinyIds = new Set(events.flatMap((e) => [e, ...(e.options ?? [])]).filter((o) => o.shiny).map((o) => o.speciesId));
+  if (ids.length) sprites.prefetch(ids, shinyIds).catch(() => {});
 }
 
 // ---------- opening sessions ----------
@@ -668,8 +669,19 @@ function registerIpc() {
     broadcast();
   });
   handle("choose-encounter", (id, speciesId) => {
-    handleGameEvents(game.chooseEncounter(gameStore.data, String(id), Number(speciesId)));
-    gameStore.save();
+    const previous = gameStore.data;
+    const next = structuredClone(previous);
+    const events = game.chooseEncounter(next, String(id), Number(speciesId));
+    gameStore.data = next;
+    try {
+      gameStore.save();
+    } catch (err) {
+      gameStore.data = previous;
+      throw err;
+    }
+    if (!settings().petVisible) setPetVisible(true);
+    panelWin?.hide();
+    handleGameEvents(events);
     broadcast();
   });
   handle("set-form", (uid, formId) => {

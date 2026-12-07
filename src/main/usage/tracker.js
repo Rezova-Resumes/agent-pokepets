@@ -1,9 +1,9 @@
 "use strict";
-// Watches Claude Code and Codex transcripts and credits new token usage.
+// Watches Claude Code, Codex, Antigravity, and Kiro transcripts and credits new token usage.
 //
 // "Start fresh": only usage with a timestamp at or after `installedAt` counts. Files last
 // modified before install are marked dormant and skipped; if one grows later (a resumed
-// session), it is parsed from the start so Codex's per-file state is correct, and only
+// session), it is parsed from the start so per-file state is correct, and only
 // post-install records are credited.
 
 const fs = require("node:fs");
@@ -13,6 +13,8 @@ const os = require("node:os");
 const { EventEmitter } = require("node:events");
 const { parseClaudeLine } = require("./claude");
 const { parseCodexLine, initialState } = require("./codex");
+const { parseAntigravityLine, sessionIdFromPath } = require("./antigravity");
+const { parseKiroLine, initialKiroState } = require("./kiro");
 
 const CHUNK = 4 * 1024 * 1024;
 const DEDUPE_RETENTION_MS = 14 * 24 * 3600 * 1000;
@@ -21,9 +23,14 @@ const DAY_RETENTION = 45;
 function defaultRoots() {
   const home = os.homedir();
   const claudeHome = process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(home, ".claude");
+  const t3Home = process.env.T3CODE_HOME?.trim() || path.join(home, ".t3");
   return [
     { provider: "claude", dir: path.join(claudeHome, "projects") },
     { provider: "codex", dir: path.join(home, ".codex", "sessions") },
+    { provider: "antigravity", dir: path.join(home, ".gemini", "antigravity", "brain") },
+    { provider: "antigravity", dir: path.join(home, ".gemini", "antigravity-cli", "brain") },
+    { provider: "antigravity", dir: path.join(t3Home, "userdata", "providers", "antigravity"), layout: "t3-acp" },
+    { provider: "kiro", dir: path.join(home, ".kiro", "sessions") },
   ];
 }
 
@@ -50,6 +57,94 @@ async function walkJsonl(dir, out = []) {
   return out;
 }
 
+async function isFile(filePath) {
+  try {
+    return (await fsp.stat(filePath)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Antigravity stores each session under `<brain>/<id>/.system_generated/logs/transcript.jsonl`
+ * alongside a sibling `transcript_full.jsonl` and large `steps/`/`chunks/` folders. Target only
+ * `transcript.jsonl` directly so we never double-count or traverse unrelated directories.
+ */
+async function findAntigravityBrainTranscripts(brainDir, out = []) {
+  let entries;
+  try {
+    entries = await fsp.readdir(brainDir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const e of entries) {
+    if (!e.isDirectory()) continue;
+    const convDir = path.join(brainDir, e.name);
+    const primary = path.join(convDir, ".system_generated", "logs", "transcript.jsonl");
+    if (await isFile(primary)) {
+      out.push(primary);
+      continue;
+    }
+    const fallback = path.join(convDir, "transcript.jsonl");
+    if (await isFile(fallback)) out.push(fallback);
+  }
+  return out;
+}
+
+async function findT3AntigravityBrainDirs(rootDir) {
+  let entries;
+  try {
+    entries = await fsp.readdir(rootDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const brainDirs = [];
+  for (const e of entries) {
+    if (!e.isDirectory()) continue;
+    brainDirs.push(path.join(rootDir, e.name, "antigravity-acp", "brain"));
+  }
+  return brainDirs;
+}
+
+/** Kiro stores transcripts at `~/.kiro/sessions/<workspace-hash>/<session-id>/messages.jsonl`. */
+async function findKiroSessionTranscripts(rootDir, out = []) {
+  let workspaces;
+  try {
+    workspaces = await fsp.readdir(rootDir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const ws of workspaces) {
+    if (!ws.isDirectory()) continue;
+    const wsDir = path.join(rootDir, ws.name);
+    let sessions;
+    try {
+      sessions = await fsp.readdir(wsDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const s of sessions) {
+      if (!s.isDirectory()) continue;
+      const messages = path.join(wsDir, s.name, "messages.jsonl");
+      if (await isFile(messages)) out.push(messages);
+    }
+  }
+  return out;
+}
+
+async function findRootFiles(root) {
+  if (root.provider === "kiro") return findKiroSessionTranscripts(root.dir);
+  if (root.provider !== "antigravity") return walkJsonl(root.dir);
+  if (root.layout === "t3-acp") {
+    const out = [];
+    for (const brainDir of await findT3AntigravityBrainDirs(root.dir)) {
+      await findAntigravityBrainTranscripts(brainDir, out);
+    }
+    return out;
+  }
+  return findAntigravityBrainTranscripts(root.dir);
+}
+
 class UsageTracker extends EventEmitter {
   /** @param {import('../store').JsonStore} store */
   constructor(store, { roots = defaultRoots(), now = Date.now } = {}) {
@@ -65,6 +160,8 @@ class UsageTracker extends EventEmitter {
     this.scanning = null;
     this.rescanQueued = false;
     this.watchers = [];
+    this.watchedDirs = new Set();
+    this.started = false;
     this.interval = null;
   }
 
@@ -72,21 +169,44 @@ class UsageTracker extends EventEmitter {
     return this.store.data.totals;
   }
 
-  start({ pollMs = 20_000 } = {}) {
+  #watchDir(dir, recursive) {
+    const key = `${recursive ? "r" : "n"}:${dir}`;
+    if (this.watchedDirs.has(key)) return;
+    try {
+      const w = fs.watch(dir, { recursive }, () => this.scanSoon());
+      w.on("error", () => {});
+      this.watchers.push(w);
+      this.watchedDirs.add(key);
+    } catch {}
+  }
+
+  async #ensureWatchers() {
+    if (!this.started) return;
     for (const root of this.roots) {
-      try {
-        const w = fs.watch(root.dir, { recursive: true }, () => this.scanSoon());
-        w.on("error", () => {});
-        this.watchers.push(w);
-      } catch {}
+      if (root.provider === "antigravity" && root.layout === "t3-acp") {
+        // Watch only the top-level provider dir (non-recursively) and each `<hash>/antigravity-acp/brain`
+        // recursively, never `antigravity-acp/worktrees/`.
+        this.#watchDir(root.dir, false);
+        for (const brainDir of await findT3AntigravityBrainDirs(root.dir)) {
+          this.#watchDir(brainDir, true);
+        }
+      } else {
+        this.#watchDir(root.dir, true);
+      }
     }
+  }
+
+  start({ pollMs = 20_000 } = {}) {
+    this.started = true;
     this.interval = setInterval(() => this.scan(), pollMs);
     return this.scan();
   }
 
   stop() {
+    this.started = false;
     this.watchers.forEach((w) => w.close());
     this.watchers = [];
+    this.watchedDirs.clear();
     clearInterval(this.interval);
     clearTimeout(this.soonTimer);
     this.store.flush();
@@ -113,9 +233,10 @@ class UsageTracker extends EventEmitter {
   }
 
   async #scanAll() {
+    await this.#ensureWatchers();
     const credited = [];
     for (const root of this.roots) {
-      const files = await walkJsonl(root.dir);
+      const files = await findRootFiles(root);
       for (const file of files) {
         try {
           await this.#scanFile(file, root.provider, credited);
@@ -156,6 +277,8 @@ class UsageTracker extends EventEmitter {
       entry.state = undefined;
     }
     if (provider === "codex") entry.state ??= initialState();
+    else if (provider === "kiro") entry.state ??= initialKiroState(file);
+    const sessionId = provider === "antigravity" ? sessionIdFromPath(file) : "";
 
     const fh = await fsp.open(file, "r");
     try {
@@ -176,7 +299,14 @@ class UsageTracker extends EventEmitter {
         carry = text.slice(lastNl + 1);
         for (const line of text.slice(0, lastNl).split("\n")) {
           if (line.length === 0) continue;
-          const records = provider === "claude" ? parseClaudeLine(line) : parseCodexLine(line, entry.state);
+          const records =
+            provider === "claude"
+              ? parseClaudeLine(line)
+              : provider === "codex"
+                ? parseCodexLine(line, entry.state)
+                : provider === "kiro"
+                  ? parseKiroLine(line, entry.state)
+                  : parseAntigravityLine(line, sessionId);
           for (const r of records) this.#credit(entry, r, credited, rereadCutoff);
         }
       }

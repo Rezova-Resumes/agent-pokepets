@@ -7,6 +7,8 @@ let state = null;
 let tab = "agents";
 let selectedUid = null;
 let bannerDismissed = new Set();
+let catchingEncounter = false;
+let encounterError = null;
 
 function equippedPet() {
   return state.game.pets.find((p) => p.uid === state.game.equippedUid) ?? null;
@@ -39,21 +41,43 @@ function renderHeader() {
   $("encounter-text").title = `One wild Pokémon every ${fmtTokens(g.encounterEvery)} tokens`;
 }
 
-function renderEncounterChoice(banner) {
+async function catchEncounter(id, speciesId) {
+  if (catchingEncounter) return;
+  catchingEncounter = true;
+  encounterError = null;
+  renderEncounterBanner();
+  try {
+    await api.chooseEncounter(id, speciesId);
+  } catch {
+    encounterError = id;
+  } finally {
+    catchingEncounter = false;
+    renderEncounterBanner();
+  }
+}
+
+function renderEncounterBanner() {
+  const banner = $("encounter-banner");
   const pending = state.game.pendingEncounters[0];
-  if (!pending) return false;
-  banner.classList.remove("hidden");
+  banner.classList.toggle("hidden", !pending);
+  if (!pending) return;
+  const { id, options } = pending;
+  const single = options.length === 1;
   banner.replaceChildren(
-    el("p", {}, `${pending.options.length} wild Pokémon appeared! Catch one:`),
-    el(
+    el("p", {}, single ? "Wild Pokémon is waiting" : `${options.length} wild Pokémon appeared! Catch one:`),
+    single ? el("button", {
+      class: "btn primary",
+      disabled: catchingEncounter,
+      onclick: () => catchEncounter(id, options[0].speciesId),
+    }, "Catch") : el(
       "div",
       { class: "wild-choices" },
-      pending.options.map((o) => {
+      options.map((o) => {
         const img = el("img", { alt: "", draggable: "false", class: "sprite-px" });
         setSprite(img, o.speciesId, { animated: false, shiny: o.shiny });
         return el(
           "button",
-          { class: "wild", onclick: () => api.chooseEncounter(pending.id, o.speciesId) },
+          { class: "wild", disabled: catchingEncounter, onclick: () => catchEncounter(id, o.speciesId) },
           o.shiny ? el("span", { class: "shiny" }, "✨") : null,
           img,
           el("span", { class: "n" }, o.name),
@@ -61,14 +85,13 @@ function renderEncounterChoice(banner) {
         );
       }),
     ),
+    ...(encounterError === id ? [el("small", { role: "alert", class: "more-pending" }, "Couldn’t start the catch. Try again.")] : []),
     ...(state.game.pendingEncounters.length > 1 ? [el("small", { class: "more-pending" }, `${state.game.pendingEncounters.length - 1} more waiting`)] : []),
   );
-  return true;
 }
 
-function renderBanner() {
+function renderEvolutionBanner() {
   const banner = $("evolve-banner");
-  if (renderEncounterChoice(banner)) return;
   const pet = state.game.pets.find((p) => p.awaitingChoice && !p.everstone && !bannerDismissed.has(p.uid));
   if (!pet) {
     banner.classList.add("hidden");
@@ -81,59 +104,67 @@ function renderBanner() {
       "div",
       { class: "choices" },
       pet.options.map((o) => el("button", { class: "btn primary", onclick: () => api.evolve(pet.uid, o.id) }, o.name)),
-      el("button", { class: "btn", onclick: () => (bannerDismissed.add(pet.uid), renderBanner()) }, "Not now"),
+      el("button", { class: "btn", onclick: () => (bannerDismissed.add(pet.uid), renderEvolutionBanner()) }, "Not now"),
     ),
   );
 }
 
 // ---------- agents ----------
 
-function sessionRow(s, isChild) {
-  const st = STATUS[s.status] ?? STATUS.idle;
-  const a = agentInfo(s.agent);
-  const host = s.source === "t3" ? "T3" : s.host || "Terminal";
-  const finished = s.status === "ready" || s.status === "error";
+function buildSessionRow(id) {
   return el(
     "div",
     {
-      class: `session${isChild ? " sub-agent" : ""}`,
+      class: "session",
       role: "button",
       tabindex: "0",
-      dataset: { status: s.status },
-      style: `--dot:${st.color}`,
-      title: s.open?.kind === "url" ? "Open this thread in T3 Code" : `Open ${host}`,
-      onclick: () => api.openSession(s.id),
-      onkeydown: (e) => e.key === "Enter" && api.openSession(s.id),
+      dataset: { key: `session:${id}` },
+      onclick: () => api.openSession(id),
+      onkeydown: (e) => e.target === e.currentTarget && e.key === "Enter" && api.openSession(id),
     },
     el("span", { class: "status-dot" }),
     el(
       "div",
       { class: "body" },
-      el("div", { class: "title" }, s.title),
+      el("div", { class: "title" }),
       el(
         "div",
         { class: "sub" },
-        el("span", { class: "agent-tag", style: `background:${a.color}` }, a.label),
-        el("span", {}, [host, s.project].filter(Boolean).join(" · ")),
-        s.subagent ? el("span", {}, "· subagent") : null,
+        el("span", { class: "agent-tag" }),
+        el("span", { class: "host" }),
+        el("span", { class: "worker-label" }, "· subagent"),
       ),
-      s.detail ? el("div", { class: "detail" }, s.detail) : null,
+      el("div", { class: "detail" }),
     ),
-    el("span", { class: "when" }, ago(s.status === "working" ? s.startedAt : s.updatedAt)),
-    finished
-      ? el(
-          "button",
-          {
-            class: "dismiss",
-            onclick: (e) => {
-              e.stopPropagation();
-              api.dismissSession(s.id);
-            },
-          },
-          "Dismiss",
-        )
-      : null,
+    el("span", { class: "when" }),
+    el("button", {
+      class: "dismiss",
+      onclick: (e) => {
+        e.stopPropagation();
+        api.dismissSession(id);
+      },
+    }, "Dismiss"),
   );
+}
+
+function updateSessionRow(row, s, isChild) {
+  const host = s.source === "t3" ? "T3" : s.host || "Terminal";
+  row.classList.toggle("sub-agent", isChild);
+  row.dataset.status = s.status;
+  row.style.setProperty("--dot", (STATUS[s.status] ?? STATUS.idle).color);
+  row.title = s.open?.kind === "url" ? "Open this thread in T3 Code" : `Open ${host}`;
+  row.querySelector(".title").textContent = s.title ?? "";
+  const agent = agentInfo(s.agent);
+  const tag = row.querySelector(".agent-tag");
+  tag.style.background = agent.color;
+  tag.textContent = agent.label;
+  row.querySelector(".host").textContent = [host, s.project].filter(Boolean).join(" · ");
+  row.querySelector(".worker-label").hidden = !s.subagent;
+  const detail = row.querySelector(".detail");
+  detail.classList.toggle("hidden", !s.detail);
+  detail.textContent = s.detail ?? "";
+  row.querySelector(".when").textContent = ago(s.status === "working" ? s.startedAt : s.updatedAt);
+  row.querySelector(".dismiss").classList.toggle("hidden", s.status !== "ready" && s.status !== "error");
 }
 
 function renderAgents() {
@@ -145,21 +176,14 @@ function renderAgents() {
   badge.textContent = active ? String(active) : "";
   badge.classList.toggle("alert", counts.waiting > 0);
 
-  if (sessions.length === 0) {
-    root.replaceChildren(
-      el(
-        "div",
-        { class: "empty" },
-        el("b", {}, "All quiet"),
-        "Start an agent in T3 Code, Claude Code or Codex and it shows up here. Click a row to jump to it.",
-      ),
-    );
-    return;
-  }
-  const ids = new Set(sessions.map((s) => s.id));
+  const current = new Map(Array.from(root.children, (node) => [node.dataset.key, node]));
+  const focused = root.contains(document.activeElement) ? document.activeElement : null;
+  const focusedRow = focused?.closest(".session");
+  const focusedIndex = focusedRow ? Array.from(root.querySelectorAll(".session")).indexOf(focusedRow) : -1;
+  const byId = new Map(sessions.map((s) => [s.id, s]));
   const children = new Map();
   for (const s of sessions) {
-    if (s.parentId && ids.has(s.parentId)) {
+    if (s.parentId && byId.has(s.parentId)) {
       if (!children.has(s.parentId)) children.set(s.parentId, []);
       children.get(s.parentId).push(s);
     }
@@ -172,23 +196,51 @@ function renderAgents() {
   ];
   const groupOf = (s) => (s.status === "ready" || s.status === "error" ? "finished" : s.status);
   const nodes = [];
+  const addRow = (s, isChild) => {
+    const row = current.get(`session:${s.id}`) ?? buildSessionRow(s.id);
+    updateSessionRow(row, s, isChild);
+    nodes.push(row);
+  };
   for (const [key, label] of groups) {
-    const rows = sessions.filter((s) => groupOf(s) === key && !(s.parentId && ids.has(s.parentId) && groupOf(sessions.find((p) => p.id === s.parentId)) === key));
+    const rows = sessions.filter((s) => groupOf(s) === key && !(s.parentId && byId.has(s.parentId) && groupOf(byId.get(s.parentId)) === key));
     if (!rows.length) continue;
-    nodes.push(
-      el(
-        "div",
-        { class: "group-title" },
-        el("span", {}, `${label} · ${rows.length}`),
-        key === "finished" ? el("button", { onclick: () => api.clearFinished() }, "Clear all") : null,
-      ),
+    const group = current.get(`group:${key}`) ?? el(
+      "div",
+      { class: "group-title", dataset: { key: `group:${key}` } },
+      el("span"),
+      key === "finished" ? el("button", { onclick: () => api.clearFinished() }, "Clear all") : null,
     );
+    group.firstElementChild.textContent = `${label} · ${rows.length}`;
+    nodes.push(group);
     for (const s of rows) {
-      nodes.push(sessionRow(s, false));
-      for (const c of children.get(s.id) ?? []) if (groupOf(c) === key) nodes.push(sessionRow(c, true));
+      addRow(s, false);
+      for (const c of children.get(s.id) ?? []) if (groupOf(c) === key) addRow(c, true);
     }
   }
-  root.replaceChildren(...nodes);
+  if (sessions.length === 0) {
+    nodes.push(current.get("empty") ?? el(
+      "div",
+      { class: "empty", dataset: { key: "empty" } },
+      el("b", {}, "All quiet"),
+      "Start an agent in T3 Code, Claude Code or Codex and it shows up here. Click a row to jump to it.",
+    ));
+  }
+
+  const keep = new Set(nodes);
+  for (const node of current.values()) if (!keep.has(node)) node.remove();
+  let next = root.firstElementChild;
+  for (const node of nodes) {
+    // State-preserving moves keep focused controls attached when their rows reorder.
+    if (!node.parentNode) root.insertBefore(node, next);
+    else if (node !== next) root.moveBefore(node, next);
+    next = node.nextElementSibling;
+  }
+
+  if (!focused || (root.contains(focused) && !focused.classList.contains("hidden"))) return;
+  const remaining = root.querySelectorAll(".session");
+  const neighbor = remaining[Math.min(focusedIndex, remaining.length - 1)];
+  const fallback = keep.has(focusedRow) ? focusedRow : neighbor ?? document.querySelector('[data-tab="agents"]');
+  fallback.focus();
 }
 
 // ---------- party ----------
@@ -669,7 +721,8 @@ function render(next) {
   if (next) state = next;
   if (!state) return;
   renderHeader();
-  renderBanner();
+  renderEncounterBanner();
+  renderEvolutionBanner();
   renderAgents();
   if (tab === "party") renderParty();
   if (tab === "settings") renderSettings();
