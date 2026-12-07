@@ -3,7 +3,8 @@
 // app.asar; the release script then checks the result against the files git tracks. The native
 // helper goes next to it in Contents/Resources.
 //
-//   npm run package            the app as released: "Agent PokePets", ad hoc signed by release.mjs
+//   npm run package            the app as released: "Agent PokePets". release.mjs (or
+//                              scripts/sign-release.mjs) signs it with the release identity.
 //   npm run package -- --dev   "Agent PokePets Dev": its own bundle id, name, data, port and
 //                              macOS permissions, for testing features that need permissions.
 //                              Sign it with scripts/sign-dev.mjs. Never installed over the app.

@@ -4,7 +4,8 @@
 //
 //   npm run release -- prepare <patch|minor|major|x.y.z> [--beta] [--dry-run]
 //       On a clean, up-to-date main: bump the version, run unit and e2e tests, package with only
-//       allowlisted files, sign ad hoc, validate the app, smoke-test it in a throwaway profile,
+//       allowlisted files, sign with the local release identity, validate the app, smoke-test it
+//       in a throwaway profile,
 //       build the .zip and .dmg, write SHA256SUMS and notes, then commit "Release vX" and tag it
 //       locally. Nothing leaves this Mac. --dry-run does the same from any clean branch and
 //       restores the version files, with no commit or tag.
@@ -16,9 +17,10 @@
 //   npm run release -- abort <x.y.z>
 //       Drops an unpublished prepared release after checking every piece is the one prepare made.
 //
-// The app stays ad-hoc signed: no Developer ID, notarization or Gatekeeper changes. Releases
-// never touch user data: the bundle id and app name, which locate saves and settings, are
-// checked on every build.
+// The app is signed with the local "Agent PokePets Release (Local)" identity (lib/local-signing.mjs),
+// so macOS keeps its permissions across updates. No Developer ID, notarization or Gatekeeper
+// changes. Releases never touch user data: the bundle id and app name, which locate saves and
+// settings, are checked on every build.
 
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -27,6 +29,7 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import * as asar from "@electron/asar";
+import { CHANNELS, designatedRequirement, requirementFor, signApp, signingPaths } from "./lib/local-signing.mjs";
 import { createOwnership } from "./lib/owned-processes.mjs";
 import { auditPackage, secretsIn } from "./lib/package-policy.mjs";
 import { abort, prepare, publish, ReleaseError, run as runIn, sha256 } from "./lib/release-core.mjs";
@@ -64,6 +67,11 @@ function validateApp(version) {
   if (facts.name !== APP_NAME) fail(`bundle name ${facts.name}, expected ${APP_NAME}`);
   if (facts.agent !== "true") fail("LSUIElement isn't set; the app would show in the Dock");
   run("codesign", ["--verify", "--deep", "--strict", APP], { capture: true });
+  // Signed with the release identity, never ad hoc or the dev one: the designated requirement is
+  // what macOS ties permissions to, so it must be the same in every release.
+  const release = CHANNELS.release;
+  facts.requirement = designatedRequirement(APP);
+  if (facts.requirement !== requirementFor(release)) fail(`app signature is "${facts.requirement}", expected "${requirementFor(release)}"`);
 
   // Outside app.asar, Resources holds only what Electron and packager put there, plus the native
   // helper. Never the dev channel marker, which would make the app use the dev app's profile.
@@ -73,8 +81,10 @@ function validateApp(version) {
   // The helper must be the one built from this tree's source, validly signed.
   const helper = path.join(resources, "pokepets-helper");
   if (!fs.existsSync(helper)) fail("Contents/Resources/pokepets-helper is missing");
-  if (sha256(helper) !== sha256(path.join(ROOT, "dist/helper/pokepets-helper"))) fail("pokepets-helper differs from dist/helper/pokepets-helper");
+  if (!sameCode(helper, path.join(ROOT, "dist/helper/pokepets-helper"))) fail("pokepets-helper differs from dist/helper/pokepets-helper");
   run("codesign", ["--verify", "--strict", helper], { capture: true });
+  const helperReq = designatedRequirement(helper);
+  if (helperReq !== requirementFor(release, release.helperId)) fail(`helper signature is "${helperReq}", expected "${requirementFor(release, release.helperId)}"`);
 
   // app.asar must be exactly the tracked, allowlisted files, unchanged, with no credentials.
   const archive = path.join(resources, "app.asar");
@@ -92,6 +102,22 @@ function validateApp(version) {
   const asarPkg = JSON.parse(asar.extractFile(archive, "package.json").toString("utf8"));
   if (asarPkg.version !== version) fail(`app.asar package.json is ${asarPkg.version}, expected ${version}`);
   return { ...facts, files: packaged.length };
+}
+
+/** Whether two signed binaries are the same code, ignoring their signatures (the app's copy is re-signed). */
+function sameCode(a, b) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pp-helper-cmp-"));
+  try {
+    const strip = (src, name) => {
+      const out = path.join(tmp, name);
+      fs.copyFileSync(src, out);
+      run("codesign", ["--remove-signature", out], { capture: true });
+      return sha256(out);
+    };
+    return strip(a, "a") === strip(b, "b");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 }
 
 // Files the installed app and the user's agents own; a smoke test must leave them unchanged.
@@ -184,6 +210,9 @@ async function install() {
 
 async function build({ version, out }) {
   const log = (m) => console.log(`\n▸ ${m}`);
+  // Fail now rather than after the tests if the release identity isn't set up.
+  const keychain = signingPaths(CHANNELS.release).keychain;
+  if (!fs.existsSync(keychain)) fail(`The release signing identity isn't set up (${keychain}). Run: node scripts/setup-signing.mjs release`);
   log("Unit tests");
   run("npm", ["test"]);
   log("End-to-end tests");
@@ -192,12 +221,18 @@ async function build({ version, out }) {
   log("Packaging");
   run("node", ["scripts/build-helper.mjs", "--force"]);
   run("npm", ["run", "package"]);
-  // electron-packager leaves a linker signature that fails strict verification; re-sign ad hoc.
-  run("codesign", ["--force", "--deep", "--sign", "-", APP], { capture: true });
+  // Sign with the release identity (electron-packager leaves only a linker signature).
+  log("Signing with the release identity");
+  try {
+    signApp(CHANNELS.release, APP);
+  } catch (err) {
+    fail(`Signing failed: ${String(err.stderr || err.message).trim()}`);
+  }
 
   log("Validating the app");
   const facts = validateApp(version);
-  console.log(`  ${facts.name} ${facts.version}, ${facts.bundleId}, ${facts.files} files in app.asar (all tracked and allowlisted), signature valid`);
+  console.log(`  ${facts.name} ${facts.version}, ${facts.bundleId}, ${facts.files} files in app.asar (all tracked and allowlisted)`);
+  console.log(`  signed: ${facts.requirement}`);
   log("Smoke test in a throwaway profile");
   const smoke = await smokeTest();
   console.log(`  started as "${smoke.appName}" with its own data; production files unchanged`);
@@ -214,6 +249,7 @@ async function build({ version, out }) {
   try {
     run("ditto", ["-x", "-k", path.join(out, zip), check]);
     run("codesign", ["--verify", "--deep", "--strict", path.join(check, `${APP_NAME}.app`)], { capture: true });
+    if (designatedRequirement(path.join(check, `${APP_NAME}.app`)) !== facts.requirement) fail("the zipped app's signature differs from the built app's");
   } finally {
     fs.rmSync(check, { recursive: true, force: true });
   }

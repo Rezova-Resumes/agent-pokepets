@@ -98,7 +98,7 @@ Global shortcuts start off in `npm start` builds and are saved separately from t
 
 `native/helper/main.swift` is a small Swift program, `pokepets-helper`, for the few things Electron can't do: report and (only when you turn a feature on) request the Input Monitoring and Screen Recording permissions, notice Command+Command with a listen-only tap on modifier keys, and capture one window to memory. The app starts it only while a feature needs it and talks to it with JSON lines on stdin/stdout (`src/main/native.js`); it exits when the app does. It has no dependencies; building it needs the Xcode command line tools (`xcode-select --install`). `npm run package` builds it into `dist/helper/` and puts it in the app's `Contents/Resources`.
 
-macOS ties those permissions to an app's code signature. An ad hoc signature changes with every build, so permissions granted to one build don't carry over to the next. For testing permission features there's a separately signed dev app:
+macOS ties those permissions to an app's code signature. An ad hoc signature changes with every build, so permissions granted to one build don't carry over to the next. So both the released app and a separate dev app for testing are signed with local self-signed certificates (see [Signing](#signing)). For testing permission features, use the dev app:
 
 ```sh
 npm run package:dev                        # dist/Agent PokePets Dev-darwin-arm64/Agent PokePets Dev.app
@@ -109,7 +109,22 @@ npm run probe:dev-permissions -- --live    # then press both Command keys over a
 
 On macOS 14, asking for Screen Recording shows a prompt but doesn't add the app to System Settings → Privacy & Security → Screen & System Audio Recording, so add it there with **+** (Settings → Appshots says so and has a **Show in Finder** button). Permissions follow the signing identity, not the build: in testing, both Input Monitoring and Screen Recording stayed on across rebuilds and restarts of the dev app.
 
-It has its own bundle id (`com.osirispatience.agent-pokepets.dev`), name, data (`Application Support/Agent PokePets Dev App`), hook dir (`~/.agent-pokepets-devapp`), port 47623, Keychain item and permissions, and like `npm start` it never touches hooks or the login item. `scripts/sign-dev.mjs` signs it with a local self-signed certificate, "Agent PokePets Local", kept in its own keychain in `~/Library/Application Support/Agent PokePets Dev Signing/` (not the login keychain, never trusted system-wide, private key not exportable). It refuses to sign anything but the dev app. Without that keychain, `package:dev` fails at signing; the installed app and releases stay ad hoc signed and don't need it.
+It has its own bundle id (`com.osirispatience.agent-pokepets.dev`), name, data (`Application Support/Agent PokePets Dev App`), hook dir (`~/.agent-pokepets-devapp`), port 47623, Keychain item and permissions, and like `npm start` it never touches hooks or the login item. `scripts/sign-dev.mjs` signs it with the dev identity and refuses anything but the dev app.
+
+### Signing
+
+Two local self-signed code-signing identities, one per app, each in its own keychain (never the login keychain, never trusted system-wide, private key created non-exportable). Each signs only its own bundle id, with its certificate pinned by SHA-1 in `scripts/lib/local-signing.mjs`, and the result is checked against its exact designated requirement, which is what macOS ties permissions to.
+
+| | Release (installed app) | Dev app |
+|---|---|---|
+| Identity | "Agent PokePets Release (Local)" | "Agent PokePets Local" |
+| Keychain folder | `~/Library/Application Support/Agent PokePets Release Signing/` | `~/Library/Application Support/Agent PokePets Dev Signing/` |
+| Bundle id | `com.osirispatience.agent-pokepets` | `com.osirispatience.agent-pokepets.dev` |
+| Signed by | `npm run release -- prepare`, `scripts/sign-release.mjs` | `npm run package:dev` (`scripts/sign-dev.mjs`) |
+
+Create a missing identity once with `npm run setup:signing -- release` (or `dev`) and pin the SHA-1 it prints. Signing adds the keychain to the search list for a few seconds and puts the exact previous list back. Don't export, upload or commit the keys; delete an identity by deleting its folder (and then grant permissions again after the next build).
+
+The first release signed this way replaces an ad-hoc-signed install, so grant Input Monitoring and Screen Recording once more; later releases signed with the same identity keep them. On macOS 14, add the app with **+** in Screen & System Audio Recording if it isn't listed.
 
 ## Release
 
@@ -121,15 +136,16 @@ npm run release -- prepare minor             # on a clean, up-to-date main: bump
 npm run release -- prepare minor --beta      # 0.2.0-beta.1; again with "patch --beta" for beta.2
 npm run release -- publish 0.2.0             # asks you to type the version, then publishes
 npm run release -- abort 0.2.0               # drops an unpublished prepared release
+npm run package && npm run sign:release && npm run verify:upgrade   # rehearse an upgrade on a copy of your data
 ```
 
-`prepare` runs `npm ci`, the unit and e2e tests, builds the native helper from source, and packages the app with only its runtime files (`package.json`, `src/`, `data/`, `assets/hook.sh`; see `scripts/lib/package-policy.mjs`) plus the helper. It signs it ad hoc and checks the version, bundle id and signatures, and that the helper is the one just built. It also checks that `app.asar` holds exactly the tracked, allowed files, unchanged and with nothing that looks like a credential. It then starts the app in a throwaway profile, builds `Agent-PokePets-<v>-arm64.zip` and `.dmg`, and writes `SHA256SUMS` and release notes to `dist/release/<v>/`. Finally it commits `Release v<v>` and tags it, both locally only. If it fails or you press Ctrl-C before the commit, it undoes its changes; after that, or if it was killed, run `abort`.
+`prepare` runs `npm ci`, the unit and e2e tests, builds the native helper from source, and packages the app with only its runtime files (`package.json`, `src/`, `data/`, `assets/hook.sh`; see `scripts/lib/package-policy.mjs`) plus the helper. It signs it with the release identity and checks the version, bundle id, the exact signature (designated requirement) of the app and its helper, and that the helper is the one just built. It also checks that `app.asar` holds exactly the tracked, allowed files, unchanged and with nothing that looks like a credential. It then starts the app in a throwaway profile, builds `Agent-PokePets-<v>-arm64.zip` and `.dmg`, and writes `SHA256SUMS` and release notes to `dist/release/<v>/`. Finally it commits `Release v<v>` and tags it, both locally only. If it fails or you press Ctrl-C before the commit, it undoes its changes; after that, or if it was killed, run `abort`.
 
 `publish` re-checks the files against their checksums, that the repo is private, and asks you to type the version. It pushes the release commit and tag in one atomic push and creates a **draft** release. Then it uploads the files, downloads them again to compare checksums, and only then publishes the draft (as a prerelease for betas). If anything fails, such as the network, run `publish` again: it skips what's already done, replaces half-uploaded or mismatched files, and never makes a second release.
 
 `abort` removes only what `prepare` made: the annotated tag (checked by its message and commit), the release commit when it only changes the version and sits directly on `origin/main` on no other branch, the version bump, and `dist/release/<v>`. Anything else makes it stop without changing anything.
 
-Releases keep the bundle id and app name, so saves and settings carry over when the new app replaces the old one in Applications. The app is ad-hoc signed and not notarized, so macOS may ask you to confirm the first launch in System Settings → Privacy & Security.
+Releases keep the bundle id and app name, so saves and settings carry over when the new app replaces the old one in Applications. `npm run verify:upgrade` checks that on a copy of your data: it runs the packaged build on copies of your save files and checks every Pokémon, XP, the Pokédex, settings, usage history and the hook folder survive, without touching the originals. The app is signed with a local self-signed certificate and not notarized, so macOS may ask you to confirm the first launch in System Settings → Privacy & Security.
 
 Install hooks from Settings or with `npm run hooks:install`. Both keep existing AgentPet hooks. To explicitly replace AgentPet's hooks, run `npm run hooks:install -- --remove-agentpet`. Remove Agent PokePets hooks with `npm run hooks:uninstall`. Every change backs up the file next to it as `*.pokepets-backup-<time>`.
 
