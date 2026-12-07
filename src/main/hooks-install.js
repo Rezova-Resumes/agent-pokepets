@@ -21,6 +21,8 @@ const DEFAULT_PORT = 47621;
 const ANTIGRAVITY_FILE = path.join(HOME, ".gemini", "config", "hooks.json");
 const ANTIGRAVITY_NAME = "agent-pokepets";
 const ANTIGRAVITY_EVENTS = ["SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "Stop"];
+const CURSOR_FILE = path.join(HOME, ".cursor", "hooks.json");
+const CURSOR_EVENTS = ["sessionStart", "beforeSubmitPrompt", "preToolUse", "postToolUse", "postToolUseFailure", "stop", "sessionEnd"];
 
 const TARGETS = {
   claude: {
@@ -30,6 +32,12 @@ const TARGETS = {
   codex: {
     file: path.join(HOME, ".codex", "hooks.json"),
     events: ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "SubagentStart", "SubagentStop", "Stop", "Interrupt", "SessionEnd"],
+  },
+  // Gemini CLI runs hooks synchronously, times them in milliseconds and has no `async` flag.
+  gemini: {
+    file: path.join(HOME, ".gemini", "settings.json"),
+    events: ["SessionStart", "BeforeAgent", "BeforeTool", "AfterTool", "Notification", "AfterAgent", "SessionEnd"],
+    handler: () => ({ type: "command", command: commandFor("gemini"), timeout: 2000 }),
   },
 };
 
@@ -134,9 +142,9 @@ function stripHandlers(hooks, predicate) {
 function withOurHooks(config, agent, { removeAgentPet = false } = {}) {
   let hooks = stripHandlers(config.hooks, (c) => c.includes(MARKER) || (removeAgentPet && c.includes(AGENTPET_MARKER)));
   hooks = { ...hooks };
-  for (const event of TARGETS[agent].events) {
-    const timeout = event === "Interrupt" ? 2 : 5;
-    const handler = { type: "command", command: commandFor(agent), async: true, timeout };
+  const target = TARGETS[agent];
+  for (const event of target.events) {
+    const handler = target.handler?.(event) ?? { type: "command", command: commandFor(agent), async: true, timeout: event === "Interrupt" ? 2 : 5 };
     hooks[event] = [...(hooks[event] ?? []), { hooks: [handler] }];
   }
   return { ...config, hooks };
@@ -147,6 +155,24 @@ function withoutOurHooks(config) {
   const next = { ...config, hooks };
   if (Object.keys(hooks).length === 0) delete next.hooks;
   return next;
+}
+
+/** Cursor's `{ version, hooks: { step: [{ command }] } }` with our command once per step. Pure. */
+function withCursorHooks(config) {
+  const { hooks } = withoutCursorHooks(config);
+  const next = { ...hooks };
+  for (const step of CURSOR_EVENTS) next[step] = [...(next[step] ?? []), { command: commandFor("cursor") }];
+  return { ...config, version: config.version ?? 1, hooks: next };
+}
+
+function withoutCursorHooks(config) {
+  if (!config.hooks || typeof config.hooks !== "object") return config;
+  const hooks = {};
+  for (const [step, scripts] of Object.entries(config.hooks)) {
+    const kept = Array.isArray(scripts) ? scripts.filter((h) => !String(h?.command ?? "").includes(MARKER)) : scripts;
+    if (!Array.isArray(kept) || kept.length > 0) hooks[step] = kept;
+  }
+  return { ...config, hooks };
 }
 
 /** Lists the hook commands in a Claude-style `hooks` object. */
@@ -177,6 +203,18 @@ function claudeStyle(agent, label, tier, detectDir) {
 const PROVIDERS = {
   claude: claudeStyle("claude", "Claude Code", "core", path.dirname(TARGETS.claude.file)),
   codex: claudeStyle("codex", "Codex", "core", path.join(HOME, ".codex")),
+  cursor: {
+    label: "Cursor",
+    tier: "optional",
+    file: CURSOR_FILE,
+    detectDir: path.join(HOME, ".cursor"),
+    apply: withCursorHooks,
+    remove: withoutCursorHooks,
+    inspect: (config) => ({
+      installed: Object.values(config.hooks ?? {}).some((s) => Array.isArray(s) && s.some((h) => String(h?.command ?? "").includes(MARKER))),
+    }),
+  },
+  gemini: claudeStyle("gemini", "Gemini CLI", "optional", path.join(HOME, ".gemini", "tmp")),
   antigravity: {
     label: "Antigravity",
     tier: "optional",
@@ -242,7 +280,7 @@ function uninstall({ provider } = {}) {
   return status();
 }
 
-module.exports = { ensureAppDir, writePort, install, uninstall, status, stripHandlers, withOurHooks, withoutOurHooks, withAntigravityHooks, withoutAntigravityHooks, APP_DIR, DEFAULT_PORT, TARGETS, PROVIDERS };
+module.exports = { ensureAppDir, writePort, install, uninstall, status, stripHandlers, withOurHooks, withoutOurHooks, withAntigravityHooks, withoutAntigravityHooks, withCursorHooks, withoutCursorHooks, APP_DIR, DEFAULT_PORT, TARGETS, PROVIDERS };
 
 if (require.main === module) {
   const [cmd, ...flags] = process.argv.slice(2);

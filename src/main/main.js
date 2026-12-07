@@ -55,7 +55,7 @@ const DEFAULT_SETTINGS = {
   tray: "always",
   trayMax: 3,
   showSubagents: false,
-  sources: { t3: true, claude: true, codex: true, antigravity: true },
+  sources: { t3: true, claude: true, codex: true, antigravity: true, cursor: true, gemini: true },
   readyRetentionMin: 60,
   encounterEvery: 100_000_000,
   tokensPerXp: 25_000,

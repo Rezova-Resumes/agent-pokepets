@@ -504,6 +504,8 @@ function renderSettings() {
       field("Claude Code (terminal)", null, toggle(s.sources.claude, (v) => set({ sources: { claude: v } }))),
       field("Codex (terminal & app)", null, toggle(s.sources.codex, (v) => set({ sources: { codex: v } }))),
       field("Antigravity", null, toggle(s.sources.antigravity, (v) => set({ sources: { antigravity: v } }))),
+      field("Cursor", null, toggle(s.sources.cursor, (v) => set({ sources: { cursor: v } }))),
+      field("Gemini CLI", null, toggle(s.sources.gemini, (v) => set({ sources: { gemini: v } }))),
       field("Show subagent threads", "Shows linked workers as separate threads. Parent cards already count active subagents.", toggle(s.showSubagents, (v) => set({ showSubagents: v }))),
       field("Keep finished agents for", "Minutes, unless you open or dismiss them", numberField(s.readyRetentionMin, { min: 5, step: 5, onchange: (v) => set({ readyRetentionMin: v }) })),
       field("Notifications", "macOS alerts for agents that need you, encounters and evolutions", toggle(s.notifications, (v) => set({ notifications: v }))),
@@ -521,7 +523,9 @@ function renderSettings() {
       { class: "settings-group" },
       field("Claude Code", hooks.claude?.file, hookLine(hooks.claude)),
       field("Codex", "New Codex hooks need approval once in Codex's hook settings", hookLine(hooks.codex)),
-      field("Antigravity", "Opt in to Antigravity conversation cards", providerHookControl("antigravity", hooks.antigravity, state.profile?.manageHooks)),
+      Object.entries(hooks)
+        .filter(([, h]) => h.tier === "optional" && (h.detected || h.installed))
+        .map(([id, h]) => field(h.label, `Opt in to ${h.label} cards`, providerHookControl(id, h, state.profile?.manageHooks))),
       el(
         "div",
         { class: "field" },
