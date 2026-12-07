@@ -550,6 +550,7 @@ async function addImages(files) {
 }
 
 function removeImage(key) {
+  if (sending) return;
   const i = images.findIndex((x) => x.key === key);
   if (i === -1) return;
   URL.revokeObjectURL(images[i].url);
@@ -589,6 +590,7 @@ function renderThumbs() {
     return b;
   });
   box.replaceChildren(...nodes);
+  for (const b of nodes) b.disabled = sending;
   $("attach").disabled = images.length >= MAX_IMAGES || !data?.ready;
 }
 
@@ -722,6 +724,7 @@ sendBtn.addEventListener("click", () => submit());
 // The main process keeps the draft in memory; it's sent on every change, so it's never behind.
 prompt.addEventListener("input", () => {
   qc.setDraft(prompt.value);
+  confirmState = null; // a different message needs its own yes
   showError(null);
   render();
 });
