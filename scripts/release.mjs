@@ -31,6 +31,7 @@ import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import * as asar from "@electron/asar";
 import { CHANNELS, designatedRequirement, findSigningMaterial, loadIdentity, requirementFor, signApp, signingSecrets } from "./lib/local-signing.mjs";
+import { evalWhenReady } from "./lib/devtools.mjs";
 import { createOwnership } from "./lib/owned-processes.mjs";
 import { auditPackage, secretsIn } from "./lib/package-policy.mjs";
 import { abort, prepare, publish, ReleaseError, run as runIn, sha256 } from "./lib/release-core.mjs";
@@ -163,7 +164,7 @@ async function smokeTest() {
       const list = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000) })).json();
       return list.find((t) => t.url.endsWith("/panel.html"));
     }, 10_000, "panel");
-    const state = await evalIn(target.webSocketDebuggerUrl, "new Promise(r => { const go = () => window.pokepets ? window.pokepets.state().then(r) : setTimeout(go, 100); go(); })");
+    const state = await evalWhenReady(target.webSocketDebuggerUrl, "new Promise(r => { const go = () => window.pokepets ? window.pokepets.state().then(r) : setTimeout(go, 100); go(); })");
     const p = state.profile;
     if (p.kind !== "custom" || p.dev !== false || p.appName !== "Agent PokePets Test" || p.dataDir !== dataDir || p.manageHooks || p.manageLoginItem) {
       fail(`throwaway profile isn't isolated: ${JSON.stringify(p)}`);
@@ -191,21 +192,6 @@ async function waitFor(fn, ms, what) {
   fail(`timed out waiting for ${what}`);
 }
 
-function evalIn(wsUrl, expression) {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(wsUrl);
-    const t = setTimeout(() => (ws.close(), reject(new Error("DevTools evaluate timed out"))), 10_000);
-    ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }));
-    ws.onmessage = (m) => {
-      const d = JSON.parse(m.data);
-      if (d.id !== 1) return;
-      clearTimeout(t);
-      ws.close();
-      d.result?.exceptionDetails ? reject(new Error(d.result.exceptionDetails.text)) : resolve(d.result.result.value);
-    };
-    ws.onerror = () => (clearTimeout(t), reject(new Error("DevTools connection failed")));
-  });
-}
 
 // ---------- the real pieces ----------
 
