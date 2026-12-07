@@ -1,5 +1,5 @@
 "use strict";
-const { app, BrowserWindow, Tray, Menu, ipcMain, screen, shell, nativeImage, globalShortcut, Notification, safeStorage } = require("electron");
+const { app, BrowserWindow, Tray, Menu, ipcMain, screen, shell, nativeImage, globalShortcut, Notification, safeStorage, dialog } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 
@@ -692,6 +692,23 @@ function registerQuickChatIpc() {
   qc("qc-remember", (choice) => quickChat.remember(choice && typeof choice === "object" ? choice : {}));
   qc("qc-submit", (choice) => quickChat.submit(choice && typeof choice === "object" ? choice : {}));
   qc("qc-dismiss", () => composer.hide({ restoreFocus: true }));
+  // The + button. Reads only the files you pick, only image types, and only up to 40 MB each
+  // (the page shrinks large screenshots to T3's 10 MB limit; the main process checks again).
+  qc("qc-pick-images", async () => {
+    const paths = await composer.pickFiles(dialog, { title: "Add images", buttonLabel: "Add", properties: ["openFile", "multiSelections"], filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "gif", "webp"] }] });
+    const out = [];
+    for (const p of paths.slice(0, 8)) {
+      const st = await fs.promises.stat(p).catch(() => null);
+      if (!st?.isFile()) continue;
+      if (st.size > 40 * 1024 * 1024) {
+        out.push({ name: path.basename(p), error: "too large" });
+        continue;
+      }
+      const bytes = await fs.promises.readFile(p);
+      out.push({ name: path.basename(p), bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength), type: require("./quickchat/attachments").sniff(bytes) });
+    }
+    return out;
+  });
   qc("qc-open-settings", () => {
     composer.hide({ restoreFocus: false });
     togglePanel(undefined, "settings");

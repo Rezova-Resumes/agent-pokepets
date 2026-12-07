@@ -208,6 +208,24 @@ class T3Connection extends EventEmitter {
     }
   }
 
+  /**
+   * Uploads one image for a pending attachment: prepares it with T3, then sends the exact bytes
+   * to the signed upload path T3 returned, on T3's own address. Returns T3's attachment reference.
+   * Nothing is resent: a failed upload is reported, and the composer can try again.
+   */
+  async uploadImage({ name, mimeType, bytes }) {
+    const prepared = await this.call("t3_attachment_prepare_upload", { upload: { type: "image", name, mimeType, sizeBytes: bytes.length } }, { resendIfNotExecuted: false });
+    const id = prepared?.attachmentId;
+    const rel = prepared?.relativeUrl;
+    // The upload goes to T3's own origin, never to a host T3's answer names.
+    if (typeof id !== "string" || !/^[\w.:-]{1,256}$/.test(id) || typeof rel !== "string" || !/^\/api\/attachments\/upload\/(?!\.{1,2}$)[\w.-]+$/.test(rel)) {
+      throw new server.T3Untrusted("T3 Code returned an unexpected upload address.");
+    }
+    const { status, text } = await server.fetchJson(this.fetchImpl, this.server.origin, `${this.server.origin}${rel}`, { method: "POST", headers: { "content-type": mimeType }, body: bytes }, { timeoutMs: 60_000, maxBytes: 64 * 1024 });
+    if (status !== 204 && status !== 200) throw new server.T3Unavailable(`T3 Code didn't accept ${name} (${status}${text ? `: ${text.slice(0, 120)}` : ""}).`);
+    return { type: "image", id, name, mimeType, sizeBytes: bytes.length };
+  }
+
   async #cached(key, fn, { refresh = false } = {}) {
     const hit = this.cache.get(key);
     if (!refresh && hit && hit.at + CACHE_MS > this.now()) return hit.value;

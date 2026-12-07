@@ -81,7 +81,7 @@ class ComposerWindow {
     win.webContents.on("will-navigate", (e) => e.preventDefault());
     // Clicking another app hides it; the draft stays. Focus stays where you clicked.
     win.on("blur", () => {
-      if (!process.env.POKEPETS_KEEP_COMPOSER) this.hide({ restoreFocus: false });
+      if (!process.env.POKEPETS_KEEP_COMPOSER && !this.holdOpen) this.hide({ restoreFocus: false });
     });
     win.on("closed", () => {
       if (this.win === win) this.win = null;
@@ -169,6 +169,8 @@ class ComposerWindow {
     const prev = this.previousApp;
     this.previousApp = null;
     this.onHide?.();
+    // Attachments are dropped whenever it closes; the draft stays.
+    this.win.webContents.send("qc-hidden");
     if (restoreFocus && prev) focus.activate(prev);
     clearTimeout(this.closeTimer);
     this.closeTimer = setTimeout(() => this.close(), CLOSE_AFTER_HIDDEN_MS);
@@ -185,6 +187,19 @@ class ComposerWindow {
     this.win.setBounds({ ...b, width: WIDTH, height: h });
     this.beforePlace?.(h);
     this.#place({ keepSide: true });
+  }
+
+  /** Shows the file picker as a sheet on the composer, keeping it open meanwhile. */
+  async pickFiles(dialog, options) {
+    if (!this.isVisible()) return [];
+    this.holdOpen = true;
+    try {
+      const r = await dialog.showOpenDialog(this.win, options);
+      return r.canceled ? [] : r.filePaths;
+    } finally {
+      this.holdOpen = false;
+      if (this.isVisible() && !this.headless) this.win.focus();
+    }
   }
 
   close() {

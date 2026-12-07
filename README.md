@@ -41,6 +41,8 @@ Press Option-Space (Control-Option-Q if ChatGPT, Codex or Raycast was running wh
 - Anything that isn't the default (another project, an existing thread, a higher mode) shows as an amber pill above the text box, with × to undo it, and a dot on the options button.
 - Only modes your T3 sign-in allows are offered. A message to an existing thread is always queued: a running agent is never steered or interrupted. Threads that run with more access than your sign-in has are shown but can't be picked.
 - Each send happens once. While one is in flight Send is disabled. If T3's answer is lost, sending the same message again reuses its request id, so T3 doesn't start a second agent.
+- Images: paste, drop, or click + (⌘O). PNG, JPEG, GIF and WebP, up to 8 per message and 10 MB each; larger screenshots are shrunk to fit. Thumbnails appear above the controls; click one or press Delete to remove it. Images are uploaded to T3 only when you press Send, and closing Quick Chat discards them (your text stays).
+- Images to an existing thread ask first: T3 sends them right away, which steers the agent if it's running, and that send can't be retried safely. New threads with images are as retry-safe as text.
 - The new thread shows up as a working card on the pet straight away.
 - Change or turn off the shortcut in Settings → Keyboard shortcuts. Development builds start with it off.
 - `npm run screens:quickchat` renders it in light and dark mode with long names, checks the layout and saves screenshots to `dist/quickchat-screens`.

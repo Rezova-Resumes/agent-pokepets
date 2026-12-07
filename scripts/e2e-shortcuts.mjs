@@ -472,6 +472,7 @@ const fakeT3 = await startFakeT3();
     return { threadId: launches.get(a.clientRequestId), projectId: a.projectId, runId: "r1", status: "starting" };
   };
   st.tools.t3_thread_send = (a) => ({ threadId: a.threadId, messageId: "m1", runId: "r2", status: "queued", delivery: "queued" });
+  st.tools.t3_thread_send_attachments = (a) => ({ threadId: a.threadId, messageId: "m2", runId: "r3", status: "running" });
 }
 const qcCalls = (name) => fakeT3.state.toolCalls.filter((c) => c.name === name);
 launch({ t3Home: fakeT3.home, extraEnv: { POKEPETS_E2E_BROWSER: "1", POKEPETS_KEEP_COMPOSER: "1" } });
@@ -553,7 +554,7 @@ await check("after connecting, it's compact: text box, model and send; no projec
   eq(await composerPage.eval("document.querySelector('#prompt').placeholder"), "Ask anything…", "placeholder");
   eq(await pills(), [], "no destination pills by default");
   eq(await composerPage.eval("document.querySelector('#advanced').classList.contains('hidden')"), true, "options collapsed");
-  eq(await composerPage.eval("document.querySelector('#attach').disabled"), true, "attachments placeholder");
+  eq(await composerPage.eval("document.querySelector('#attach').disabled"), false, "attach button active");
   eq(await composerPage.eval("Math.round(document.querySelector('#card').getBoundingClientRect().width)"), 360, "card width");
   await shot("2-ready");
 });
@@ -639,6 +640,99 @@ await check("a fresh Quick Chat goes back to No project and a new thread", async
   await openComposer();
   await until(async () => (await modelText()) === "Claude Opus 5.5", "loaded");
   eq(await pills(), [], "no pills");
+});
+
+// Images: real PNGs made in the page, delivered as a paste and as a drop.
+const MAKE_PNG = `async (w, h, hue) => { const c = new OffscreenCanvas(w, h); const g = c.getContext("2d"); g.fillStyle = "hsl(" + hue + ",70%,55%)"; g.fillRect(0, 0, w, h); return new File([await c.convertToBlob({ type: "image/png" })], "shot-" + hue + ".png", { type: "image/png" }); }`;
+const thumbCount = () => composerPage.eval("document.querySelectorAll('.thumb').length");
+async function pasteImage(hue) {
+  const before = await thumbCount();
+  await composerPage.eval(`(async () => { const f = await (${MAKE_PNG})(320, 200, ${hue}); const dt = new DataTransfer(); dt.items.add(f); document.querySelector('#prompt').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); return true; })()`);
+  await until(async () => (await thumbCount()) === before + 1, "pasted image");
+}
+async function dropImage(hue) {
+  const before = await thumbCount();
+  await composerPage.eval(`(async () => { const f = await (${MAKE_PNG})(200, 320, ${hue}); const dt = new DataTransfer(); dt.items.add(f); document.querySelector('#card').dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true })); return true; })()`);
+  await until(async () => (await thumbCount()) === before + 1, "dropped image");
+}
+
+await check("images: paste and drop add thumbnails, × removes one; nothing is uploaded yet", async () => {
+  await openComposer();
+  await until(async () => (await modelText()) === "Claude Opus 5.5", "loaded");
+  const uploadsBefore = fakeT3.state.uploadPosts.length;
+  await until(async () => (await qcPanel.eval("window.pokepets.debugQuickChat('geometry')")).composer.height > 0, "measured");
+  await new Promise((r) => setTimeout(r, 200));
+  const h0 = (await qcPanel.eval("window.pokepets.debugQuickChat('geometry')")).composer.height;
+  await pasteImage(10);
+  await dropImage(200);
+  await pasteImage(120);
+  eq(await thumbCount(), 3, "thumbnails");
+  await until(async () => (await qcPanel.eval("window.pokepets.debugQuickChat('geometry')")).composer.height > h0, "composer grew for the thumbnails");
+  // The whole card is inside the window: nothing clipped.
+  eq(await composerPage.eval("(() => { const c = document.querySelector('#card').getBoundingClientRect(); return c.bottom <= innerHeight && c.top >= 0; })()"), true, "card fits its window");
+  eq(await composerPage.eval("Math.round(document.querySelector('#card').getBoundingClientRect().width)"), 360, "width unchanged");
+  const g = await qcPanel.eval("window.pokepets.debugQuickChat('geometry')");
+  eq(g.side, "below", "still below the pet");
+  await shot("6-images");
+  await composerPage.eval("document.querySelectorAll('.thumb')[1].click()");
+  await until(async () => (await thumbCount()) === 2, "removed");
+  eq(fakeT3.state.uploadPosts.length, uploadsBefore, "no uploads before Send");
+});
+
+await check("Escape discards the images and keeps the text", async () => {
+  await typeText("Draft with pictures");
+  await escapeComposer();
+  await openComposer();
+  await until(async () => (await composerPage.eval("document.querySelector('#prompt').value")) === "Draft with pictures", "draft kept");
+  eq(await thumbCount(), 0, "images discarded");
+  await pasteImage(40);
+  await qcPanel.eval("window.pokepets.debugQuickChat('toggle')");
+  await until(async () => !(await qcState()).visible, "closed with the shortcut");
+  await openComposer();
+  eq(await thumbCount(), 0, "images discarded by the shortcut too");
+  await clearText();
+});
+
+await check("sending a new thread with an image uploads it to T3 and launches once", async () => {
+  await pasteImage(300);
+  await typeText("What's in this picture?");
+  const launches = qcCalls("t3_thread_launch").length;
+  await key(composerPage, "Enter");
+  await until(() => qcCalls("t3_thread_launch").length === launches + 1, "launch");
+  await until(async () => !(await qcState()).visible, "closed after sending");
+  const a = qcCalls("t3_thread_launch").at(-1).arguments;
+  eq([a.scratch, a.message, a.attachments?.length, a.attachments?.[0].type, a.attachments?.[0].mimeType], [true, "What's in this picture?", 1, "image", "image/png"], "launch with the image");
+  const up = fakeT3.state.uploads.get(a.attachments[0].id);
+  if (!up?.bytes || up.bytes.length !== a.attachments[0].sizeBytes) throw new Error("the image bytes didn't reach T3");
+  eq(fakeT3.state.uploadPosts.at(-1).auth, null, "upload carries no sign-in token");
+});
+
+await check("an image to a running thread asks first; Cancel sends nothing", async () => {
+  await openComposer();
+  await key(composerPage, "Digit1", { meta: true });
+  await menuOpen();
+  await key(composerPage, "ArrowDown");
+  await key(composerPage, "Enter");
+  await key(composerPage, "Digit2", { meta: true });
+  await until(() => composerPage.eval("document.querySelectorAll('.menu-item').length >= 2 && Boolean(document.querySelector('.menu-item.active'))"), "thread list");
+  await key(composerPage, "ArrowDown");
+  await key(composerPage, "Enter");
+  await until(async () => (await pills()).length === 2, "thread picked");
+  await pasteImage(60);
+  await typeText("See this");
+  const sends = qcCalls("t3_thread_send_attachments").length;
+  const uploads = fakeT3.state.uploadPosts.length;
+  await key(composerPage, "Enter");
+  await until(() => composerPage.eval("!document.querySelector('#confirm').classList.contains('hidden')"), "confirmation shown");
+  const text = await composerPage.eval("document.querySelector('#confirm').innerText");
+  if (!/steers the agent/.test(text) || !/Send and steer/.test(text)) throw new Error(`confirmation: ${text}`);
+  await shot("7-confirm-steer");
+  eq(fakeT3.state.uploadPosts.length, uploads, "nothing uploaded while asking");
+  await key(composerPage, "Escape");
+  await until(() => composerPage.eval("document.querySelector('#confirm').classList.contains('hidden')"), "cancelled");
+  eq(qcCalls("t3_thread_send_attachments").length, sends, "nothing sent");
+  eq((await qcState()).visible, true, "Escape closed only the question");
+  await escapeComposer();
 });
 
 await check("placement: while open, cards above and composer below at every edge and pet size; the saved spot never changes", async () => {
