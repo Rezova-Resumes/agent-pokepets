@@ -272,7 +272,7 @@ function visibleItems() {
     : [];
   const items = [...choiceCard, ...eventCards, ...res.entries.map((e) => (e.type === "group" ? groupItem(e.sessions) : sessionItem(e.session)))];
   const shownSessions = res.entries.reduce((n, e) => n + (e.type === "group" ? e.sessions.length : 1), 0);
-  return { items, hidden: res.hidden, shownSessions };
+  return { items, hidden: res.hidden, hiddenAttention: res.hiddenAttention, shownSessions };
 }
 
 function buildCard() {
@@ -361,7 +361,7 @@ function updateCard(el, item, isNew) {
 /** Keyed render with enter/leave animations and FLIP for cards that move. */
 function renderCards() {
   if (!state) return;
-  const { items, hidden, shownSessions } = visibleItems();
+  const { items, hidden, hiddenAttention, shownSessions } = visibleItems();
   const flip = !skipFlip;
   skipFlip = false;
   const first = new Map();
@@ -410,7 +410,9 @@ function renderCards() {
   }
 
   if (hidden > 0 && (shownSessions > 0 || expanded)) {
-    moreEl.textContent = expanded ? `View all ${state.sessions.length} agents` : `+${hidden} more`;
+    const label = expanded ? `View all ${state.sessions.length} agents` : `+${hidden} more`;
+    moreEl.textContent = hiddenAttention ? `${label} · ${PP.STATUS[hiddenAttention].label}` : label;
+    moreEl.style.setProperty("--tone", TONE[hiddenAttention] ?? "");
     moreEl.title = "Open the agent list";
     moreEl.classList.remove("hidden");
   } else {

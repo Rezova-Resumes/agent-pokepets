@@ -54,25 +54,35 @@ const ATTENTION = new Set(["waiting", "error", "ready"]);
 
 /**
  * What the card stack shows. Collapsed: threads that need you, failed or finished each get a
- * card (up to `max`), and running threads fold into one "N working" card so a busy day stays
- * small. A thread that finishes leaves the group as its own Ready card. Expanded (hover):
+ * card (up to `max`). Running threads fold into one "N working" card when waiting threads
+ * leave room. A thread that finishes leaves the group as its own Ready card. Expanded (hover):
  * every thread gets its own card, up to `room`.
- * Returns { entries: [{ type: "session", session } | { type: "group", sessions }], hidden }.
+ * Sessions arrive in the priority order from mergeSessions.
  */
 function trayEntries(sessions, { max = 3, room = 6, expanded = false } = {}) {
   if (expanded) {
     const shown = sessions.slice(0, room);
-    return { entries: shown.map((session) => ({ type: "session", session })), hidden: sessions.length - shown.length };
+    const hidden = sessions.slice(room);
+    return {
+      entries: shown.map((session) => ({ type: "session", session })),
+      hidden: hidden.length,
+      hiddenAttention: hidden.find((s) => ATTENTION.has(s.status))?.status,
+    };
   }
   const attention = sessions.filter((s) => ATTENTION.has(s.status));
   const running = sessions.filter((s) => s.status === "working");
   const limit = Math.max(1, Math.min(max, room));
-  const attentionSlots = running.length ? Math.max(0, limit - 1) : limit;
+  const showRunning = running.length > 0 && attention[limit - 1]?.status !== "waiting";
+  const attentionSlots = showRunning ? limit - 1 : limit;
   const shown = attention.slice(0, attentionSlots);
   const entries = shown.map((session) => ({ type: "session", session }));
-  if (running.length === 1) entries.push({ type: "session", session: running[0] });
-  else if (running.length > 1) entries.push({ type: "group", sessions: running });
-  return { entries, hidden: attention.length - shown.length };
+  if (showRunning && running.length === 1) entries.push({ type: "session", session: running[0] });
+  else if (showRunning) entries.push({ type: "group", sessions: running });
+  return {
+    entries,
+    hidden: attention.length - shown.length + (showRunning ? 0 : running.length),
+    hiddenAttention: attention[attentionSlots]?.status,
+  };
 }
 
 // Shared with the pet window, which loads this file as a plain script.
