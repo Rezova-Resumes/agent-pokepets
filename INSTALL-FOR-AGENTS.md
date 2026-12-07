@@ -38,15 +38,23 @@ Rezova-Resumes organization and to be logged in (`gh auth login`). Ask them, the
 ```sh
 npm ci
 npm test                                        # expect: all tests pass, 0 fail
-env -u ELECTRON_RUN_AS_NODE npm run install-app # builds and copies to /Applications
+npm run setup:signing -- release                # once per Mac: this Mac's own signing identity
+env -u ELECTRON_RUN_AS_NODE npm run install-app # builds, signs, installs in /Applications
 ```
 
-`install-app` replaces any existing `/Applications/Agent PokePets.app`. If the app is running,
-quit it first: `osascript -e 'quit app "Agent PokePets"'`.
+`setup:signing` creates a self-signed code-signing certificate for this Mac in its own keychain
+under `~/Library/Application Support/Agent PokePets Release Signing/`. macOS ties the app's
+permissions to it, so they survive updates. Skip it if that folder already has `identity.json`.
+Never copy, upload or commit that folder.
 
-A local build isn't quarantined, so macOS opens it without a security prompt. (A `.dmg` built
-with `npm run dmg` and shared over the internet is unsigned: the recipient has to right-click
-the app, choose **Open**, and confirm once.)
+`install-app` checks the new build's signature, quits a running copy of the app gracefully, backs
+up the old app and the user's data to `~/Library/Application Support/Agent PokePets Backups/`, and
+only then swaps the apps; it reopens the app if it was running. `npm run install-app:rollback`
+puts the previous app back. Nothing in the backups is deleted automatically.
+
+A local build isn't quarantined, so macOS opens it without a security prompt. (A `.dmg` shared
+over the internet is signed with a self-signed certificate, not a Developer ID: the recipient
+has to right-click the app, choose **Open**, and confirm once.)
 
 ## 3. First launch
 

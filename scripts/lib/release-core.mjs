@@ -212,7 +212,8 @@ export async function prepare(ctx, bump, { beta = false, dryRun = false } = {}) 
         changes || "- Maintenance release",
         "",
         "Install: open the .dmg and drag the app to Applications, replacing the old one. Saves and settings stay where they are.",
-        "This build is ad-hoc signed, not notarized. macOS may ask you to confirm the first launch in System Settings → Privacy & Security.",
+        "This build is signed with a local self-signed certificate (not a Developer ID) and isn't notarized. macOS may ask you to confirm the first launch in System Settings → Privacy & Security.",
+        "Permissions such as Input Monitoring and Screen Recording carry over to later releases signed with the same certificate. Updating from an ad-hoc-signed build, grant them once more.",
         "",
       ].join("\n"),
     );
