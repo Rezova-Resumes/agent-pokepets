@@ -354,7 +354,7 @@ test("tray: running threads fold into one card; finished ones get their own", ()
 
 test("hook providers: each round-trips through apply, inspect and remove", () => {
   const { PROVIDERS, install, uninstall } = require("../src/main/hooks-install");
-  const foreign = { model: "x", hooks: { Stop: [{ hooks: [{ type: "command", command: "node other.mjs" }] }] } };
+  const foreign = { version: 1, model: "x", hooks: { Stop: [{ hooks: [{ type: "command", command: "node other.mjs" }] }] } };
   for (const [id, p] of Object.entries(PROVIDERS)) {
     assert.ok(p.label && ["core", "optional"].includes(p.tier) && p.file && p.detectDir, id);
     assert.equal(p.inspect(foreign).installed, false, id);
@@ -366,4 +366,68 @@ test("hook providers: each round-trips through apply, inspect and remove", () =>
   assert.deepEqual(Object.keys(PROVIDERS).filter((id) => PROVIDERS[id].tier === "core"), ["claude", "codex"]);
   assert.throws(() => install({ provider: "nope" }), /Unknown hook provider/);
   assert.throws(() => uninstall({ provider: "toString" }), /Unknown hook provider/);
+});
+
+test("hook installs: Gemini uses millisecond sync handlers, Cursor its versioned step map", () => {
+  const { withCursorHooks, withoutCursorHooks } = require("../src/main/hooks-install");
+  const gemini = withOurHooks({ mcpServers: {} }, "gemini");
+  const handler = gemini.hooks.BeforeTool[0].hooks[0];
+  assert.equal(handler.timeout, 2000);
+  assert.equal(handler.async, undefined);
+  assert.ok(handler.command.endsWith(" gemini"));
+  assert.deepEqual(Object.keys(gemini.hooks), ["SessionStart", "BeforeAgent", "BeforeTool", "AfterTool", "Notification", "AfterAgent", "SessionEnd"]);
+
+  const mine = { version: 1, hooks: { stop: [{ command: "./audit.sh" }] } };
+  const cursor = withCursorHooks(mine);
+  assert.deepEqual(withCursorHooks(cursor), cursor);
+  assert.equal(cursor.hooks.stop[0].command, "./audit.sh");
+  assert.ok(cursor.hooks.stop[1].command.endsWith(" cursor"));
+  assert.ok(cursor.hooks.beforeSubmitPrompt && cursor.hooks.preToolUse && cursor.hooks.sessionEnd);
+  assert.deepEqual(withoutCursorHooks(cursor), mine);
+  assert.equal(withCursorHooks({}).version, 1);
+});
+
+test("hook events: Cursor and Gemini CLI map onto shared session events", () => {
+  const h = new HookSource({ port: 0, token: "t" });
+  const env = { t3ThreadId: "", bundleId: "com.todesktop.230313mzl4w4u92", termProgram: "", codexHome: "", codexOriginator: "" };
+  const cursor = (p) => h.ingest({ agent: "cursor", payload: { conversation_id: "c1", generation_id: "g1", cursor_version: "3.31.15", workspace_roots: ["/w/app"], ...p }, env });
+  cursor({ hook_event_name: "beforeSubmitPrompt", prompt: "Fix the build" });
+  let s = h.list()[0];
+  assert.equal(s.id, "cursor:c1");
+  assert.equal(s.status, "working");
+  assert.equal(s.title, "Fix the build");
+  assert.equal(s.project, "app");
+  assert.equal(s.host, "Cursor");
+  cursor({ hook_event_name: "preToolUse", tool_name: "Shell", tool_input: { command: "npm test" }, tool_use_id: "t1" });
+  assert.equal(h.list()[0].detail, "Running npm test");
+  cursor({ hook_event_name: "preToolUse", tool_name: "Shell", tool_input: { command: "ls" }, tool_use_id: "t2", parent_tool_call_id: "p" });
+  assert.equal(h.list()[0].detail, "Running npm test"); // subagent tool calls don't drive the parent
+  cursor({ hook_event_name: "stop", status: "completed", input_tokens: 10 });
+  assert.equal(h.list()[0].status, "ready");
+  cursor({ hook_event_name: "beforeSubmitPrompt", generation_id: "g2", prompt: "Again" });
+  cursor({ hook_event_name: "stop", generation_id: "g2", status: "aborted" });
+  assert.equal(h.list()[0].status, "stopped");
+
+  // Cursor re-runs Claude Code's user hooks with its own payload; only the Cursor hook counts.
+  h.ingest({ agent: "claude", payload: { conversation_id: "c2", session_id: "c2", cursor_version: "3.31.15", hook_event_name: "beforeSubmitPrompt", prompt: "x" }, env });
+  assert.equal(h.list().length, 1);
+
+  const term = { ...env, bundleId: "com.mitchellh.ghostty" };
+  const gemini = (p) => h.ingest({ agent: "gemini", payload: { session_id: "s1", cwd: "/w/cli", transcript_path: "/t", ...p }, env: term });
+  gemini({ hook_event_name: "BeforeAgent", prompt: "Explain this repo" });
+  s = h.list().find((x) => x.id === "gemini:s1");
+  assert.equal(s.status, "working");
+  assert.equal(s.title, "Explain this repo");
+  assert.equal(s.host, "Ghostty");
+  gemini({ hook_event_name: "BeforeTool", tool_name: "run_shell_command", tool_input: { command: "git log" } });
+  assert.equal(h.list().find((x) => x.id === "gemini:s1").detail, "Running git log");
+  gemini({ hook_event_name: "Notification", notification_type: "ToolPermission", message: "Allow?" });
+  assert.equal(h.list().find((x) => x.id === "gemini:s1").status, "waiting");
+  gemini({ hook_event_name: "AfterTool", tool_name: "run_shell_command" });
+  assert.equal(h.list().find((x) => x.id === "gemini:s1").status, "working");
+  gemini({ hook_event_name: "AfterAgent", prompt: "Explain this repo", prompt_response: "It is a pet." });
+  s = h.list().find((x) => x.id === "gemini:s1");
+  assert.equal(s.status, "ready");
+  assert.equal(s.detail, "It is a pet.");
+  assert.equal(s.title, "Explain this repo");
 });

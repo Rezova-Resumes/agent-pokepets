@@ -1,5 +1,5 @@
 "use strict";
-// Receives Claude Code, Codex and Antigravity events for sessions run outside T3.
+// Receives Claude Code, Codex, Antigravity, Cursor and Gemini CLI events for sessions run outside T3.
 // The hook script (assets/hook.sh) POSTs the hook's stdin JSON here with a few env values.
 // Events from T3-hosted agents carry T3CODE_THREAD_ID; they only enrich the T3 row.
 
@@ -10,6 +10,8 @@ const { EventEmitter } = require("node:events");
 const { plainText } = require("./t3");
 const { BUNDLE_ID: ANTIGRAVITY_BUNDLE_ID, normalizeAntigravityHook } = require("./antigravity");
 const { usesCodexAutoReview } = require("./codex-approval");
+const { normalizeCursorHook } = require("./cursor");
+const { normalizeGeminiHook } = require("./gemini");
 
 const MAX_BODY = 256 * 1024;
 const STALE_MS = 3 * 3600 * 1000;
@@ -20,7 +22,8 @@ const ELICITATION_NOTICES = new Set(["elicitation_dialog", "elicitation_url_dial
 const TOOL_RESULTS = new Set(["PostToolUse", "PostToolUseFailure"]);
 const TERMINAL_STATUSES = new Set(["ready", "error", "stopped"]);
 const TURN_END_EVENTS = new Set(["Stop", "StopFailure", "Interrupt"]);
-const AGENT_LABELS = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+const AGENT_LABELS = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", cursor: "Cursor", gemini: "Gemini" };
+const NORMALIZERS = { antigravity: normalizeAntigravityHook, cursor: normalizeCursorHook, gemini: normalizeGeminiHook };
 
 const TERMINAL_NAMES = {
   "com.apple.Terminal": "Terminal",
@@ -74,15 +77,15 @@ function toolDetail(payload) {
   const str = (v) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "");
   const file = str(input.file_path ?? input.path ?? input.notebook_path);
   const lower = name.toLowerCase();
-  if (["bash", "shell", "exec_command", "local_shell", "unified_exec", "write_stdin"].includes(lower)) {
+  if (["bash", "shell", "exec_command", "local_shell", "unified_exec", "write_stdin", "run_shell_command"].includes(lower)) {
     const cmd = str(Array.isArray(input.command) ? input.command.join(" ") : input.command ?? input.cmd);
     return cmd ? `Running ${clip(cmd)}` : "Running a command";
   }
-  if (["edit", "multiedit", "write", "notebookedit", "apply_patch"].includes(lower)) return file ? `Editing ${base(file)}` : "Editing files";
-  if (lower === "read") return file ? `Reading ${base(file)}` : "Reading files";
-  if (["grep", "glob", "ls", "search"].includes(lower)) return `Searching${str(input.pattern) ? ` for ${clip(str(input.pattern), 40)}` : ""}`;
-  if (lower === "webfetch") return `Reading ${clip(str(input.url).replace(/^https?:\/\//, ""), 50) || "a web page"}`;
-  if (lower === "websearch" || lower === "web_search") return `Searching the web${str(input.query) ? ` for ${clip(str(input.query), 40)}` : ""}`;
+  if (["edit", "multiedit", "write", "notebookedit", "apply_patch", "write_file", "replace"].includes(lower)) return file ? `Editing ${base(file)}` : "Editing files";
+  if (lower === "read" || lower === "read_file") return file ? `Reading ${base(file)}` : "Reading files";
+  if (["grep", "glob", "ls", "search", "grep_search", "search_file_content", "list_directory"].includes(lower)) return `Searching${str(input.pattern) ? ` for ${clip(str(input.pattern), 40)}` : ""}`;
+  if (lower === "webfetch" || lower === "web_fetch") return `Reading ${clip(str(input.url).replace(/^https?:\/\//, ""), 50) || "a web page"}`;
+  if (["websearch", "web_search", "google_web_search"].includes(lower)) return `Searching the web${str(input.query) ? ` for ${clip(str(input.query), 40)}` : ""}`;
   if (lower === "task" || lower === "agent") return str(input.description) ? `Delegating: ${clip(str(input.description), 50)}` : "Running a subagent";
   if (lower === "todowrite" || lower === "update_plan") return "Updating its plan";
   const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
@@ -175,7 +178,9 @@ class HookSource extends EventEmitter {
 
   /** Exposed for tests. */
   ingest({ agent, payload, env }) {
-    if (agent === "antigravity") payload = normalizeAntigravityHook(payload);
+    // Cursor also runs Claude Code's user hooks; its own Cursor hook reports those sessions.
+    if (agent === "claude" && payload?.cursor_version) return;
+    if (NORMALIZERS[agent]) payload = NORMALIZERS[agent](payload);
     const event = payload?.hook_event_name;
     if (typeof event !== "string") return;
     const now = Date.now();
