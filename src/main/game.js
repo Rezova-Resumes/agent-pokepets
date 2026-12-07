@@ -49,6 +49,7 @@ function newPet(state, speciesId, level, { rng, origin, shiny = false }) {
     nickname: null,
     xp: xpForLevel(level),
     shiny,
+    favorite: false,
     everstone: false,
     origin,
     caughtAt: Date.now(),
@@ -292,6 +293,7 @@ function updatePet(state, uid, patch, { pokedex }) {
     const name = String(patch.nickname ?? "").trim().slice(0, 24);
     pet.nickname = name || null;
   }
+  if (typeof patch.favorite === "boolean") pet.favorite = patch.favorite;
   const events = [];
   if ("everstone" in patch) {
     pet.everstone = Boolean(patch.everstone);

@@ -137,6 +137,7 @@ function petView(pet) {
     progress: level >= 100 ? 1 : (pet.xp - floor) / (next - floor),
     tokensToNextLevel: level >= 100 ? 0 : Math.ceil((next - pet.xp) * settings().tokensPerXp),
     shiny: pet.shiny,
+    favorite: pet.favorite === true,
     formId: pet.formId ?? pet.speciesId,
     stars: game.petStars(pet, POKEDEX),
     forms: game.formsOf(pet.speciesId, POKEDEX).map((id) => ({ id, name: speciesName(id) })),
@@ -610,10 +611,20 @@ function registerIpc() {
   });
   handle("update-pet", (uid, patch) => {
     const clean = {};
+    const petUid = String(uid);
     if (patch && "nickname" in patch) clean.nickname = patch.nickname;
     if (patch && "everstone" in patch) clean.everstone = patch.everstone;
-    handleGameEvents(game.updatePet(gameStore.data, String(uid), clean, { pokedex: POKEDEX }));
-    gameStore.save();
+    if (typeof patch?.favorite === "boolean") clean.favorite = patch.favorite;
+    const favoritePet = "favorite" in clean ? gameStore.data.pets.find((p) => p.uid === petUid) : null;
+    const previousFavorite = favoritePet?.favorite;
+    const events = game.updatePet(gameStore.data, petUid, clean, { pokedex: POKEDEX });
+    try {
+      gameStore.save();
+    } catch (error) {
+      if (favoritePet) favoritePet.favorite = previousFavorite;
+      throw error;
+    }
+    handleGameEvents(events);
     broadcast();
   });
   handle("set-settings", (patch) => applySettings(patch ?? {}));
