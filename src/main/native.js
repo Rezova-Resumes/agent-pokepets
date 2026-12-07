@@ -52,6 +52,7 @@ class Helper extends EventEmitter {
     this.stopping = false;
     this.watching = false; // re-sent after an unexpected restart
     this.restarts = [];
+    this.exiting = null; // set while a stopped helper is exiting
   }
 
   get running() {
@@ -144,6 +145,8 @@ class Helper extends EventEmitter {
 
   /** Sends a command and resolves with the reply; rejects with a HelperError. */
   call(cmd, args = {}, { timeoutMs = this.timeoutMs } = {}) {
+    // A helper that is still shutting down can't take commands; start a fresh one after it exits.
+    if (this.exiting) return this.exiting.then(() => this.call(cmd, args, { timeoutMs }));
     return new Promise((resolve, reject) => {
       let child;
       try {
@@ -164,17 +167,28 @@ class Helper extends EventEmitter {
     });
   }
 
-  /** Ends the helper: closes its stdin (it exits on its own) and kills it if it lingers. */
+  /**
+   * Ends the helper: closes its stdin (it exits on its own) and kills it if it lingers. Resolves
+   * once it has exited; commands sent meanwhile go to a new helper.
+   */
   stop() {
     const child = this.child;
     this.watching = false;
-    if (!child) return;
+    if (!child) return this.exiting ?? Promise.resolve();
     this.stopping = true;
+    const exiting = new Promise((resolve) => {
+      child.once("exit", resolve);
+      child.once("error", resolve);
+    }).then(() => {
+      if (this.exiting === exiting) this.exiting = null;
+    });
+    this.exiting = exiting;
     child.stdin.end();
     const timer = setTimeout(() => {
       if (this.child === child) child.kill();
     }, 1000);
     timer.unref?.();
+    return exiting;
   }
 }
 

@@ -19,7 +19,7 @@ let menu = null; // { kind, items, active, query }
 let flash = null; // a short confirmation after sending
 let advanced = false;
 // Images in this Quick Chat. Kept only in this page until you send; dropped when it closes.
-let images = []; // { key, name, type, size, bytes: Uint8Array, url }
+let images = []; // { key, name, type, size, bytes: Uint8Array, url }, or an Appshot being taken: { key, appshotKey, name, busy: true }
 let generation = 0; // bumped when Quick Chat closes or opens; older sends' results are ignored
 let confirmState = null; // { token, text } while images to a thread wait for your yes
 let imageKey = 0;
@@ -554,7 +554,8 @@ function removeImage(key) {
   if (sending) return;
   const i = images.findIndex((x) => x.key === key);
   if (i === -1) return;
-  URL.revokeObjectURL(images[i].url);
+  // Removing an Appshot that is still being taken cancels it: its picture is dropped on arrival.
+  if (images[i].url) URL.revokeObjectURL(images[i].url);
   images.splice(i, 1);
   confirmState = null;
   render();
@@ -563,9 +564,35 @@ function removeImage(key) {
 }
 
 function clearImages() {
-  for (const i of images) URL.revokeObjectURL(i.url);
+  for (const i of images) if (i.url) URL.revokeObjectURL(i.url);
   images = [];
 }
+
+// Appshots: the main process captures one window and hands its picture over here. It shows as a
+// placeholder while capturing, then as an image like any other: removable, and only sent when
+// you press Send.
+qc.onAppshot(async (msg) => {
+  if (msg.phase === "pending") {
+    if (images.length >= MAX_IMAGES) return showError(`Up to ${MAX_IMAGES} images per message.`);
+    images.push({ key: ++imageKey, appshotKey: msg.key, name: `Capturing ${msg.app}…`, busy: true, size: 0, url: null });
+    confirmState = null;
+    showError(null);
+    render();
+    return;
+  }
+  const i = images.findIndex((x) => x.appshotKey === msg.key);
+  if (msg.phase === "error") {
+    if (i !== -1) images.splice(i, 1);
+    showError(msg.error);
+    render();
+    return;
+  }
+  // Removed (or Quick Chat closed) while capturing: the picture is dropped.
+  if (msg.phase !== "done" || i === -1) return;
+  images.splice(i, 1);
+  await addImages([{ name: msg.name, bytes: msg.bytes instanceof Uint8Array ? msg.bytes : new Uint8Array(msg.bytes ?? []) }]);
+  if (!menu && !confirmState) prompt.focus();
+});
 
 function renderThumbs() {
   const box = $("thumbs");
@@ -575,7 +602,9 @@ function renderThumbs() {
     const kept = have.get(img.key);
     if (kept) return kept;
     const x = el("span", { class: "x", "aria-hidden": "true" }, "×");
-    const b = el("button", { class: "thumb", type: "button", "data-key": img.key, title: `${img.name} · ${(img.size / 1048576).toFixed(1)} MB. Click or press Delete to remove.`, "aria-label": `Remove ${img.name}` }, el("img", { src: img.url, alt: "" }), x);
+    const b = img.busy
+      ? el("button", { class: "thumb busy", type: "button", "data-key": img.key, title: `${img.name} Click to cancel.`, "aria-label": `Cancel: ${img.name}` }, el("span", { class: "spin", "aria-hidden": "true" }), x)
+      : el("button", { class: "thumb", type: "button", "data-key": img.key, title: `${img.name} · ${(img.size / 1048576).toFixed(1)} MB. Click or press Delete to remove.`, "aria-label": `Remove ${img.name}` }, el("img", { src: img.url, alt: "" }), x);
     b.addEventListener("click", () => removeImage(img.key));
     b.addEventListener("keydown", (e) => {
       if (e.key === "Backspace" || e.key === "Delete") {
@@ -654,7 +683,7 @@ async function submit(confirmed) {
   render();
   const t = thread();
   const m = model();
-  const pics = images.map((i) => ({ name: i.name, bytes: i.bytes }));
+  const pics = images.filter((i) => !i.busy).map((i) => ({ name: i.name, bytes: i.bytes }));
   const gen = generation;
   const sentText = prompt.value;
   const choice = t

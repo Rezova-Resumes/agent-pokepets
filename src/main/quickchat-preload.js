@@ -25,4 +25,6 @@ contextBridge.exposeInMainWorld("quickChat", {
   onPlace: (fn) => ipcRenderer.on("qc-place", (_e, v) => fn(v)),
   onHidden: (fn) => ipcRenderer.on("qc-hidden", () => fn()),
   pickImages: () => call("qc-pick-images"),
+  // Appshots: { key, phase: "pending", app } then { key, phase: "done", name, bytes } or { key, phase: "error", error }.
+  onAppshot: (fn) => ipcRenderer.on("qc-appshot", (_e, v) => fn(v)),
 });

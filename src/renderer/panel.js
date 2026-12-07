@@ -636,6 +636,7 @@ const shortcutErrors = {};
 
 function shortcutHint(sc) {
   if (shortcutErrors[sc.id]) return el("small", { class: "warn" }, shortcutErrors[sc.id]);
+  if (sc.state === "unavailable") return el("small", {}, sc.needs === "appshots" ? "Turn on Appshots to use it" : "Not available");
   if (!sc.enabled) return el("small", {}, "Off");
   if (sc.state === "failed") return el("small", { class: "warn" }, sc.error ?? "Couldn't register");
   if (sc.conflicts.length) {
@@ -661,6 +662,75 @@ function shortcutRow(sc) {
     api.setShortcut(sc.id, { enabled: v }).catch(() => {});
   });
   return el("div", { class: "field" }, el("span", { class: "label" }, sc.label, shortcutHint(sc)), el("div", { class: "shortcut-controls" }, cap, onOff));
+}
+
+// ---------- Appshots ----------
+
+let appshotsBusy = false; // while macOS may be showing a permission prompt
+let appshotsError = null;
+
+function appshotsAction(patch) {
+  if (appshotsBusy) return;
+  appshotsBusy = true;
+  appshotsError = null;
+  render();
+  api
+    .setAppshots(patch)
+    .catch((err) => (appshotsError = err.message))
+    .finally(() => {
+      appshotsBusy = false;
+      render();
+    });
+}
+
+const WATCH_ERRORS = {
+  "input-monitoring": "Command+Command needs Input Monitoring. Allow it below, then quit and reopen the app.",
+  stopped: "Command+Command stopped working. Turn it off and on again.",
+  failed: "Couldn't watch for Command+Command.",
+  missing: "Appshots aren't available in this build.",
+};
+
+function appshotsRows() {
+  const a = state.appshots;
+  if (!a) return [];
+  if (!a.supported) return [field("Appshots", "Needs macOS 14 or later", el("small", { class: "muted-note" }, "Unavailable"))];
+  if (!a.available) return [field("Appshots", "Not included in this build", el("small", { class: "muted-note" }, "Unavailable"))];
+  const sc = (state.shortcuts ?? []).find((x) => x.id === "appshot");
+  const keys = sc?.enabled && sc.state === "active" ? sc.display : null;
+  const on = toggle(a.enabled, (v) => appshotsAction({ enabled: v }));
+  on.disabled = appshotsBusy;
+  const rows = [
+    field(
+      "Appshots",
+      "Adds a picture of one window (the app in front, or the one you were in before Quick Chat) to Quick Chat. You can remove it, and nothing is sent until you press Send.",
+      on,
+    ),
+  ];
+  if (appshotsError) rows.push(field(el("small", { class: "warn", role: "alert" }, appshotsError), null, null));
+  if (!a.enabled) return rows;
+  const cc = toggle(a.commandCommand, (v) => appshotsAction({ commandCommand: v }));
+  cc.disabled = appshotsBusy;
+  const ccHint = a.conflicts?.length
+    ? el("small", { class: "warn" }, `${a.conflicts.join(", ")} also uses Command+Command. Use ${keys ?? "the Appshot shortcut"} instead, or quit ${a.conflicts.length === 1 ? "it" : "them"} first.`)
+    : a.commandCommand && a.watchError
+      ? el("small", { class: "warn" }, WATCH_ERRORS[a.watchError] ?? WATCH_ERRORS.failed)
+      : `Press both Command keys together${keys ? `, or ${keys}` : ""}`;
+  rows.push(field("Command+Command", ccHint, cc));
+  const perm = (label, kind, allowed, why) =>
+    field(
+      label,
+      allowed === true ? why : allowed === false ? el("small", { class: "warn" }, `Not allowed. ${why}`) : why,
+      allowed === true
+        ? el("span", { class: "ok" }, "Allowed")
+        : el("button", { class: "btn", onclick: () => api.openPrivacySettings(kind).catch(() => {}) }, "Open System Settings"),
+    );
+  const p = a.permissions ?? {};
+  rows.push(perm("Screen Recording", "screenRecording", p.screenRecording, "Needed to capture the window"));
+  if (a.commandCommand) rows.push(perm("Input Monitoring", "inputMonitoring", p.inputMonitoring, "Needed to notice Command+Command; only modifier keys are watched"));
+  if (p.screenRecording === false || (a.commandCommand && p.inputMonitoring === false)) {
+    rows.push(field(el("small", { class: "muted-note" }, "After allowing it, reopen Settings. macOS may ask you to quit and reopen the app."), null, null));
+  }
+  return rows;
 }
 
 // ---------- T3 Code connection ----------
@@ -810,6 +880,8 @@ function renderSettings() {
       Object.values(hookActions).filter((action) => action.error).map((action) =>
         field(el("small", { class: "warn", role: "alert" }, action.error), null, null)),
     ),
+    el("div", { class: "settings-title" }, "Appshots"),
+    el("div", { class: "settings-group", id: "appshots" }, appshotsRows()),
     el("div", { class: "settings-title" }, "Keyboard shortcuts"),
     el(
       "div",

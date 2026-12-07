@@ -18,6 +18,8 @@ const SHORTCUTS = [
   // ⌥Space like Codex. ChatGPT, Codex and Raycast may use it too; then ⌃⌥Q is suggested, and a
   // first launch with one of them running starts on ⌃⌥Q (see firstRunAccelerator).
   { id: "quickChat", label: "Quick Chat", accelerator: "Alt+Space", fallback: "Control+Alt+Q" },
+  // Takes an Appshot. Registered only while Appshots is on in Settings.
+  { id: "appshot", label: "Appshot", accelerator: "Control+Alt+A", needs: "appshots" },
 ];
 
 /**
@@ -269,10 +271,11 @@ const MAX_SUSPEND_MS = 15_000;
 /**
  * Registers enabled shortcuts and reports each one's state for Settings.
  * `globalShortcut`, `listApps` and `defs` are injectable for tests. `onChange` runs when
- * shortcuts come back on their own after a recording times out.
+ * shortcuts come back on their own after a recording times out. `available(def)` says whether a
+ * shortcut's feature is on (an Appshot needs Appshots); unavailable ones aren't registered.
  */
 class ShortcutManager {
-  constructor({ globalShortcut, handlers, dev = false, listApps = runningBundleIds, defs = SHORTCUTS, maxSuspendMs = MAX_SUSPEND_MS, onChange = () => {} }) {
+  constructor({ globalShortcut, handlers, dev = false, listApps = runningBundleIds, defs = SHORTCUTS, maxSuspendMs = MAX_SUSPEND_MS, onChange = () => {}, available = () => true }) {
     this.globalShortcut = globalShortcut;
     this.handlers = handlers;
     this.dev = dev;
@@ -280,6 +283,7 @@ class ShortcutManager {
     this.defs = defs;
     this.maxSuspendMs = maxSuspendMs;
     this.onChange = onChange;
+    this.available = available;
     this.config = defaultShortcutSettings({ dev, defs });
     this.registered = new Map(); // id → accelerator
     this.failed = new Map(); // id → message
@@ -298,7 +302,7 @@ class ShortcutManager {
     const used = new Map();
     for (const s of this.defs) {
       const c = this.config[s.id];
-      if (!c.enabled) continue;
+      if (!c.enabled || !this.available(s)) continue;
       if (used.has(c.accelerator)) {
         this.failed.set(s.id, `Also used by “${used.get(c.accelerator)}”.`);
         continue;
@@ -364,18 +368,20 @@ class ShortcutManager {
     const ownDefaults = this.defs.map((s) => s.accelerator);
     return this.defs.map((s) => {
       const c = this.config[s.id];
-      const state = !c.enabled ? "off" : this.failed.has(s.id) ? "failed" : this.registered.has(s.id) || this.suspended ? "active" : "failed";
+      const available = this.available(s);
+      const state = !c.enabled ? "off" : !available ? "unavailable" : this.failed.has(s.id) ? "failed" : this.registered.has(s.id) || this.suspended ? "active" : "failed";
       return {
         id: s.id,
         label: s.label,
         enabled: c.enabled,
+        needs: available ? null : (s.needs ?? null),
         accelerator: c.accelerator,
         display: displayAccelerator(c.accelerator),
         isDefault: c.accelerator === s.accelerator,
         defaultDisplay: displayAccelerator(s.accelerator),
         state,
         error: this.failed.get(s.id) ?? null,
-        conflicts: c.enabled ? knownConflicts(c.accelerator, this.running, { dev: this.dev, ownDefaults }) : [],
+        conflicts: c.enabled && available ? knownConflicts(c.accelerator, this.running, { dev: this.dev, ownDefaults }) : [],
         fallbackDisplay: s.fallback && s.fallback !== c.accelerator ? displayAccelerator(s.fallback) : null,
       };
     });
