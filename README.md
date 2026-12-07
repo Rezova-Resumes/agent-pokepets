@@ -10,14 +10,14 @@ A desktop Pokémon that watches your coding agents, modeled on ChatGPT/Codex pet
 | Claude Code outside T3 | Hooks in `~/.claude/settings.json` | The terminal app it runs in |
 | Codex outside T3 | Hooks in `~/.codex/hooks.json` (approve them once in Codex's hook settings) | The exact Codex Desktop thread, or the terminal app for CLI sessions |
 | Antigravity outside T3 | Opt-in hooks in `~/.gemini/config/hooks.json` | Antigravity, or the terminal app for CLI sessions when detected |
-| Tokens | `~/.claude/projects` and `~/.codex/sessions` transcripts | |
+| Tokens | `~/.claude/projects`, `~/.codex/sessions`, Antigravity (`~/.gemini/antigravity/brain`, `~/.gemini/antigravity-cli/brain`, `~/.t3/userdata/providers/antigravity`), and Kiro (`~/.kiro/sessions`) transcripts | |
 
 Tokens are counted the way T3 Code's usage page counts them: fresh input + cache reads + cache writes + output, with Claude's repeated content blocks and Codex's repeated or forked events removed. Only usage after the first launch counts.
 
 ## Game
 
 - Pick a starter. The pet on your desktop earns 1 XP per 25,000 tokens. Level = ∛XP, so Lv 16 ≈ 102M tokens and Lv 36 ≈ 1.17B.
-- A wild Pokémon appears and is caught every 100M tokens, from all nine generations (the 974 with PMD sprites). 1 in 20 is shiny.
+- A wild encounter is saved every 100M tokens, from all nine generations (the 974 with PMD sprites). Click **Catch** on its card to watch the catch, or **Choose** if you have multiple Pokémon to pick from. 1 in 20 is shiny.
 - The desktop pet uses Pokémon Mystery Dungeon sprites and acts out what your agents are doing: idles and glances around while they work, hops when one needs you or finishes, winces when a run fails, naps a minute after everything stops, looks at your cursor, and walks the way you drag it.
 - Level evolutions happen at their game level. Stone, trade and friendship evolutions use fixed levels (28, 34, 22). Branches like Eevee wait for you to pick. An Everstone stops evolution.
 - Thresholds are adjustable in Settings.
@@ -30,6 +30,15 @@ Tokens are counted the way T3 Code's usage page counts them: fresh input + cache
 - Near the top of the screen the cards flip below the pet.
 - Click the pet for the agent list, party and settings. Drag it anywhere; it walks in the direction you carry it and lands with a bounce. Control-Option-P hides or shows it; change or turn off the shortcut in Settings → Keyboard shortcuts.
 - Click the menu-bar Poké Ball for the same panel; right-click for the menu.
+
+## T3 Code sign-in
+
+Settings → T3 Code sign-in → Connect opens T3 Code's approval page in your browser. There you pick what Agent PokePets may do, from Read only to Full access; Approval required is the safest level that can still start threads. T3 enforces that level on every thread the app starts, so the app can't raise it. The sign-in lasts 30 days. Disconnect ends it on T3's side too.
+
+- The app only connects to T3 at the address in `~/.t3/userdata/server-runtime.json` (or `$T3CODE_HOME`), only over http on 127.0.0.1, localhost or [::1], and only if T3's sign-in metadata matches that address. The sign-in uses PKCE, a random state and T3's issuer check, on a one-time listener on 127.0.0.1.
+- The token stays in the main process. It's stored encrypted in the profile's data folder as `t3-auth.bin`, with the key in the login Keychain under the profile's app name, so the installed app and dev builds sign in separately. macOS may ask once for Keychain access after you install a new build.
+- `npm run verify:keychain` checks this against the real Keychain: dev and packaged test profiles each get their own key and can't decrypt each other's data. It never starts the installed profile and removes the Keychain items it creates.
+- Nothing polls T3 for this. Projects, threads and models are fetched when needed and cached for 10 minutes.
 
 ## Install
 
@@ -79,6 +88,8 @@ npm run release -- abort 0.2.0               # drops an unpublished prepared rel
 Releases keep the bundle id and app name, so saves and settings carry over when the new app replaces the old one in Applications. The app is ad-hoc signed and not notarized, so macOS may ask you to confirm the first launch in System Settings → Privacy & Security.
 
 Hooks: `npm run hooks:install` (add `-- --remove-agentpet` to drop AgentPet's), `npm run hooks:uninstall`. Every change backs up the file next to it as `*.pokepets-backup-<time>`.
+
+If you installed Codex hooks before Failed cards supported usage limits, run `npm run hooks:install` again to add the new hook. Review and trust it in Codex if prompted.
 
 Enable Antigravity in **Settings → Hooks → Antigravity → Install**, or run `npm run hooks:install -- --antigravity`. To remove it, use the same Settings row or run `npm run hooks:uninstall -- --antigravity`. The [Antigravity hooks](https://antigravity.google/docs/hooks/) report work, explicit agent questions, and how a turn ended. Completed cards stay until opened, dismissed, or expired. The hooks don't report other approval dialogs, whether a conversation was read, or token totals.
 

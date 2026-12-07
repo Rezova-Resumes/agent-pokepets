@@ -5,7 +5,7 @@
 // - XP: the equipped pet earns 1 XP per `tokensPerXp` tokens. Level = floor(cbrt(XP)) (the games'
 //   "medium fast" curve), so Lv 16 ≈ 102M tokens and Lv 36 ≈ 1.17B at the default 25k/XP.
 // - Encounters: one every `encounterEvery` lifetime tokens, from all generations (Pokémon with
-//   PMD sprites only). Catches are automatic; 1 in 20 is shiny.
+//   PMD sprites only). Encounters wait to be caught; 1 in 20 is shiny.
 // - Evolutions: level-based ones happen at their game level. Stone/trade/friendship evolutions
 //   use a fixed level (see scripts/build-pokedex.mjs). Branches (Eevee…) wait for your pick.
 
@@ -24,6 +24,7 @@ function initialState() {
     equippedUid: null,
     lifetimeTokens: 0,
     nextEncounterAt: null,
+    pendingEncounters: [],
     dex: { caught: [] },
     log: [],
   };
@@ -175,7 +176,7 @@ function rollEncounter(state, pokedex, rng, perks = perksFor(0), exclude = new S
 }
 
 /**
- * Credits tokens. Returns UI events: level-up, evolved, evolution-choice, encounter.
+ * Credits tokens and returns UI events for progression and newly saved encounters.
  * @param {{ tokensPerXp: number, encounterEvery: number }} settings
  */
 function addTokens(state, tokens, { pokedex, settings, rng = Math.random }) {
@@ -208,13 +209,9 @@ function addTokens(state, tokens, { pokedex, settings, rng = Math.random }) {
       options.push({ speciesId: o.species.id, name: o.species.name, level: o.level, shiny: o.shiny });
     }
     state.pendingEncounters ??= [];
-    if (options.length === 1 || state.pendingEncounters.length >= 5) {
-      events.push(catchWild(state, options[0], milestone, rng));
-    } else {
-      const id = `enc${milestone}`;
-      state.pendingEncounters.push({ id, milestone, options });
-      events.push({ type: "encounter-choice", id, options });
-    }
+    const id = `enc${milestone}`;
+    state.pendingEncounters.push({ id, milestone, options });
+    events.push({ type: "encounter-ready", id, options });
   }
   if (state.log.length > 200) state.log.splice(0, state.log.length - 200);
   const starsAfter = totalStars(state, pokedex);
@@ -232,7 +229,7 @@ function catchWild(state, o, milestone, rng) {
   return { type: "encounter", uid: wild.uid, speciesId: o.speciesId, name: o.name, level: o.level, shiny: o.shiny };
 }
 
-/** Picks one Pokémon from a pending "choose 1 of N" encounter. */
+/** Claims one of the saved options for an encounter. */
 function chooseEncounter(state, id, speciesId, { rng = Math.random } = {}) {
   const list = state.pendingEncounters ?? [];
   const i = list.findIndex((e) => e.id === id);

@@ -8,6 +8,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const { EventEmitter } = require("node:events");
+const { failureDetail } = require("./usage-limit");
 
 const T3_HOME = process.env.T3CODE_HOME || path.join(os.homedir(), ".t3");
 const DB = path.join(T3_HOME, "userdata", "statev2.sqlite");
@@ -15,35 +16,64 @@ const ENV_FILE = path.join(T3_HOME, "userdata", "environment-id");
 
 const ACTIVE = ["queued", "preparing", "starting", "running", "waiting"];
 
-function buildQuery(recentMinutes) {
+function buildQuery(recentMinutes, { hasTurnItems = true } = {}) {
   const minutes = Math.max(1, Math.floor(Number(recentMinutes) || 60));
+  const failureSelect = hasTurnItems
+    ? `,
+  (select json_object(
+      'class', json_extract(i.payload_json, '$.failure.class'),
+      'code', json_extract(i.payload_json, '$.failure.code'),
+      'message', substr(json_extract(i.payload_json, '$.failure.message'), 1, 280),
+      'retryable', json_extract(i.payload_json, '$.failure.retryable'),
+      'resetAt', json_extract(i.payload_json, '$.failure.resetAt')
+    ) from orchestration_v2_projection_turn_items i
+     where i.thread_id = l.thread_id and i.run_id = l.run_id and i.type = 'error' and i.status = 'failed'
+     order by i.updated_at desc, i.ordinal desc, i.turn_item_id desc limit 1) as failureJson`
+    : "";
   return `
 with latest as (
-  select r.* from orchestration_v2_projection_runs r
+  select r.thread_id, r.run_id, r.provider, r.provider_thread_id, r.status,
+    r.requested_at, r.completed_at, t.title, t.project_id,
+    json_extract(t.payload_json, '$.lineage.relationshipToParent') as relationship,
+    json_extract(t.payload_json, '$.lineage.parentThreadId') as parentThreadId,
+    (select count(*) from orchestration_v2_projection_runtime_requests q
+       where q.thread_id = r.thread_id and q.status != 'resolved') as pendingRequests
+  from orchestration_v2_projection_runs r
+  join orchestration_v2_projection_threads t on t.thread_id = r.thread_id
   where r.ordinal = (select max(r2.ordinal) from orchestration_v2_projection_runs r2 where r2.thread_id = r.thread_id)
-    and (r.status in (${ACTIVE.map((s) => `'${s}'`).join(",")})
-         or r.completed_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${minutes} minutes'))
+    and t.archived_at is null and t.deleted_at is null
+), classified as (
+  -- Match mapStatus: a failed run stays failed even if it still has a request.
+  select latest.*,
+    (status in (${ACTIVE.map((s) => `'${s}'`).join(",")})
+      or (status is not 'failed' and pendingRequests > 0)) as isActive
+  from latest
+), recent as (
+  select * from classified
+  where isActive is not true
+    and completed_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${minutes} minutes')
+  order by completed_at desc
+  limit 60
+), visible as (
+  select * from classified where isActive
+  union all
+  select * from recent
 )
 select l.thread_id as threadId, l.run_id as runId, l.provider, l.status,
   l.requested_at as requestedAt, l.completed_at as completedAt,
-  t.title, p.title as project, p.workspace_root as cwd,
-  json_extract(t.payload_json, '$.lineage.relationshipToParent') as relationship,
-  json_extract(t.payload_json, '$.lineage.parentThreadId') as parentThreadId,
+  l.title, p.title as project, p.workspace_root as cwd,
+  l.relationship, l.parentThreadId,
   l.provider_thread_id as providerThreadId,
   (select json_extract(e.payload_json, '$.lastVisitedAt') from orchestration_events e
      where e.aggregate_kind = 'thread' and e.stream_id = l.thread_id
        and e.event_type in ('thread.visited', 'thread.marked-unread')
      order by e.sequence desc limit 1) as lastVisitedAt,
-  (select count(*) from orchestration_v2_projection_runtime_requests q
-     where q.thread_id = l.thread_id and q.status != 'resolved') as pendingRequests,
+  l.pendingRequests,
   (select substr(json_extract(m.payload_json, '$.text'), 1, 280) from orchestration_v2_projection_messages m
-     where m.thread_id = l.thread_id and m.role = 'assistant' order by m.updated_at desc limit 1) as lastMessage
-from latest l
-join orchestration_v2_projection_threads t on t.thread_id = l.thread_id
-left join projection_projects p on p.project_id = t.project_id
-where t.archived_at is null and t.deleted_at is null
-order by coalesce(l.completed_at, l.requested_at) desc
-limit 60`;
+     where m.thread_id = l.thread_id and m.role = 'assistant' order by m.updated_at desc limit 1) as lastMessage${failureSelect}
+from visible l
+left join projection_projects p on p.project_id = l.project_id
+order by coalesce(l.completed_at, l.requested_at) desc`;
 }
 
 /** Collapses provider instance ids like "codex_518d…" to the agent name. */
@@ -57,10 +87,10 @@ function agentName(provider) {
 }
 
 function mapStatus(row) {
+  if (row.status === "failed") return "error";
   if (row.pendingRequests > 0 || row.status === "waiting") return "waiting";
   if (ACTIVE.includes(row.status)) return "working";
   if (row.status === "completed") return "ready";
-  if (row.status === "failed") return "error";
   return "stopped"; // cancelled / interrupted
 }
 
@@ -76,9 +106,24 @@ function plainText(md) {
   return text || null;
 }
 
+function parseFailure(row) {
+  if (row.failure && typeof row.failure === "object") return row.failure;
+  if (typeof row.failureJson !== "string" || !row.failureJson) return null;
+  try {
+    const parsed = JSON.parse(row.failureJson);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function toSession(row, environmentId) {
   const status = mapStatus(row);
   const finishedAt = row.completedAt ? Date.parse(row.completedAt) : null;
+  const failure = status === "error" ? parseFailure(row) : null;
+  const detail = status === "error"
+    ? (failure ? failureDetail("t3", failure) : null)
+    : plainText(row.lastMessage);
   return {
     id: `t3:${row.threadId}`,
     source: "t3",
@@ -87,7 +132,7 @@ function toSession(row, environmentId) {
     project: row.project && row.project !== "No project" ? row.project : path.basename(row.cwd || "") || "",
     cwd: row.cwd || null,
     status,
-    detail: plainText(row.lastMessage),
+    detail,
     startedAt: Date.parse(row.requestedAt) || Date.now(),
     updatedAt: Date.parse(row.completedAt || row.requestedAt) || Date.now(),
     finishedAt,
@@ -113,6 +158,7 @@ class T3Source extends EventEmitter {
     this.available = false;
     this.timer = null;
     this.inFlight = false;
+    this.hasTurnItems = true;
   }
 
   environmentId() {
@@ -142,11 +188,16 @@ class T3Source extends EventEmitter {
     const uri = `file:${this.db}?mode=ro`;
     execFile(
       "/usr/bin/sqlite3",
-      ["-readonly", "-json", "-cmd", ".timeout 1500", uri, buildQuery(this.recentMinutes)],
+      ["-readonly", "-json", "-cmd", ".timeout 1500", uri, buildQuery(this.recentMinutes, { hasTurnItems: this.hasTurnItems })],
       { timeout: 5000, maxBuffer: 4 * 1024 * 1024 },
-      (err, stdout) => {
+      (err, stdout, stderr) => {
         this.inFlight = false;
         if (err) {
+          if (this.hasTurnItems && /no such table:\s*orchestration_v2_projection_turn_items/i.test(`${err.message}\n${stderr ?? ""}`)) {
+            this.hasTurnItems = false;
+            this.poll();
+            return;
+          }
           this.emit("error", err);
           return; // keep the last good list on a transient error (e.g. database busy)
         }

@@ -14,7 +14,8 @@
     "hooks:uninstall": "node src/main/hooks-install.js uninstall",
     "dmg": "npm run package && sh scripts/make-dmg.sh",
     "install-app": "npm run package && rm -rf \"/Applications/Agent PokePets.app\" && cp -R \"dist/Agent PokePets-darwin-arm64/Agent PokePets.app\" /Applications/",
-    "package": "node scripts/package.mjs"
+    "package": "node scripts/package.mjs",
+    "verify:keychain": "npm run package && node scripts/verify-keychain.mjs"
   },
   "license": "UNLICENSED",
   "devDependencies": {

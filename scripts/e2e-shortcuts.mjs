@@ -1,4 +1,4 @@
-// End-to-end check of shortcut recording in a real (development) Electron build.
+// End-to-end checks of shortcut recording and the agent UI in a development Electron build.
 //
 //   node scripts/e2e-shortcuts.mjs
 //
@@ -89,7 +89,10 @@ const fingerprint = () => Object.fromEntries(GUARDED.map((f) => [f, fs.existsSyn
 const before = fingerprint();
 
 function launch({ customData = true } = {}) {
-  const env = { ...process.env, HOME: tmp, POKEPETS_DEBUG: "1", POKEPETS_KEEP_PANEL: "1" };
+  // T3CODE_HOME points at an empty folder, so the test app can't see or sign in to the real
+  // T3 Code. T3's own variables (a T3 terminal's MCP credentials among them) are dropped.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^T3(CODE)?_/.test(k)));
+  Object.assign(env, { HOME: tmp, T3CODE_HOME: path.join(tmp, ".t3"), POKEPETS_DEBUG: "1", POKEPETS_KEEP_PANEL: "1" });
   if (customData) env.POKEPETS_DATA_DIR = dataDir;
   else delete env.POKEPETS_DATA_DIR;
   delete env.ELECTRON_RUN_AS_NODE; // set inside T3 Code's terminals; it would make Electron run as plain Node
@@ -107,8 +110,8 @@ async function devtoolsPort(dir = dataDir) {
   return until(() => fs.existsSync(file) && Number(fs.readFileSync(file, "utf8").split("\n")[0]), "DevToolsActivePort", 15_000);
 }
 
-/** A DevTools connection to the panel page, re-found after reloads and crashes. */
-class Panel {
+/** A DevTools connection to a renderer page, re-found after reloads and crashes. */
+class Renderer {
   constructor(port) {
     this.port = port;
     this.ws = null;
@@ -116,12 +119,12 @@ class Panel {
     this.pending = new Map();
   }
 
-  async connect() {
+  async connect(page = "panel") {
     this.close();
     const target = await until(async () => {
       const list = await withTimeout(fetch(`http://127.0.0.1:${this.port}/json/list`).then((r) => r.json()), 2000, "target list");
-      return list.find((t) => t.type === "page" && t.url.endsWith("/panel.html"));
-    }, "panel target");
+      return list.find((t) => t.type === "page" && t.url.endsWith(`/${page}.html`));
+    }, `${page} target`);
     const ws = new WebSocket(target.webSocketDebuggerUrl);
     ws.onmessage = (m) => {
       const d = JSON.parse(m.data);
@@ -135,7 +138,7 @@ class Panel {
     await withTimeout(new Promise((res, rej) => ((ws.onopen = res), (ws.onerror = () => rej(new Error("websocket error"))))), 3000, "websocket open");
     this.ws = ws;
     // Wait for the preload bridge and first state.
-    await until(() => this.eval("typeof window.pokepets === 'object' && document.readyState === 'complete'"), "panel ready");
+    await until(() => this.eval("typeof window.pokepets === 'object' && document.readyState === 'complete'"), `${page} ready`);
   }
 
   send(method, params = {}, ms = CALL_TIMEOUT_MS) {
@@ -199,9 +202,91 @@ async function press(panel, init) {
 }
 
 launch();
-const panel = new Panel(await devtoolsPort());
+const panel = new Renderer(await devtoolsPort());
 await panel.connect();
 await panel.eval("window.pokepets.chooseStarter(1)");
+
+await check("Agents rows and controls keep keyboard focus across state updates and removal", async () => {
+  const result = await panel.eval(`(async () => {
+    const base = await window.pokepets.state();
+    const now = Date.now();
+    const session = (id, status) => ({ id, status, title: id, agent: "codex", startedAt: now, updatedAt: now });
+    const needsInput = session("needs-input", "waiting");
+    const working = session("working", "working");
+    const done = session("done", "ready");
+    const agentsTab = document.querySelector('[data-tab="agents"]');
+    agentsTab.click();
+    const row = (id) => document.querySelector('[data-key="session:' + id + '"]');
+    const clearButton = () => document.querySelector('[data-key="group:finished"] button');
+    const update = (...sessions) => render({ ...base, sessions });
+    try {
+      update(needsInput, working, done);
+      const waitingRow = row(needsInput.id);
+      const doneRow = row(done.id);
+      const dismiss = doneRow.querySelector(".dismiss");
+      const clear = clearButton();
+      waitingRow.focus();
+      update(needsInput, { ...working, detail: "New progress" }, done);
+      const waitingKeptFocus = row(needsInput.id) === waitingRow && document.activeElement === waitingRow;
+      const progressUpdated = row(working.id).querySelector(".detail").textContent === "New progress";
+      clear.focus();
+      update(needsInput, working, done);
+      const clearKeptFocus = clearButton() === clear && document.activeElement === clear;
+      doneRow.focus();
+      dismiss.focus();
+      const dismissReceivedFocus = document.activeElement === dismiss;
+      const alsoDone = { ...working, status: "ready" };
+      update(needsInput, alsoDone, done);
+      update(needsInput, done, alsoDone);
+      const dismissKeptFocus = row(done.id).querySelector(".dismiss") === dismiss && document.activeElement === dismiss;
+      update(needsInput, { ...done, status: "working" }, alsoDone);
+      const rowAfterDismissHidden = document.activeElement === doneRow && row(done.id) === doneRow;
+      update(needsInput, alsoDone);
+      const rowAfterRemoval = document.activeElement === row(working.id);
+      update();
+      const tabAfterRemoval = document.activeElement === agentsTab;
+      return { waitingKeptFocus, progressUpdated, clearKeptFocus, dismissReceivedFocus, dismissKeptFocus, rowAfterDismissHidden, rowAfterRemoval, tabAfterRemoval };
+    } finally {
+      render(base);
+    }
+  })()`);
+  for (const [name, passed] of Object.entries(result)) eq(passed, true, name);
+});
+
+await check("the collapsed tray shows the waiting card and flags hidden attention in amber", async () => {
+  const pet = new Renderer(await devtoolsPort());
+  await pet.connect("pet");
+  try {
+    const result = await pet.eval(`(async () => {
+      const base = await window.pokepets.state();
+      const now = Date.now();
+      const session = (id, status) => ({ id, status, title: id, agent: "codex", startedAt: now, updatedAt: now });
+      const one = session("first", "waiting");
+      const two = session("second", "waiting");
+      const working = session("work", "working");
+      const update = (...sessions) => {
+        expanded = false;
+        render({ ...base, sessions, summary: summarize(sessions), settings: { ...base.settings, tray: "always", trayMax: 1 } });
+        return Array.from(document.querySelectorAll(".card:not(.leave)"), (card) => card.dataset.id);
+      };
+      const wasExpanded = expanded;
+      try {
+        const single = update(one, working);
+        const overflow = document.getElementById("more");
+        const workingOverflow = overflow.textContent;
+        const contested = update(one, two, working);
+        return { single, workingOverflow, contested, attentionOverflow: overflow.innerText,
+          amber: overflow.style.getPropertyValue("--tone") === "var(--amber)" && !overflow.classList.contains("hidden") };
+      } finally {
+        expanded = wasExpanded;
+        render(base);
+      }
+    })()`);
+    eq(result, { single: ["first"], workingOverflow: "+1 more", contested: ["first"], attentionOverflow: "+2 more · Needs you", amber: true }, "one-card tray");
+  } finally {
+    pet.close();
+  }
+});
 
 await check("development build starts with shortcuts off", async () => {
   const s = await shortcut(panel);
@@ -286,6 +371,18 @@ await check("a throwaway run keeps its hook dir inside its data dir and refuses 
   if (!/installed app/.test(err)) throw new Error(`install-hooks: ${err}`);
 });
 
+await check("T3 sign-in starts signed out, is in Settings, and can't reach a T3 outside the test", async () => {
+  const st = await panel.eval("window.pokepets.state()");
+  eq(st.t3Connection.status, "signed-out", "status");
+  eq(JSON.stringify(st).includes("token\":"), false, "no token field in state");
+  const row = await panel.eval(`(async () => { document.querySelector("[data-tab=settings]").click(); await new Promise(r => setTimeout(r, 300)); return document.querySelector("#t3-connection")?.innerText ?? ""; })()`);
+  if (!/Connect T3 Code/.test(row)) throw new Error(`settings row: ${row}`);
+  const err = await panel.eval("window.pokepets.t3Connect().then(() => 'connected', (e) => e.message)");
+  if (!/isn't running/.test(err)) throw new Error(`connect: ${err}`);
+  eq((await panel.eval("window.pokepets.state()")).t3Connection.status, "error", "status after a failed connect");
+  eq(fs.existsSync(path.join(dataDir, "t3-auth.bin")), false, "no credentials stored");
+});
+
 panel.close();
 await stopOwned(child);
 const devData = path.join(tmp, "Library/Application Support/Agent PokePets Dev");
@@ -293,7 +390,7 @@ const devData = path.join(tmp, "Library/Application Support/Agent PokePets Dev")
 fs.mkdirSync(devData, { recursive: true });
 fs.writeFileSync(path.join(devData, "settings.json"), JSON.stringify({ launchAtLogin: true, settingsVersion: 3 }));
 launch({ customData: false });
-const devPanel = new Panel(await devtoolsPort(devData));
+const devPanel = new Renderer(await devtoolsPort(devData));
 await devPanel.connect();
 
 await check("npm start defaults: separate name, data dir, hook dir and port", async () => {
