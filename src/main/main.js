@@ -512,6 +512,8 @@ function composerAnchor() {
 }
 
 function applyPetLayout(anchor = settings().petAnchor) {
+  // Mid-drag the window follows the cursor; the drop lays it out again.
+  if (drag) return petLayout;
   return swapPetLayout(currentPetLayout(anchor));
 }
 
@@ -579,10 +581,16 @@ function createPet() {
   if (HEADLESS) petWin.setOpacity(0);
   petWin.loadFile(path.join(RENDERER, "pet.html"));
   petWin.webContents.on("did-finish-load", () => petWin?.webContents.send("pet-layout", petLayout));
+  petWin.webContents.on("did-start-loading", abortDrag);
+  petWin.webContents.on("render-process-gone", abortDrag);
   petWin.once("ready-to-show", () => {
     if (settings().petVisible) petWin.showInactive();
   });
-  petWin.on("closed", () => (petWin = null));
+  petWin.on("hide", abortDrag);
+  petWin.on("closed", () => {
+    petWin = null;
+    abortDrag();
+  });
 }
 
 function createPanel() {
@@ -1011,9 +1019,13 @@ const cursorPoint = () => debugCursor ?? screen.getCursorScreenPoint();
 function dragTick() {
   if (!drag || !petWin) return;
   const c = cursorPoint();
-  const dx = c.x - drag.cx;
-  const dy = c.y - drag.cy;
-  if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+  if (!drag.moved && Math.hypot(c.x - drag.cx, c.y - drag.cy) < 4) return;
+  // Keep the pet on screen: it stops at the edge of the work area instead of following the
+  // cursor under the Dock or off the bottom of the display.
+  const a = screen.getDisplayNearestPoint(c).workArea;
+  const { stage } = petLayout;
+  const dx = clamp(drag.anchor.x + c.x - drag.cx, a.x + stage / 2, a.x + a.width - stage / 2) - drag.anchor.x;
+  const dy = clamp(drag.anchor.y + c.y - drag.cy, a.y + stage + PET_PAD, a.y + a.height) - drag.anchor.y;
   if (!drag.moved) {
     drag.moved = true;
     petWin.webContents.send("pet-drag", { phase: "start" });
@@ -1024,11 +1036,10 @@ function dragTick() {
   drag.dx = dx;
   drag.dy = dy;
   if (!pendingSwap) {
-    const area = screen.getDisplayNearestPoint(c).workArea;
     const wy = drag.wy + dy;
     // Near the top the window can't rise past the menu bar, so flip the cards below the pet
     // now (hidden for a frame or two) rather than letting the pet stall.
-    if (petLayout.placement === "above" && wy < area.y) {
+    if (petLayout.placement === "above" && wy < a.y) {
       const layout = computePetLayout({ x: drag.anchor.x + dx, y: drag.anchor.y + dy });
       if (layout.placement === "below") {
         drag.wx = layout.bounds.x - dx;
@@ -1070,6 +1081,19 @@ function endDrag(what) {
   petWin.webContents.send("pet-drag", { phase: "cancel" });
   if (what?.sessionId) openSession(String(what.sessionId)).catch(() => {}); // the error is in state
   else togglePanel();
+}
+
+/**
+ * Ends a drag the renderer can no longer finish (the window hides, reloads or crashes, so its
+ * pointerup never comes). A pet that was moved is dropped where it is; a press is dropped
+ * without counting as a click.
+ */
+function abortDrag() {
+  if (!drag) return;
+  if (drag.moved) return endDrag();
+  clearInterval(drag.timer);
+  drag = null;
+  petWin?.webContents.send("pet-drag", { phase: "cancel" });
 }
 
 function applySettings(patch) {
