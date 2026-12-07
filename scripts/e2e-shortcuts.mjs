@@ -253,6 +253,34 @@ await check("Agents rows and controls keep keyboard focus across state updates a
   for (const [name, passed] of Object.entries(result)) eq(passed, true, name);
 });
 
+await check("a failed handoff keeps the finished row visible until dismissed", async () => {
+  const sessionId = "missing-destination";
+  const id = `claude:${sessionId}`;
+  const hookDir = path.join(dataDir, "app-dir");
+  const port = Number(fs.readFileSync(path.join(hookDir, "port"), "utf8"));
+  const token = fs.readFileSync(path.join(hookDir, "token"), "utf8").trim();
+  const response = await withTimeout(fetch(`http://127.0.0.1:${port}/hook?agent=claude`, {
+    method: "POST",
+    headers: { "x-pokepets-token": token },
+    body: JSON.stringify({ hook_event_name: "Stop", session_id: sessionId }),
+  }), 2000, "fixture hook request");
+  eq(response.status, 204, "hook accepted");
+
+  const selector = JSON.stringify(`[data-key="session:${id}"]`);
+  const row = `document.querySelector(${selector})`;
+  await until(() => panel.eval(`${row}?.dataset.status === "ready"`), "finished row");
+  await panel.eval(`${row}.click()`);
+  await until(() => panel.eval(`!document.getElementById("session-open-error").hidden &&
+    document.getElementById("session-open-error").textContent === "No session destination available."`), "handoff error");
+  eq(await panel.eval(`${row}?.dataset.status`), "ready", "finished row retained");
+  await panel.eval(`${row}.querySelector(".dismiss").click()`);
+  await until(() => panel.eval(`!${row} && document.getElementById("session-open-error").hidden`), "dismiss clears row and error");
+  const missing = await panel.eval(`window.pokepets.openSession(${JSON.stringify(id)})
+    .then(() => null, (err) => err.message)`);
+  if (!missing?.includes("no longer available")) throw new Error(`open missing session: ${missing}`);
+  eq((await panel.eval("window.pokepets.state()")).sessionOpenError, null, "missing session has no stale banner");
+});
+
 await check("the collapsed tray shows the waiting card and flags hidden attention in amber", async () => {
   const pet = new Renderer(await devtoolsPort());
   await pet.connect("pet");
@@ -283,6 +311,37 @@ await check("the collapsed tray shows the waiting card and flags hidden attentio
       }
     })()`);
     eq(result, { single: ["first"], workingOverflow: "+1 more", contested: ["first"], attentionOverflow: "+2 more · Needs you", amber: true }, "one-card tray");
+  } finally {
+    pet.close();
+  }
+});
+
+await check("a successful sprite retry releases an interrupted one-shot animation", async () => {
+  const pet = new Renderer(await devtoolsPort());
+  await pet.connect("pet");
+  try {
+    const result = await pet.eval(`(async () => {
+      const previous = { setSpecies: actor.setSpecies, retryAt: actor.retryAt, spriteLoad, oneShot, wasSleeping };
+      let attempts = 0;
+      try {
+        actor.setSpecies = async () => ++attempts === 1 ? null : { w: 10, h: 10 };
+        actor.retryAt = 0;
+        spriteLoad = null;
+        oneShot = true;
+        wasSleeping = false;
+        await loadPetSprite(1, false);
+        const preservedOnFailure = oneShot;
+        await loadPetSprite(1, false);
+        return { preservedOnFailure, releasedOnSuccess: !oneShot, attempts };
+      } finally {
+        actor.setSpecies = previous.setSpecies;
+        actor.retryAt = previous.retryAt;
+        spriteLoad = previous.spriteLoad;
+        oneShot = previous.oneShot;
+        wasSleeping = previous.wasSleeping;
+      }
+    })()`);
+    eq(result, { preservedOnFailure: true, releasedOnSuccess: true, attempts: 2 }, "sprite retry");
   } finally {
     pet.close();
   }

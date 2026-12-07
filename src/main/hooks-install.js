@@ -105,6 +105,20 @@ function readJson(file) {
   }
 }
 
+const isObject = (value) => value && typeof value === "object" && !Array.isArray(value);
+
+function readHookConfig({ file, events }) {
+  const config = readJson(file);
+  if (!isObject(config) || (config.hooks != null && !isObject(config.hooks))) {
+    throw new Error(`Expected a JSON object for the settings and hooks in ${file}.`);
+  }
+  for (const event of events) {
+    if (config.hooks?.[event] != null && !Array.isArray(config.hooks[event])) {
+      throw new Error(`Expected an array for the ${event} hooks in ${file}.`);
+    }
+  }
+  return config;
+}
 function writeJsonWithBackup(file, data) {
   if (fs.existsSync(file)) {
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -156,7 +170,7 @@ function withoutOurHooks(config) {
 /** Lists the hook commands in a Claude-style `hooks` object. */
 function hookCommands(config) {
   return Object.values(config.hooks ?? {}).flatMap((groups) =>
-    (Array.isArray(groups) ? groups : []).flatMap((g) => (g?.hooks ?? []).map((h) => String(h?.command ?? ""))),
+    (Array.isArray(groups) ? groups : []).flatMap((g) => (Array.isArray(g?.hooks) ? g.hooks : []).map((h) => String(h?.command ?? ""))),
   );
 }
 
@@ -167,6 +181,7 @@ function claudeStyle(agent, label, tier, detectDir) {
     tier,
     file: TARGETS[agent].file,
     detectDir,
+    read: () => readHookConfig(TARGETS[agent]),
     apply: (config, opts) => withOurHooks(config, agent, opts),
     remove: withoutOurHooks,
     inspect: (config) => {
@@ -204,16 +219,18 @@ function providerFor(id) {
 
 function readConfig(file) {
   const config = readJson(file);
-  if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error(`${file} must contain a JSON object.`);
+  if (!isObject(config)) throw new Error(`${file} must contain a JSON object.`);
   return config;
 }
+
+const readProviderConfig = (p) => (p.read ? p.read() : readConfig(p.file));
 
 function status() {
   const result = {};
   for (const [id, p] of Object.entries(PROVIDERS)) {
     const base = { label: p.label, tier: p.tier, file: p.file, detected: fs.existsSync(p.detectDir) };
     try {
-      result[id] = { ...base, ...p.inspect(readConfig(p.file)) };
+      result[id] = { ...base, ...p.inspect(readProviderConfig(p)) };
     } catch (err) {
       result[id] = { ...base, installed: false, error: err.message };
     }
@@ -225,11 +242,14 @@ function status() {
 function install({ provider, removeAgentPet = false } = {}) {
   const ids = provider ? [provider] : CORE;
   const providers = ids.map(providerFor);
+  // Check every target file before installing into any of them.
+  const changes = providers.map((p) => {
+    const before = readProviderConfig(p);
+    return { file: p.file, before, after: p.apply(before, { removeAgentPet }) };
+  });
   ensureAppDir();
-  for (const p of providers) {
-    const before = readConfig(p.file);
-    const after = p.apply(before, { removeAgentPet });
-    if (JSON.stringify(before) !== JSON.stringify(after)) writeJsonWithBackup(p.file, after);
+  for (const { file, before, after } of changes) {
+    if (JSON.stringify(before) !== JSON.stringify(after)) writeJsonWithBackup(file, after);
   }
   return status();
 }
@@ -237,11 +257,15 @@ function install({ provider, removeAgentPet = false } = {}) {
 /** Removes one provider's hooks, or every core provider's when `provider` is omitted. */
 function uninstall({ provider } = {}) {
   const ids = provider ? [provider] : CORE;
-  for (const p of ids.map(providerFor)) {
-    if (!fs.existsSync(p.file)) continue;
-    const before = readConfig(p.file);
-    const after = p.remove(before);
-    if (JSON.stringify(before) !== JSON.stringify(after)) writeJsonWithBackup(p.file, after);
+  const changes = ids
+    .map(providerFor)
+    .filter((p) => fs.existsSync(p.file))
+    .map((p) => {
+      const before = readProviderConfig(p);
+      return { file: p.file, before, after: p.remove(before) };
+    });
+  for (const { file, before, after } of changes) {
+    if (JSON.stringify(before) !== JSON.stringify(after)) writeJsonWithBackup(file, after);
   }
   return status();
 }
