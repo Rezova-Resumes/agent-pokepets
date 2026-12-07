@@ -20,6 +20,7 @@ let flash = null; // a short confirmation after sending
 let advanced = false;
 // Images in this Quick Chat. Kept only in this page until you send; dropped when it closes.
 let images = []; // { key, name, type, size, bytes: Uint8Array, url }
+let generation = 0; // bumped when Quick Chat closes or opens; older sends' results are ignored
 let confirmState = null; // { token, text } while images to a thread wait for your yes
 let imageKey = 0;
 const sel = { projectId: null, threadId: null, providerInstanceId: null, model: null, options: {}, runtimeMode: null };
@@ -654,6 +655,8 @@ async function submit(confirmed) {
   const t = thread();
   const m = model();
   const pics = images.map((i) => ({ name: i.name, bytes: i.bytes }));
+  const gen = generation;
+  const sentText = prompt.value;
   const choice = t
     ? { prompt: prompt.value, projectId: sel.projectId, threadId: t.id, images: pics, ...(confirmed ? { confirmed } : {}) }
     : { prompt: prompt.value, projectId: sel.projectId, providerInstanceId: sel.providerInstanceId, model: sel.model, options: Object.fromEntries(Object.entries(sel.options).filter(([id]) => [m?.effort, ...(m?.others ?? [])].some((o) => o?.id === id))), runtimeMode: sel.runtimeMode, images: pics };
@@ -664,11 +667,21 @@ async function submit(confirmed) {
     res = { ok: false, error: err.message };
   }
   sending = false;
+  if (gen !== generation) {
+    // Quick Chat closed (and maybe reopened) meanwhile. Its images are gone, so a question or
+    // error from then no longer applies; a message that went through clears its text.
+    if (res.ok && prompt.value === sentText) {
+      prompt.value = "";
+      qc.setDraft("");
+    }
+    render();
+    return;
+  }
   if (res.confirm) {
     const c = res.confirm;
     const what = c.images === 1 ? "this image" : `these ${c.images} images`;
     const lines = [
-      ...(c.changed ? [c.steers ? `“${c.thread}” started running while the images uploaded. Nothing has been sent yet.` : `“${c.thread}” changed while the images uploaded. Nothing has been sent yet.`] : []),
+      ...(c.changed ? [c.steers ? `“${c.thread}” started running since you confirmed. Nothing has been sent yet.` : `“${c.thread}” changed since you confirmed. Nothing has been sent yet.`] : []),
       c.steers ? `“${c.thread}” is running. T3 sends ${what} to it right away, which steers the agent mid-turn.` : `T3 sends ${what} to “${c.thread}” right away. If it starts running before then, the agent is steered.`,
       c.maybeSent ? "The last try may already have arrived, and this can't be checked first, so it may appear twice." : "This can't be retried safely if the connection drops.",
     ];
@@ -779,12 +792,14 @@ qc.onPlace(({ side, pointer }) => {
   if (pointer != null) $("card").style.setProperty("--pointer", `${pointer}px`);
 });
 qc.onHidden(() => {
+  generation++;
   // Images never outlive a closed Quick Chat. The draft text stays.
   clearImages();
   confirmState = null;
   render();
 });
 qc.onOpen(() => {
+  generation++;
   showError(null);
   clearImages();
   confirmState = null;

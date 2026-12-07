@@ -206,6 +206,7 @@ test("images to an existing thread need an explicit yes, worded for a running ag
     const stale = await s.qc.submit({ ...choice, confirmed: ask.confirm.token });
     assert.ok(stale.confirm, "the thread's state changed, so it asks again");
     assert.equal(stale.confirm.steers, false);
+    assert.equal(stale.confirm.changed, true, "and says it changed since the yes");
     const ok = await s.qc.submit({ ...choice, confirmed: stale.confirm.token });
     assert.equal(ok.ok, true, ok.error);
     assert.equal(s.st.attachmentSends, 1);
@@ -434,7 +435,7 @@ test("a sign-in change during the uploads sends nothing", async () => {
     };
     const r = await s.qc.submit(launchChoice([{ name: "a.png", bytes: PNG(900) }]));
     assert.equal(r.ok, false);
-    assert.match(r.error, /sign-in changed while uploading, so nothing was sent/);
+    assert.match(r.error, /sign-in changed while sending, so nothing was sent/);
     assert.equal(s.st.launchCount, 0);
   } finally {
     await s.done();
@@ -452,6 +453,109 @@ test("closing Quick Chat forgets upload references", async () => {
     assert.equal((await s.qc.submit(choice)).ok, true);
     assert.equal(s.st.uploadPosts.length, 2);
     assert.equal(s.st.launchCount, 1, "the request id still prevents a second agent");
+  } finally {
+    await s.done();
+  }
+});
+
+test("a sign-in change during the recheck sends nothing: old uploads never go out on a new sign-in", async () => {
+  const s = await setup();
+  try {
+    const choice = threadChoice();
+    const ask = await s.qc.submit(choice);
+    let lists = 0;
+    s.st.hooks.beforeTool = (name) => {
+      if (name === "t3_thread_list" && ++lists === 2) s.conn.cred = { ...s.conn.cred }; // a new sign-in mid-recheck
+    };
+    const r = await s.qc.submit({ ...choice, confirmed: ask.confirm.token });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /sign-in changed while sending, so nothing was sent/);
+    assert.equal(s.st.attachmentSends, 0);
+  } finally {
+    await s.done();
+  }
+});
+
+test("connection.call refuses a call meant for another sign-in", async () => {
+  const s = await setup();
+  try {
+    const key = s.conn.sessionKey();
+    s.conn.cred = { ...s.conn.cred };
+    await assert.rejects(s.conn.call("t3_thread_send_attachments", { threadId: "t1", attachments: [] }, { sessionKey: key }), { code: "session_changed" });
+    assert.equal(s.st.attachmentSends, 0);
+  } finally {
+    await s.done();
+  }
+});
+
+test("closing Quick Chat mid-send stops a send with images before it reaches T3", async () => {
+  const s = await setup();
+  try {
+    s.st.hooks.beforeTool = (name) => {
+      if (name === "t3_attachment_prepare_upload") s.qc.discardImages(); // Escape while uploading
+    };
+    const r = await s.qc.submit(launchChoice([{ name: "a.png", bytes: PNG(1100) }]));
+    assert.equal(r.ok, false);
+    assert.match(r.error, /Quick Chat closed, so nothing was sent/);
+    assert.equal(s.st.launchCount, 0);
+    assert.equal(s.qc.uploaded.size, 0, "nothing it uploaded is kept");
+    // Text-only sends aren't affected by closing.
+    s.st.hooks.beforeTool = (name) => {
+      if (name === "t3_thread_launch") s.qc.discardImages();
+    };
+    assert.equal((await s.qc.submit(launchChoice(undefined, "Just text"))).ok, true);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a lookup failure before anything is sent says nothing was sent, without a duplicate promise", async () => {
+  const s = await setup();
+  try {
+    s.st.tools.t3_thread_list = () => {
+      throw new Error("database busy");
+    };
+    const r = await s.qc.submit(threadChoice());
+    assert.equal(r.ok, false);
+    assert.match(r.error, /^Nothing was sent\./);
+    assert.doesNotMatch(r.error, /twice/);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a yes without images isn't a yes: nothing is sent", async () => {
+  const s = await setup();
+  try {
+    const ask = await s.qc.submit(threadChoice());
+    const r = await s.qc.submit({ prompt: "Also this", projectId: "p1", threadId: "t1", images: [], confirmed: ask.confirm.token });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /images were removed/);
+    assert.equal(calls(s.st, "t3_thread_send").length, 0);
+    assert.equal(s.st.attachmentSends, 0);
+  } finally {
+    await s.done();
+  }
+});
+
+test("after an unclear attachment send, a confirmed retry uploads afresh instead of reusing claimed uploads", async () => {
+  const s = await setup();
+  try {
+    const choice = threadChoice();
+    const ask = await s.qc.submit(choice);
+    s.conn.client.timeoutMs = 150;
+    s.st.hooks.beforeTool = (name) => name === "t3_thread_send_attachments" && new Promise((r) => setTimeout(r, 400));
+    assert.equal((await s.qc.submit({ ...choice, confirmed: ask.confirm.token })).ok, false);
+    await new Promise((r) => setTimeout(r, 500));
+    s.st.hooks.beforeTool = null;
+    s.conn.client.timeoutMs = 15_000;
+    assert.equal(s.qc.uploaded.size, 0);
+    const again = await s.qc.submit({ ...choice, confirmed: ask.confirm.token });
+    const ok = await s.qc.submit({ ...choice, confirmed: again.confirm.token });
+    assert.equal(ok.ok, true, ok.error);
+    assert.equal(s.st.uploadPosts.length, 2, "uploaded again");
+    const [a, b] = calls(s.st, "t3_thread_send_attachments").map((c) => c.arguments.attachments[0].id);
+    assert.notEqual(a, b);
   } finally {
     await s.done();
   }

@@ -14,9 +14,11 @@
 //
 // Images are checked here, then uploaded only when you press Send, each once: an image that
 // uploaded but whose message didn't go through is reused on the next try of the same message,
-// to the same target, on the same T3 sign-in, instead of uploaded again. Those references are
-// forgotten when Quick Chat closes, the message changes or the sign-in does. A new thread with
-// images is as safe to retry as one without (same request id).
+// to the same target, on the same T3 sign-in, instead of uploaded again; a different message,
+// target or sign-in never sees them. They're dropped when Quick Chat closes, after an unclear
+// send to a thread, and after 12 hours. Closing Quick Chat mid-send stops a send with images
+// before it reaches T3. A new thread with images is as safe to retry as one without (same
+// request id).
 // Images to an existing thread use T3's attachment send, which steers a running agent and can't
 // be deduplicated, so it needs an explicit confirmation each time, and again after an unclear
 // outcome. The thread is looked up again right before that send, after the uploads, and if its
@@ -27,6 +29,12 @@ const model = require("./model");
 const { validateImages, AttachmentError } = require("./attachments");
 const { McpNotExecutedError, McpAuthError, McpToolError, McpProtocolError } = require("../t3/mcp");
 const { T3Unavailable, T3Untrusted } = require("../t3/server");
+const { SessionChanged } = require("../t3/connection");
+
+/** The sign-in changed or ended mid-send. Nothing was sent: its uploads belong to the old one. */
+function sessionChanged(connection) {
+  return connection.sessionKey() ? { ok: false, error: "The T3 Code sign-in changed while sending, so nothing was sent. Press Send to try again.", retrySafe: true } : { ok: false, error: "Signed out of T3 Code, so nothing was sent. Connect again in Settings.", retrySafe: false };
+}
 
 const RECENT_PROJECTS = 8;
 const RESEND_GUARD_MS = 10_000;
@@ -53,6 +61,7 @@ class QuickChat {
     this.uploaded = new Map(); // session|fingerprint|sha256 → { ref, at }: uploads whose message hasn't gone through
     this.maybeSent = new Set(); // fingerprints of image sends to a thread whose outcome is unknown
     this.lastSent = null; // { fingerprint, at }
+    this.closedCount = 0; // bumped when Quick Chat closes, so a send with images in flight stops
   }
 
   setDraft(text) {
@@ -122,7 +131,8 @@ class QuickChat {
 
   /** Quick Chat closed: its images are gone, so are their upload references. */
   discardImages() {
-    if (!this.sending) this.uploaded.clear();
+    this.closedCount++;
+    this.uploaded.clear();
   }
 
   /**
@@ -133,6 +143,8 @@ class QuickChat {
    */
   async submit(choice) {
     if (this.sending) return { ok: false, error: "Already sending.", retrySafe: false };
+    // A yes is only ever given for images; without them it isn't the message that was confirmed.
+    if (choice?.confirmed && !(Array.isArray(choice.images) && choice.images.length)) return { ok: false, error: "The images were removed. Check the message and press Send again.", retrySafe: true };
     let images;
     try {
       images = validateImages(choice?.images);
@@ -145,31 +157,44 @@ class QuickChat {
       return { ok: false, error: "That was just sent.", retrySafe: false };
     }
     this.sending = true;
+    const closedAt = this.closedCount;
+    // Closing Quick Chat discards its images, so a send that carries them stops before reaching T3.
+    const closed = () => images.length > 0 && this.closedCount !== closedAt;
+    const closedResult = { ok: false, error: "Quick Chat closed, so nothing was sent.", retrySafe: true };
     try {
       const access = this.connection.view().access;
       const toThread = Boolean(choice?.threadId) && choice.projectId !== model.SCRATCH_ID;
-      const [projects, caps, threads] = await Promise.all([
-        this.connection.projects(),
-        this.connection.capabilities(),
-        // Fresh for images to a thread, so the "it's running" warning is current.
-        toThread ? this.connection.threads({ projectId: choice.projectId, refresh: images.length > 0 }) : null,
-      ]);
+      let projects, caps, threads;
+      try {
+        [projects, caps, threads] = await Promise.all([
+          this.connection.projects(),
+          this.connection.capabilities(),
+          // Fresh for images to a thread, so the "it's running" warning is current.
+          toThread ? this.connection.threads({ projectId: choice.projectId, refresh: images.length > 0 }) : null,
+        ]);
+      } catch (err) {
+        return { ok: false, error: `Nothing was sent. ${describe(err, { phase: "check" })}`, retrySafe: true };
+      }
       const clientRequestId = this.#requestIdFor(fp);
       const placeholders = images.map((i) => ({ type: "image", id: "pending", name: i.name, mimeType: i.mimeType, sizeBytes: i.sizeBytes }));
       // Check everything before uploading anything.
       const plan = model.buildSubmission({ choice, access, caps, projects: projects?.projects, threads, clientRequestId, attachments: placeholders });
       const askFor = (p, extra = {}) => ({ ok: false, retrySafe: false, confirm: { token: this.#confirmToken(fp, p), thread: p.summary.thread, steers: p.summary.steers, maybeSent: this.maybeSent.has(fp), images: images.length, ...extra } });
-      if (plan.tool === "t3_thread_send_attachments" && choice.confirmed !== this.#confirmToken(fp, plan)) return askFor(plan);
+      // A stale yes (the thread changed between the question and the click) asks again, saying so.
+      if (plan.tool === "t3_thread_send_attachments" && choice.confirmed !== this.#confirmToken(fp, plan)) return askFor(plan, choice.confirmed ? { changed: true } : {});
 
       const session = this.connection.sessionKey();
       let refs;
       try {
         refs = await this.#uploadAll(images, session, fp);
       } catch (err) {
+        if (closed()) return closedResult;
+        if (err instanceof SessionChanged) return sessionChanged(this.connection);
         return { ok: false, error: describe(err, { phase: "upload" }), retrySafe: true };
       }
+      if (closed()) return closedResult;
       // The sign-in changed during the uploads: those ids belong to the old one.
-      if (this.connection.sessionKey() !== session) return { ok: false, error: "The T3 Code sign-in changed while uploading, so nothing was sent. Press Send to try again.", retrySafe: true };
+      if (this.connection.sessionKey() !== session) return sessionChanged(this.connection);
       // Uploads can take a while. Look at the thread again right before the send, and if it
       // started or stopped running, or anything else the yes covered changed, ask again.
       let fresh = threads;
@@ -185,15 +210,24 @@ class QuickChat {
         const now = { tool, summary };
         if (choice.confirmed !== this.#confirmToken(fp, now)) return askFor(now, { changed: true });
       }
+      // Checked again with no await before the call: the window may have closed, or the sign-in
+      // changed, during the recheck. connection.call checks the sign-in once more after it has a client.
+      if (closed()) return closedResult;
+      if (this.connection.sessionKey() !== session) return sessionChanged(this.connection);
       // Recorded before the call, so any outcome short of success keeps it.
       if (retryable) this.uncertain.set(fp, { clientRequestId, at: this.now() });
       let result;
       try {
         // Resent only if T3 confirms it didn't run, and only with a request id.
-        result = await this.connection.call(tool, args, { resendIfNotExecuted: retryable });
+        result = await this.connection.call(tool, args, { resendIfNotExecuted: retryable, ...(refs.length ? { sessionKey: session } : {}) });
       } catch (err) {
-        // No request id for T3's attachment send: a retry might send it twice, so it's flagged.
-        if (!retryable && !(err instanceof McpNotExecutedError)) this.maybeSent.add(fp);
+        if (err instanceof SessionChanged) return sessionChanged(this.connection);
+        if (!retryable && !(err instanceof McpNotExecutedError)) {
+          // No request id for T3's attachment send: a retry might send it twice, so it's flagged.
+          this.maybeSent.add(fp);
+          // If it did arrive, T3 has claimed these uploads; a retry uploads afresh.
+          for (const d of digests) this.uploaded.delete(`${session}|${fp}|${d}`);
+        }
         return { ok: false, error: describe(err, { retryable }), retrySafe: retryable };
       }
       this.uncertain.delete(fp);
@@ -201,16 +235,22 @@ class QuickChat {
       for (const d of digests) this.uploaded.delete(`${session}|${fp}|${d}`); // T3 has claimed them now
       this.lastSent = { fingerprint: fp, at: this.now() };
       this.draft = "";
-      this.remember({ ...choice, options: choice.threadId ? undefined : choice.options });
-      const m = this.#memory();
-      if (summary.projectId !== model.SCRATCH_ID) this.memory.set({ ...m, recentProjects: [summary.projectId, ...m.recentProjects.filter((id) => id !== summary.projectId)].slice(0, RECENT_PROJECTS) });
-      this.connection.cache.delete(`threads:${summary.projectId}`);
-      this.onSent({ summary, result });
+      // It was sent: nothing after this may turn it into an error that invites sending it again.
+      try {
+        this.remember({ ...choice, options: choice.threadId ? undefined : choice.options });
+        const m = this.#memory();
+        if (summary.projectId !== model.SCRATCH_ID) this.memory.set({ ...m, recentProjects: [summary.projectId, ...m.recentProjects.filter((id) => id !== summary.projectId)].slice(0, RECENT_PROJECTS) });
+        this.connection.cache.delete(`threads:${summary.projectId}`);
+        this.onSent({ summary, result });
+      } catch (err) {
+        console.error("[quick chat] after sending:", err?.message);
+      }
       return { ok: true, summary, result: { threadId: result?.threadId ?? summary.threadId, delivery: result?.delivery ?? null } };
     } catch (err) {
       return { ok: false, error: describe(err), retrySafe: !(err instanceof model.QuickChatError) };
     } finally {
       this.sending = false;
+      if (this.closedCount !== closedAt) this.uploaded.clear(); // closed mid-send: drop what it uploaded
     }
   }
 
