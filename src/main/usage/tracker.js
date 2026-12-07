@@ -22,14 +22,14 @@ const CHUNK = 4 * 1024 * 1024;
 const DEDUPE_RETENTION_MS = 14 * 24 * 3600 * 1000;
 const DAY_RETENTION = 45;
 
-function defaultRoots(home, env) {
-  const claudeHome = env.CLAUDE_CONFIG_DIR?.trim() || path.join(home, ".claude");
+function defaultRoots(home, claudeConfigDir, t3Dir) {
+  const claudeHome = claudeConfigDir?.trim() || path.join(home, ".claude");
   return [
     { provider: "claude", dir: path.join(claudeHome, "projects") },
     { provider: "codex", dir: path.join(home, ".codex", "sessions") },
     { provider: "antigravity", dir: path.join(home, ".gemini", "antigravity", "brain") },
     { provider: "antigravity", dir: path.join(home, ".gemini", "antigravity-cli", "brain") },
-    { provider: "antigravity", dir: path.join(t3Home(env, home), "userdata", "providers", "antigravity"), layout: "t3-acp" },
+    { provider: "antigravity", dir: path.join(t3Dir, "userdata", "providers", "antigravity"), layout: "t3-acp" },
     { provider: "kiro", dir: path.join(home, ".kiro", "sessions") },
   ];
 }
@@ -160,8 +160,9 @@ class UsageTracker extends EventEmitter {
   constructor(store, { roots, home = os.homedir(), env = process.env, now = Date.now, applyCredit } = {}) {
     super();
     this.store = store;
-    this.roots = roots ?? defaultRoots(home, env);
-    this.t3CodexDir = roots ? null : path.join(t3Home(env, home), "userdata", "providers", "codex");
+    const t3Dir = t3Home({ T3CODE_HOME: env.T3CODE_HOME?.trim() }, home);
+    this.roots = roots ?? defaultRoots(home, env.CLAUDE_CONFIG_DIR, t3Dir);
+    this.t3CodexDir = roots ? null : path.join(t3Dir, "userdata", "providers", "codex");
     this.now = now;
     this.applyCredit = applyCredit;
     const d = store.data;

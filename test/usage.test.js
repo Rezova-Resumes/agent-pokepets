@@ -323,13 +323,14 @@ function assertGameplay(store, tokens, encounters) {
 }
 
 test("tracker discovers only T3 Codex rollout files in the default or configured home", async (t) => {
-  for (const override of [false, true]) {
-    await t.test(override ? "T3CODE_HOME" : "default T3 home", async (t) => {
+  for (const [label, mode] of [["default home", "missing"], ["T3CODE_HOME", "configured"], ["blank T3CODE_HOME", "blank"]]) {
+    await t.test(label, async (t) => {
       const home = tmpDir(t);
       const ts = Date.now() - 2000;
       const defaultHome = path.join(home, ".t3");
-      const t3Home = override ? path.join(home, "custom-t3") : defaultHome;
-      const env = override ? { T3CODE_HOME: t3Home } : {};
+      const configured = mode === "configured";
+      const t3Home = configured ? path.join(home, "custom-t3") : defaultHome;
+      const env = { T3CODE_HOME: configured ? ` ${t3Home} ` : mode === "blank" ? "  " : undefined };
       const { tracker, store, gameStore, errors } = openTracker(home, { home, env, now: () => ts });
       const watch = t.mock.method(fs, "watch", () => ({ on() {}, close() {} }));
       await tracker.start({ pollMs: 60_000 });
@@ -339,7 +340,7 @@ test("tracker discovers only T3 Codex rollout files in the default or configured
       writeTranscript(path.join(sessions, "log.jsonl"), rollout(ts, "unrelated-file"));
       writeTranscript(path.join(path.dirname(sessions), "archived_sessions", "rollout-archived.jsonl"), rollout(ts, "archived"));
       writeTranscript(path.join(t3Home, "userdata", "providers", "other", "fixture", "shadow", "sessions", "rollout-other.jsonl"), rollout(ts, "other"));
-      if (override) writeTranscript(path.join(t3SessionDir(defaultHome), "rollout-default.jsonl"), rollout(ts, "default"));
+      if (configured) writeTranscript(path.join(t3SessionDir(defaultHome), "rollout-default.jsonl"), rollout(ts, "default"));
       await tracker.scan();
       assert.equal(store.data.totals.byProvider.codex, 10_100);
       assert.equal(gameStore.data.lifetimeTokens, 10_100);
