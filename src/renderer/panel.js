@@ -353,18 +353,27 @@ function field(label, hint, control) {
 
 // ---------- shortcuts ----------
 
-let recording = null; // { id, el, error } while a shortcut is being recorded
+let recording = null; // { id, el, timer } while a shortcut is being recorded
+const RECORD_TIMEOUT_MS = 14_000; // the main process restores shortcuts after 15 s regardless
 
 function stopRecording() {
   if (!recording) return;
   document.removeEventListener("keydown", onRecordKey, true);
+  clearTimeout(recording.timer);
   recording = null;
   api.recordShortcut(false).catch(() => {});
 }
 
 function startRecording(id, button) {
   stopRecording();
-  recording = { id, el: button };
+  recording = {
+    id,
+    el: button,
+    timer: setTimeout(() => {
+      stopRecording();
+      render();
+    }, RECORD_TIMEOUT_MS),
+  };
   button.classList.add("recording");
   button.textContent = "Type shortcut…";
   document.addEventListener("keydown", onRecordKey, true);
@@ -384,6 +393,7 @@ function onRecordKey(e) {
   }
   const keys = { code: e.code, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey };
   document.removeEventListener("keydown", onRecordKey, true);
+  clearTimeout(recording.timer);
   recording = null;
   api
     .setShortcut(id, { keys })
@@ -403,7 +413,8 @@ function shortcutHint(sc) {
   if (sc.state === "failed") return el("small", { class: "warn" }, sc.error ?? "Couldn't register");
   if (sc.conflicts.length) {
     const who = sc.conflicts.join(", ");
-    return el("small", { class: "warn" }, `${who[0].toUpperCase()}${who.slice(1)} may also use ${sc.display}. Pick another if both respond.`);
+    const other = sc.fallbackDisplay ? `Try ${sc.fallbackDisplay} if both respond.` : "Pick another if both respond.";
+    return el("small", { class: "warn" }, `${who[0].toUpperCase()}${who.slice(1)} may also use ${sc.display}. ${other}`);
   }
   if (sc.isDefault) return el("small", {}, "Works in any app");
   const reset = el("a", { href: "#", class: "link" }, `Reset to ${sc.defaultDisplay}`);
@@ -500,7 +511,7 @@ function renderSettings() {
       "div",
       { class: "settings-group" },
       (state.shortcuts ?? []).map(shortcutRow),
-      state.dev ? el("div", { class: "field" }, el("span", { class: "label" }, el("small", {}, "Development build: shortcuts start off and are saved apart from the installed app's."))) : null,
+      state.dev ? el("div", { class: "field" }, el("span", { class: "label" }, el("small", {}, "Development build: shortcuts start off and are saved apart from the installed app's. If both use the same combo, both respond."))) : null,
     ),
     el("div", { class: "settings-title" }, "App"),
     el(
@@ -600,12 +611,14 @@ function render(next) {
 
 document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
 document.addEventListener("keydown", (e) => e.key === "Escape" && !recording && api.hidePanel());
-window.addEventListener("blur", () => {
-  if (recording) {
-    stopRecording();
-    render();
-  }
-});
+const cancelRecording = () => {
+  if (!recording) return;
+  stopRecording();
+  render();
+};
+window.addEventListener("blur", cancelRecording);
+window.addEventListener("pagehide", cancelRecording);
+document.addEventListener("visibilitychange", () => document.hidden && cancelRecording());
 api.onPanelTab((t) => setTab(t));
 api.onGameEvent((e) => {
   if (e.type === "evolution-choice") bannerDismissed.delete(e.uid);

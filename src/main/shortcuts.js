@@ -9,8 +9,18 @@
 
 const { execFile } = require("node:child_process");
 
-/** Every configurable shortcut. Later features add entries here. */
+/**
+ * Every configurable shortcut. Later features add entries here. `fallback` is suggested when a
+ * running app may also use the default.
+ */
 const SHORTCUTS = [{ id: "togglePet", label: "Show or hide pet", accelerator: "Control+Alt+P" }];
+
+/**
+ * Combos planned for later features, kept here so the tests check them against the same rules:
+ * Quick Chat defaults to ⌥Space like Codex, with ⌃⌥Q when ChatGPT, Codex or Raycast holds it
+ * (⌃⌥Space switches input sources). Appshots offer ⌃⌥A when Command+Command is off.
+ */
+const PLANNED = { quickChat: "Alt+Space", quickChatFallback: "Control+Alt+Q", appshotFallback: "Control+Alt+A" };
 
 const MODIFIERS = ["Control", "Alt", "Shift", "Command"];
 const MOD_ALIASES = {
@@ -119,36 +129,68 @@ function displayAccelerator(accelerator) {
   return parts.map((m) => MOD_SYMBOLS[m] ?? m).join("") + (KEY_SYMBOLS[key] ?? key);
 }
 
-// Combos macOS uses by default. Registering one would fight the system feature.
+// Specific combos macOS uses by default that the general rules below don't cover.
 const RESERVED = {
   "Command+Space": "Spotlight",
-  "Alt+Command+Space": "Finder search",
   "Control+Space": "switching input sources",
-  "Control+Alt+Space": "switching input sources",
-  "Control+Command+Space": "the emoji picker",
   "Command+Tab": "the app switcher",
   "Shift+Command+Tab": "the app switcher",
-  "Command+`": "switching windows",
   "Shift+Command+3": "screenshots",
   "Shift+Command+4": "screenshots",
   "Shift+Command+5": "screenshots",
-  "Control+Command+Q": "locking the screen",
-  "Control+Command+F": "full screen",
-  "Alt+Command+D": "showing the Dock",
-  "Alt+Command+Escape": "Force Quit",
   "Control+Up": "Mission Control",
   "Control+Down": "App Exposé",
   "Control+Left": "switching Spaces",
   "Control+Right": "switching Spaces",
+  "Alt+Command+Space": "Finder search",
+  "Control+Alt+Space": "switching input sources",
+  "Control+Command+Space": "the emoji picker",
+  "Alt+Command+Escape": "Force Quit",
+  "Alt+Command+D": "showing and hiding the Dock",
+  "Alt+Command+H": "hiding other apps",
+  "Alt+Command+M": "minimizing all windows",
+  "Alt+Command+W": "closing all windows",
+  "Alt+Command+I": "developer tools",
+  "Alt+Command+Left": "switching tabs",
+  "Alt+Command+Right": "switching tabs",
+  "Control+Command+F": "full screen",
+  "Control+Command+Q": "locking the screen",
+  "Control+Shift+Command+3": "screenshots",
+  "Control+Shift+Command+4": "screenshots",
+  "Control+Shift+Space": "switching input sources",
 };
 
-/** Why an accelerator can't be used system-wide, or null if it's fine. */
+/**
+ * Why an accelerator can't be used system-wide, or null if it's fine.
+ * A global hotkey takes the combo away from every app, so these are refused:
+ * - ⌘ or ⇧⌘ with any non-function key: app shortcuts (⌘C, ⌘, ⌘- ⌘= ⌘← ⌘⌫ ⌘↩ ⌘Space ⌘Tab …).
+ * - ⌃ or ⇧⌃ with any non-function key: text editing (⌃A ⌃E ⌃K), Mission Control (⌃↑ ⌃←),
+ *   Spaces (⌃1), tab switching (⌃⇥) and input sources (⌃Space).
+ * - ⌥ or ⇧⌥ with any non-function key except Space: they type characters (⌥E, ⌥2) or move by
+ *   word (⌥← ⌥⌫). ⌥Space is allowed because it's the Codex and Raycast convention.
+ * - The specific system combos listed in RESERVED.
+ */
 function reservedReason(accelerator) {
-  if (RESERVED[accelerator]) return `${displayAccelerator(accelerator)} is used by macOS for ${RESERVED[accelerator]}.`;
-  // ⌘ or ⇧⌘ plus a letter, digit or punctuation key is an app shortcut (⌘C, ⇧⌘Z, …).
-  const m = /^(?:Shift\+)?Command\+(.+)$/.exec(accelerator);
-  if (m && !isFunctionKey(m[1]) && !NAMED_KEYS.has(m[1]) && m[1].length === 1) return `${displayAccelerator(accelerator)} is a standard app shortcut; add Control or Option.`;
+  const shown = displayAccelerator(accelerator);
+  if (RESERVED[accelerator]) return `${shown} is used by macOS for ${RESERVED[accelerator]}.`;
+  const parts = String(accelerator).split("+");
+  const key = parts.pop();
+  if (isFunctionKey(key)) return null;
+  const mods = new Set(parts.filter((m) => m !== "Shift"));
+  if (mods.size === 1) {
+    if (mods.has("Command")) return `${shown} is a standard app shortcut. Add Control or Option.`;
+    if (mods.has("Control")) return `${shown} is used for text editing and system navigation. Add Option or Command.`;
+    if (mods.has("Alt") && key !== "Space") return `${shown} types a character or moves by word. Add Control or Command.`;
+  }
   return null;
+}
+
+/** Checks an accelerator string end to end. Returns { ok, accelerator } or { ok: false, error }. */
+function validateAccelerator(input) {
+  const norm = normalizeAccelerator(input);
+  if (!norm.ok) return norm;
+  const reserved = reservedReason(norm.accelerator);
+  return reserved ? { ok: false, error: reserved } : norm;
 }
 
 // Apps that use a combo by default. They may have been changed, so these are hints, not errors.
@@ -170,21 +212,28 @@ function knownConflicts(accelerator, runningBundleIds, { dev = false, ownDefault
 }
 
 /** Default per-shortcut settings. Development builds start with shortcuts off. */
-function defaultShortcutSettings({ dev = false } = {}) {
-  return Object.fromEntries(SHORTCUTS.map((s) => [s.id, { enabled: !dev, accelerator: s.accelerator }]));
+function defaultShortcutSettings({ dev = false, defs = SHORTCUTS } = {}) {
+  return Object.fromEntries(defs.map((s) => [s.id, { enabled: !dev, accelerator: s.accelerator }]));
 }
 
-/** Fills in missing or invalid entries from stored settings. */
-function cleanShortcutSettings(stored, { dev = false } = {}) {
-  const defaults = defaultShortcutSettings({ dev });
+/**
+ * Fills in missing or invalid entries from stored settings. If two enabled shortcuts share a
+ * combo (a hand-edited file, or an older build's rules), the later one is turned off.
+ */
+function cleanShortcutSettings(stored, { dev = false, defs = SHORTCUTS } = {}) {
+  const defaults = defaultShortcutSettings({ dev, defs });
   const out = {};
-  for (const s of SHORTCUTS) {
+  const used = new Set();
+  for (const s of defs) {
     const cur = stored && typeof stored === "object" ? stored[s.id] : null;
-    const norm = normalizeAccelerator(cur?.accelerator);
-    out[s.id] = {
+    const valid = validateAccelerator(cur?.accelerator);
+    const entry = {
       enabled: typeof cur?.enabled === "boolean" ? cur.enabled : defaults[s.id].enabled,
-      accelerator: norm.ok && !reservedReason(norm.accelerator) ? norm.accelerator : defaults[s.id].accelerator,
+      accelerator: valid.ok ? valid.accelerator : defaults[s.id].accelerator,
     };
+    if (entry.enabled && used.has(entry.accelerator)) entry.enabled = false;
+    if (entry.enabled) used.add(entry.accelerator);
+    out[s.id] = entry;
   }
   return out;
 }
@@ -199,32 +248,40 @@ function runningBundleIds() {
   });
 }
 
+/** How long shortcuts may stay released for recording before they come back on their own. */
+const MAX_SUSPEND_MS = 15_000;
+
 /**
  * Registers enabled shortcuts and reports each one's state for Settings.
- * `globalShortcut` and `listApps` are injectable for tests.
+ * `globalShortcut`, `listApps` and `defs` are injectable for tests. `onChange` runs when
+ * shortcuts come back on their own after a recording times out.
  */
 class ShortcutManager {
-  constructor({ globalShortcut, handlers, dev = false, listApps = runningBundleIds }) {
+  constructor({ globalShortcut, handlers, dev = false, listApps = runningBundleIds, defs = SHORTCUTS, maxSuspendMs = MAX_SUSPEND_MS, onChange = () => {} }) {
     this.globalShortcut = globalShortcut;
     this.handlers = handlers;
     this.dev = dev;
     this.listApps = listApps;
-    this.config = defaultShortcutSettings({ dev });
+    this.defs = defs;
+    this.maxSuspendMs = maxSuspendMs;
+    this.onChange = onChange;
+    this.config = defaultShortcutSettings({ dev, defs });
     this.registered = new Map(); // id → accelerator
     this.failed = new Map(); // id → message
     this.suspended = false;
+    this.suspendTimer = null;
     this.running = [];
     this.runningAt = 0;
   }
 
   /** Re-registers from `config` ({ id: { enabled, accelerator } }). */
   apply(config) {
-    this.config = cleanShortcutSettings(config, { dev: this.dev });
+    this.config = cleanShortcutSettings(config, { dev: this.dev, defs: this.defs });
     this.#unregisterAll();
     this.failed.clear();
     if (this.suspended) return;
     const used = new Map();
-    for (const s of SHORTCUTS) {
+    for (const s of this.defs) {
       const c = this.config[s.id];
       if (!c.enabled) continue;
       if (used.has(c.accelerator)) {
@@ -242,9 +299,24 @@ class ShortcutManager {
     }
   }
 
-  /** Releases every shortcut while one is being recorded, so pressing it reaches the recorder. */
+  /**
+   * Releases every shortcut while one is being recorded, so pressing it reaches the recorder.
+   * The caller ends it when recording stops; if it never does (the window crashed or the
+   * message was lost), shortcuts come back after `maxSuspendMs`.
+   */
   suspend(on) {
-    this.suspended = Boolean(on);
+    clearTimeout(this.suspendTimer);
+    this.suspendTimer = null;
+    const next = Boolean(on);
+    if (next === this.suspended && !next) return;
+    this.suspended = next;
+    if (next) {
+      this.suspendTimer = setTimeout(() => {
+        this.suspend(false);
+        this.onChange();
+      }, this.maxSuspendMs);
+      this.suspendTimer.unref?.();
+    }
     this.apply(this.config);
   }
 
@@ -258,6 +330,7 @@ class ShortcutManager {
   }
 
   stop() {
+    clearTimeout(this.suspendTimer);
     this.#unregisterAll();
   }
 
@@ -273,8 +346,8 @@ class ShortcutManager {
 
   /** What Settings shows for each shortcut. */
   view() {
-    const ownDefaults = SHORTCUTS.map((s) => s.accelerator);
-    return SHORTCUTS.map((s) => {
+    const ownDefaults = this.defs.map((s) => s.accelerator);
+    return this.defs.map((s) => {
       const c = this.config[s.id];
       const state = !c.enabled ? "off" : this.failed.has(s.id) ? "failed" : this.registered.has(s.id) || this.suspended ? "active" : "failed";
       return {
@@ -288,6 +361,7 @@ class ShortcutManager {
         state,
         error: this.failed.get(s.id) ?? null,
         conflicts: c.enabled ? knownConflicts(c.accelerator, this.running, { dev: this.dev, ownDefaults }) : [],
+        fallbackDisplay: s.fallback && s.fallback !== c.accelerator ? displayAccelerator(s.fallback) : null,
       };
     });
   }
@@ -301,12 +375,13 @@ class ShortcutManager {
 /**
  * Applies a Settings change to one shortcut and returns the new shortcut settings.
  * `patch` is { enabled }, { keys } (a recorded keydown) or { reset: true }. Throws with a
- * user-facing message if the combo can't be used.
+ * user-facing message if the result can't be used, including when it would leave two enabled
+ * shortcuts on the same combo.
  */
-function updateShortcut(current, id, patch, { dev = false } = {}) {
-  const def = SHORTCUTS.find((s) => s.id === id);
+function updateShortcut(current, id, patch, { dev = false, defs = SHORTCUTS } = {}) {
+  const def = defs.find((s) => s.id === id);
   if (!def) throw new Error("Unknown shortcut.");
-  const next = cleanShortcutSettings(current, { dev });
+  const next = cleanShortcutSettings(current, { dev, defs });
   const entry = { ...next[id] };
   if (patch?.reset) entry.accelerator = def.accelerator;
   if (patch?.keys) {
@@ -314,23 +389,27 @@ function updateShortcut(current, id, patch, { dev = false } = {}) {
     if (!res.ok) throw new Error(res.error);
     const reserved = reservedReason(res.accelerator);
     if (reserved) throw new Error(reserved);
-    const clash = SHORTCUTS.find((s) => s.id !== id && next[s.id].enabled && next[s.id].accelerator === res.accelerator);
-    if (clash) throw new Error(`${displayAccelerator(res.accelerator)} is already “${clash.label}”.`);
     entry.accelerator = res.accelerator;
     entry.enabled = true;
   }
   if (typeof patch?.enabled === "boolean") entry.enabled = patch.enabled;
+  if (entry.enabled) {
+    const clash = defs.find((s) => s.id !== id && next[s.id].enabled && next[s.id].accelerator === entry.accelerator);
+    if (clash) throw new Error(`${displayAccelerator(entry.accelerator)} is already “${clash.label}”. Change that one first.`);
+  }
   next[id] = entry;
   return next;
 }
 
 module.exports = {
   SHORTCUTS,
+  PLANNED,
   ShortcutManager,
   normalizeAccelerator,
   acceleratorFromKeys,
   displayAccelerator,
   reservedReason,
+  validateAccelerator,
   knownConflicts,
   defaultShortcutSettings,
   cleanShortcutSettings,

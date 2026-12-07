@@ -18,7 +18,8 @@ const shortcuts = require("./shortcuts");
 app.setName("Agent PokePets");
 if (process.env.POKEPETS_DATA_DIR) app.setPath("userData", process.env.POKEPETS_DATA_DIR);
 const DEBUG = process.env.POKEPETS_DEBUG === "1";
-// Unpackaged (npm start) builds start with global shortcuts off so they don't fight the installed app.
+// Unpackaged (npm start) builds start with global shortcuts off. Turned on with the same combo as
+// the installed app, both respond; Settings warns about that.
 const DEV = !app.isPackaged;
 // `npm start` may share the installed app's settings file, so dev shortcuts live under their own key.
 const SHORTCUTS_KEY = DEV ? "devShortcuts" : "shortcuts";
@@ -154,6 +155,7 @@ function view() {
     debug: DEBUG,
     dev: DEV,
     shortcuts: shortcutManager?.view() ?? [],
+    shortcutsSuspended: Boolean(shortcutManager?.suspended),
     layout: petLayout,
   };
 }
@@ -395,14 +397,21 @@ function createPanel() {
   panelWin.setAlwaysOnTop(true, "pop-up-menu");
   panelWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   panelWin.loadFile(path.join(RENDERER, "panel.html"));
+  // Shortcuts are released while Settings records one. Bring them back whenever the recorder
+  // can no longer finish: the panel loses focus, hides, reloads, crashes or closes. The manager
+  // also restores them on its own after a timeout.
   panelWin.on("blur", () => {
-    if (shortcutManager?.suspended) {
-      shortcutManager.suspend(false);
-      broadcast();
-    }
+    endShortcutRecording();
     if (!DEBUG || !process.env.POKEPETS_KEEP_PANEL) panelWin?.hide();
   });
-  panelWin.on("closed", () => (panelWin = null));
+  panelWin.on("hide", endShortcutRecording);
+  panelWin.webContents.on("did-start-navigation", endShortcutRecording);
+  panelWin.webContents.on("render-process-gone", endShortcutRecording);
+  panelWin.webContents.on("unresponsive", endShortcutRecording);
+  panelWin.on("closed", () => {
+    panelWin = null;
+    endShortcutRecording();
+  });
 }
 
 function placePanel(anchor, { beside = false } = {}) {
@@ -571,6 +580,10 @@ function registerIpc() {
     if (!DEBUG) throw new Error("debug only");
     debugCursor = pt && Number.isFinite(pt.x) && Number.isFinite(pt.y) ? { x: pt.x, y: pt.y } : null;
   });
+  handle("debug-shortcuts", () => {
+    if (!DEBUG) throw new Error("debug only");
+    return shortcuts.SHORTCUTS.map((d) => ({ id: d.id, registered: globalShortcut.isRegistered(settings()[SHORTCUTS_KEY][d.id].accelerator) }));
+  });
   handle("debug-add-tokens", (n) => {
     if (!DEBUG) throw new Error("debug only");
     applyTokens(Number(n));
@@ -696,10 +709,16 @@ function setShortcut(id, patch) {
   const next = shortcuts.updateShortcut(settings()[SHORTCUTS_KEY], id, clean, { dev: DEV });
   settingsStore.data[SHORTCUTS_KEY] = next;
   settingsStore.save();
-  shortcutManager.suspended = false;
+  shortcutManager.suspend(false);
   shortcutManager.apply(next);
   broadcast();
   return shortcutManager.view().find((s) => s.id === id);
+}
+
+function endShortcutRecording() {
+  if (!shortcutManager?.suspended) return;
+  shortcutManager.suspend(false);
+  broadcast();
 }
 
 /** Refreshes conflict hints (running apps) when Settings is opened. */
@@ -780,6 +799,7 @@ app.whenReady().then(async () => {
   shortcutManager = new shortcuts.ShortcutManager({
     globalShortcut,
     dev: DEV,
+    onChange: broadcast,
     handlers: { togglePet: () => setPetVisible(!settings().petVisible) },
   });
   settingsStore.data[SHORTCUTS_KEY] = shortcuts.cleanShortcutSettings(settingsStore.data[SHORTCUTS_KEY], { dev: DEV });

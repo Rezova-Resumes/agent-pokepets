@@ -49,12 +49,57 @@ test("display uses macOS symbols", () => {
 test("macOS system combos and plain app shortcuts are refused", () => {
   assert.match(sc.reservedReason("Command+Space"), /Spotlight/);
   assert.match(sc.reservedReason("Control+Space"), /input sources/);
+  assert.match(sc.reservedReason("Control+A"), /text editing and system navigation/);
   assert.match(sc.reservedReason("Command+C"), /standard app shortcut/);
   assert.match(sc.reservedReason("Shift+Command+Z"), /standard app shortcut/);
   assert.equal(sc.reservedReason("Control+Alt+P"), null);
   assert.equal(sc.reservedReason("Alt+Space"), null);
   assert.equal(sc.reservedReason("Command+F5"), null);
   assert.equal(sc.reservedReason("Alt+Command+K"), null);
+});
+
+test("standard app, editing and navigation shortcuts are refused", () => {
+  const appShortcuts = [
+    "Command+,", "Command+-", "Command+=", "Shift+Command+=", "Command+[", "Command+]", "Command+/", "Command+.", "Command+`",
+    "Command+Left", "Command+Right", "Command+Up", "Command+Down", "Shift+Command+Left", "Command+Backspace", "Command+Delete",
+    "Command+Return", "Command+Tab", "Shift+Command+Tab", "Command+Space", "Command+Home", "Command+0", "Shift+Command+3",
+  ];
+  for (const a of appShortcuts) assert.ok(sc.reservedReason(a), `${a} should be refused`);
+  const controlShortcuts = ["Control+A", "Control+E", "Control+K", "Control+Tab", "Control+Up", "Control+Left", "Control+1", "Control+Space", "Shift+Control+Tab"];
+  for (const a of controlShortcuts) assert.ok(sc.reservedReason(a), `${a} should be refused`);
+  const optionShortcuts = ["Alt+E", "Alt+2", "Alt+Left", "Alt+Backspace", "Alt+Shift+K", "Alt+-"];
+  for (const a of optionShortcuts) assert.ok(sc.reservedReason(a), `${a} should be refused`);
+  const system = ["Control+Alt+Space", "Alt+Command+Space", "Control+Command+Space", "Alt+Command+Escape", "Alt+Command+D", "Alt+Command+H", "Control+Command+F", "Control+Command+Q", "Control+Shift+Command+4"];
+  for (const a of system) assert.ok(sc.reservedReason(a), `${a} should be refused`);
+  // Usable ones: ⌥Space (Codex/Raycast convention), two-modifier combos, function keys.
+  for (const a of ["Alt+Space", "Control+Alt+P", "Control+Alt+K", "Alt+Command+K", "Alt+Shift+Space", "Control+Command+P", "Shift+Command+F5", "F6", "Control+F2", "Command+F5"]) {
+    assert.equal(sc.reservedReason(a), null, `${a} should be allowed`);
+  }
+});
+
+test("every default, fallback and planned combo passes validation", () => {
+  for (const def of sc.SHORTCUTS) {
+    assert.ok(sc.validateAccelerator(def.accelerator).ok, def.id);
+    if (def.fallback) assert.ok(sc.validateAccelerator(def.fallback).ok, `${def.id} fallback`);
+  }
+  for (const [name, acc] of Object.entries(sc.PLANNED)) assert.equal(sc.validateAccelerator(acc).accelerator, acc, name);
+  // The fallback proposed earlier is the input-source switcher, so it must stay refused.
+  assert.equal(sc.validateAccelerator("Control+Alt+Space").ok, false);
+});
+
+test("the view suggests a definition's fallback", () => {
+  const defs = [{ id: "q", label: "Quick Chat", accelerator: sc.PLANNED.quickChat, fallback: sc.PLANNED.quickChatFallback }];
+  const m = new sc.ShortcutManager({ globalShortcut: fakeGlobalShortcut(), handlers: {}, defs, listApps: async () => [] });
+  m.apply(sc.defaultShortcutSettings({ defs }));
+  assert.equal(m.view()[0].fallbackDisplay, "⌃⌥Q");
+  m.apply({ q: { enabled: true, accelerator: "Control+Alt+Q" } });
+  assert.equal(m.view()[0].fallbackDisplay, null);
+});
+
+test("validateAccelerator combines parsing and the reserved rules", () => {
+  assert.deepEqual(sc.validateAccelerator("cmd+,"), { ok: false, error: sc.reservedReason("Command+,") });
+  assert.deepEqual(sc.validateAccelerator("option+cmd+k"), { ok: true, accelerator: "Alt+Command+K" });
+  assert.equal(sc.validateAccelerator("ctrl+opt+space").ok, false);
 });
 
 test("known apps are named only when running and using that combo", () => {
@@ -88,6 +133,44 @@ test("updateShortcut records, toggles, resets and rejects bad combos", () => {
   assert.throws(() => sc.updateShortcut(cur, "togglePet", { keys: { code: "Space", metaKey: true } }), /Spotlight/);
   assert.throws(() => sc.updateShortcut(cur, "togglePet", { keys: { code: "KeyP" } }), /Control, Option or Command/);
   assert.throws(() => sc.updateShortcut(cur, "nope", { enabled: true }), /Unknown shortcut/);
+});
+
+const TWO = [
+  { id: "a", label: "First", accelerator: "Control+Alt+P" },
+  { id: "b", label: "Second", accelerator: "Control+Alt+K" },
+];
+
+test("duplicates are refused when recording, enabling and resetting", () => {
+  let cur = sc.defaultShortcutSettings({ defs: TWO });
+  assert.throws(() => sc.updateShortcut(cur, "b", { keys: { code: "KeyP", ctrlKey: true, altKey: true } }, { defs: TWO }), /already “First”/);
+  // Park b on ⌃⌥P while a is off, then try to turn a back on.
+  cur = sc.updateShortcut(cur, "a", { enabled: false }, { defs: TWO });
+  cur = sc.updateShortcut(cur, "b", { keys: { code: "KeyP", ctrlKey: true, altKey: true } }, { defs: TWO });
+  assert.deepEqual(cur.b, { enabled: true, accelerator: "Control+Alt+P" });
+  assert.throws(() => sc.updateShortcut(cur, "a", { enabled: true }, { defs: TWO }), /already “Second”/);
+  // Resetting a (off) to its default is fine; resetting while on would clash.
+  assert.doesNotThrow(() => sc.updateShortcut(cur, "a", { reset: true }, { defs: TWO }));
+  cur = sc.updateShortcut(cur, "a", { keys: { code: "KeyJ", ctrlKey: true, altKey: true } }, { defs: TWO });
+  assert.throws(() => sc.updateShortcut(cur, "a", { reset: true }, { defs: TWO }), /already “Second”/);
+  // A disabled shortcut may share a combo; the clash only matters once both are on.
+  cur = sc.updateShortcut(cur, "a", { enabled: false }, { defs: TWO });
+  assert.doesNotThrow(() => sc.updateShortcut(cur, "a", { reset: true }, { defs: TWO }));
+});
+
+test("duplicates in persisted settings turn the later shortcut off", () => {
+  const loaded = sc.cleanShortcutSettings(
+    { a: { enabled: true, accelerator: "Control+Alt+P" }, b: { enabled: true, accelerator: "control+option+p" } },
+    { defs: TWO },
+  );
+  assert.deepEqual(loaded, { a: { enabled: true, accelerator: "Control+Alt+P" }, b: { enabled: false, accelerator: "Control+Alt+P" } });
+  // A stored combo the current rules refuse (⌘, from an older build) falls back to the default.
+  assert.deepEqual(sc.cleanShortcutSettings({ a: { enabled: true, accelerator: "Command+," } }, { defs: TWO }).a, { enabled: true, accelerator: "Control+Alt+P" });
+  // The manager registers only one of them.
+  const gs = fakeGlobalShortcut();
+  const m = new sc.ShortcutManager({ globalShortcut: gs, handlers: {}, defs: TWO, listApps: async () => [] });
+  m.apply({ a: { enabled: true, accelerator: "Control+Alt+P" }, b: { enabled: true, accelerator: "Control+Alt+P" } });
+  assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P"]);
+  assert.deepEqual(m.view().map((v) => v.state), ["active", "off"]);
 });
 
 test("manager registers enabled shortcuts and reports state", () => {
@@ -135,6 +218,25 @@ test("suspending releases shortcuts while recording and restores them after", ()
   assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P"]);
   m.stop();
   assert.equal(gs.registered.size, 0);
+});
+
+test("shortcuts come back on their own if recording never ends", async () => {
+  const gs = fakeGlobalShortcut();
+  let changes = 0;
+  const m = new sc.ShortcutManager({ globalShortcut: gs, handlers: {}, listApps: async () => [], maxSuspendMs: 30, onChange: () => changes++ });
+  m.apply(sc.defaultShortcutSettings());
+  m.suspend(true);
+  assert.equal(gs.registered.size, 0);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(m.suspended, false);
+  assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P"]);
+  assert.equal(changes, 1);
+  // Ending it normally cancels the timer.
+  m.suspend(true);
+  m.suspend(false);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(changes, 1);
+  m.stop();
 });
 
 test("conflict hints come from the running-app list, cached briefly", async () => {
