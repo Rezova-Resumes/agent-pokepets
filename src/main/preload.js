@@ -29,7 +29,7 @@ contextBridge.exposeInMainWorld("pokepets", {
   t3CancelConnect: () => call("t3-cancel-connect"),
   t3Disconnect: () => call("t3-disconnect"),
   installHooks: (opts) => call("install-hooks", opts),
-  uninstallHooks: () => call("uninstall-hooks"),
+  uninstallHooks: (opts) => call("uninstall-hooks", opts),
   togglePanel: (tab) => call("toggle-panel", tab),
   hidePanel: () => call("hide-panel"),
   setPetVisible: (v) => call("set-pet-visible", v),

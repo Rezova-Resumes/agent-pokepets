@@ -29,6 +29,11 @@ select l.thread_id as threadId, l.run_id as runId, l.provider, l.status,
   t.title, p.title as project, p.workspace_root as cwd,
   json_extract(t.payload_json, '$.lineage.relationshipToParent') as relationship,
   json_extract(t.payload_json, '$.lineage.parentThreadId') as parentThreadId,
+  l.provider_thread_id as providerThreadId,
+  (select json_extract(e.payload_json, '$.lastVisitedAt') from orchestration_events e
+     where e.aggregate_kind = 'thread' and e.stream_id = l.thread_id
+       and e.event_type in ('thread.visited', 'thread.marked-unread')
+     order by e.sequence desc limit 1) as lastVisitedAt,
   (select count(*) from orchestration_v2_projection_runtime_requests q
      where q.thread_id = l.thread_id and q.status != 'resolved') as pendingRequests,
   (select substr(json_extract(m.payload_json, '$.text'), 1, 280) from orchestration_v2_projection_messages m
@@ -44,7 +49,7 @@ limit 60`;
 /** Collapses provider instance ids like "codex_518d…" to the agent name. */
 function agentName(provider) {
   const p = String(provider ?? "").toLowerCase();
-  for (const name of ["claude", "codex", "kiro", "cursor", "opencode", "grok", "gemini", "pi"]) {
+  for (const name of ["claude", "codex", "antigravity", "kiro", "cursor", "opencode", "grok", "gemini", "pi"]) {
     if (p.startsWith(name)) return name;
   }
   return p || "agent";
@@ -72,6 +77,7 @@ function plainText(md) {
 
 function toSession(row, environmentId) {
   const status = mapStatus(row);
+  const finishedAt = row.completedAt ? Date.parse(row.completedAt) : null;
   return {
     id: `t3:${row.threadId}`,
     source: "t3",
@@ -83,9 +89,11 @@ function toSession(row, environmentId) {
     detail: plainText(row.lastMessage),
     startedAt: Date.parse(row.requestedAt) || Date.now(),
     updatedAt: Date.parse(row.completedAt || row.requestedAt) || Date.now(),
-    finishedAt: row.completedAt ? Date.parse(row.completedAt) : null,
+    finishedAt,
+    seen: status === "ready" && Number.isFinite(finishedAt) && Date.parse(row.lastVisitedAt) >= finishedAt,
     subagent: row.relationship === "subagent",
     parentId: row.parentThreadId ? `t3:${row.parentThreadId}` : null,
+    providerThreadId: row.providerThreadId || null,
     // A new run on the same thread is a new thing to review.
     reviewKey: `${row.runId}`,
     open: environmentId

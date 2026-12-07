@@ -1,6 +1,6 @@
 # Agent PokePets
 
-A desktop Pokémon that watches your coding agents, modeled on ChatGPT/Codex pets. It sits on your desktop, shows whether agents are working, need you, or are ready for review, and opens the exact thread when you click. It levels up from the tokens your agents burn.
+A desktop Pokémon that watches your coding agents, modeled on ChatGPT/Codex pets. It sits on your desktop, shows whether agents are working, need you, or are ready for review, and opens the thread or its app when you click. It levels up from the tokens your agents burn.
 
 ## What it reads
 
@@ -8,7 +8,8 @@ A desktop Pokémon that watches your coding agents, modeled on ChatGPT/Codex pet
 | --- | --- | --- |
 | T3 Code threads (any agent T3 runs) | T3's state database, read-only, every 2 s | The exact thread (`t3code://threads/<env>/<thread>`) |
 | Claude Code outside T3 | Hooks in `~/.claude/settings.json` | The terminal app it runs in |
-| Codex outside T3 | Hooks in `~/.codex/hooks.json` (approve them once in Codex's hook settings) | The app it runs in |
+| Codex outside T3 | Hooks in `~/.codex/hooks.json` (approve them once in Codex's hook settings) | The exact Codex Desktop thread, or the terminal app for CLI sessions |
+| Antigravity outside T3 | Opt-in hooks in `~/.gemini/config/hooks.json` | Antigravity, or the terminal app for CLI sessions when detected |
 | Tokens | `~/.claude/projects` and `~/.codex/sessions` transcripts | |
 
 Tokens are counted the way T3 Code's usage page counts them: fresh input + cache reads + cache writes + output, with Claude's repeated content blocks and Codex's repeated or forked events removed. Only usage after the first launch counts.
@@ -24,6 +25,8 @@ Tokens are counted the way T3 Code's usage page counts them: fresh input + cache
 ## Use
 
 - Thread cards stack above the pet, like ChatGPT pets: working (spinner), needs you (amber), ready for review (green check). Click a card to open the thread; hover a finished one for × to dismiss. Hover the pet to see up to 6.
+- Ready cards clear automatically when Codex Desktop or T3 records that you have seen that specific reply. Claude Code outside T3 keeps its Ready card until you open or dismiss it, or continue the conversation.
+- A parent card shows its active subagent count under the timestamp. The **Show subagent threads** setting also shows linked T3 workers as individual threads.
 - Near the top of the screen the cards flip below the pet.
 - Click the pet for the agent list, party and settings. Drag it anywhere; it walks in the direction you carry it and lands with a bounce. Control-Option-P hides or shows it; change or turn off the shortcut in Settings → Keyboard shortcuts.
 - Click the menu-bar Poké Ball for the same panel; right-click for the menu.
@@ -84,5 +87,7 @@ npm run release -- abort 0.2.0               # drops an unpublished prepared rel
 Releases keep the bundle id and app name, so saves and settings carry over when the new app replaces the old one in Applications. The app is ad-hoc signed and not notarized, so macOS may ask you to confirm the first launch in System Settings → Privacy & Security.
 
 Hooks: `npm run hooks:install` (add `-- --remove-agentpet` to drop AgentPet's), `npm run hooks:uninstall`. Every change backs up the file next to it as `*.pokepets-backup-<time>`.
+
+Enable Antigravity in **Settings → Hooks → Antigravity → Install**, or run `npm run hooks:install -- --antigravity`. To remove it, use the same Settings row or run `npm run hooks:uninstall -- --antigravity`. The [Antigravity hooks](https://antigravity.google/docs/hooks/) report work, explicit agent questions, and how a turn ended. Completed cards stay until opened, dismissed, or expired. The hooks don't report other approval dialogs, whether a conversation was read, or token totals.
 
 Party/panel sprites come from [PokeAPI/sprites](https://github.com/PokeAPI/sprites); desktop pet sprites come from [PMD SpriteCollab](https://github.com/PMDCollab/SpriteCollab) (CC BY-NC 4.0, credit to its artists). Both are downloaded on first use. Pokémon is © Nintendo, Game Freak and The Pokémon Company. This is a personal project; don't redistribute it with the sprites.

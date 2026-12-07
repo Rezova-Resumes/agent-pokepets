@@ -1,10 +1,16 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const { once } = require("node:events");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const { stripHandlers, withOurHooks, withoutOurHooks } = require("../src/main/hooks-install");
 const { HookSource, toolDetail } = require("../src/main/sources/hooks");
+const { CodexReadSource } = require("../src/main/sources/codex-read");
 const { mergeSessions, summarize } = require("../src/main/sessions");
-const { toSession } = require("../src/main/sources/t3");
+const { buildQuery, toSession } = require("../src/main/sources/t3");
 
 const settings = { sources: { t3: true, claude: true, codex: true }, showSubagents: true, readyRetentionMin: 60 };
 
@@ -26,7 +32,12 @@ test("hook install keeps other hooks, adds ours once, optionally removes AgentPe
   assert.equal(once.hooks.Stop[0].hooks[0].command, "node impeccable.mjs"); // position kept (Codex trust is positional)
   assert.equal(once.hooks.Stop.length, 2);
   assert.ok(once.hooks.Stop[1].hooks[0].command.includes("/.agent-pokepets/hook.sh"));
-  assert.equal(once.hooks.SubagentStop, undefined);
+  assert.equal(once.hooks.SubagentStop.length, 1);
+  assert.ok(once.hooks.SubagentStop[0].hooks[0].command.includes("/.agent-pokepets/hook.sh"));
+  assert.equal(once.hooks.Interrupt[0].hooks[0].timeout, 2);
+  assert.ok(once.hooks.SessionEnd && once.hooks.PostToolUse && once.hooks.SubagentStart);
+  const claude = withOurHooks({}, "claude").hooks;
+  assert.ok(claude.Elicitation && claude.ElicitationResult && claude.PostToolUse && claude.PostToolUseFailure);
   const kept = withOurHooks(config, "codex");
   assert.ok(JSON.stringify(kept).includes("AgentPet.app"));
   const removed = withoutOurHooks(once);
@@ -63,6 +74,187 @@ test("hook events: terminal sessions get status; T3-hosted ones only enrich T3",
   assert.equal(h.t3Detail("th1").detail, "Running npm test");
 });
 
+test("Codex Desktop hook events open the exact thread even without a bundle ID", () => {
+  const h = new HookSource({ port: 0, token: "t" });
+  const threadId = "019ad10b-187b-7e8b-abcd-1234567890ab";
+  const payload = { hook_event_name: "UserPromptSubmit", session_id: threadId, cwd: "/x/proj" };
+  const expected = { kind: "url", url: `codex://threads/${threadId}` };
+  h.ingest({ agent: "codex", env: { codexOriginator: "Codex Desktop" }, payload });
+  assert.deepEqual(h.list()[0].open, expected);
+  h.ingest({ agent: "codex", env: {}, payload: { ...payload, hook_event_name: "Stop" } });
+  assert.deepEqual(h.list()[0].open, expected);
+});
+
+test("Codex hook events preserve terminal and T3 routing", () => {
+  const h = new HookSource({ port: 0, token: "t" });
+  const payload = { hook_event_name: "UserPromptSubmit", session_id: "019ad10b-187b-7e8b-abcd-1234567890ab", cwd: "/x/proj" };
+  h.ingest({ agent: "codex", env: { codexOriginator: "codex_cli_rs", bundleId: "com.apple.Terminal" }, payload });
+  assert.deepEqual(h.list()[0].open, { kind: "app", bundleId: "com.apple.Terminal" });
+  h.ingest({ agent: "codex", env: { codexOriginator: "Codex Desktop", t3ThreadId: "t3-thread" }, payload });
+  assert.equal(h.t3Detail("t3-thread").status, "working");
+  assert.deepEqual(h.list()[0].open, { kind: "app", bundleId: "com.apple.Terminal" });
+});
+
+test("Codex Desktop bundle ID works with older hooks and invalid thread IDs open the app", () => {
+  const h = new HookSource({ port: 0, token: "t" });
+  const env = { bundleId: "com.openai.codex" };
+  const threadId = "019ad10b-187b-7e8b-abcd-1234567890ab";
+  const payload = { hook_event_name: "SessionStart", session_id: threadId };
+  h.ingest({ agent: "codex", env, payload });
+  assert.deepEqual(h.list()[0].open, { kind: "url", url: `codex://threads/${threadId}` });
+  h.ingest({ agent: "codex", env, payload: { ...payload, session_id: `${threadId}/../new?prompt=hello` } });
+  assert.deepEqual(h.list()[1].open, { kind: "app", bundleId: "com.openai.codex" });
+});
+
+test("Claude Code ignores unrelated notices and keeps input pending until the matching answer", () => {
+  const h = new HookSource({ port: 0, token: "t" });
+  const send = (hook_event_name, fields = {}) => h.ingest({ agent: "claude", env: {}, payload: { hook_event_name, session_id: "a", ...fields } });
+  send("UserPromptSubmit");
+  send("Notification", { notification_type: "auth_success" });
+  assert.equal(h.list()[0].status, "working");
+  send("Elicitation", { elicitation_id: "form-1" });
+  send("PostToolUse", { tool_name: "Bash" });
+  send("ElicitationResult", { elicitation_id: "form-2" });
+  assert.equal(h.list()[0].status, "waiting");
+  send("ElicitationResult", { elicitation_id: "form-1" });
+  assert.equal(h.list()[0].status, "working");
+  send("Stop", { turn_id: "done-1", last_assistant_message: "Review is ready" });
+  const finished = h.list()[0];
+  send("Notification", { notification_type: "idle_prompt" });
+  send("Notification", { notification_type: "elicitation_complete" });
+  assert.deepEqual(h.list()[0], finished);
+});
+
+test("tool results clear only the matching progress, and interrupted and ended cards stay settled", () => {
+  const h = new HookSource({ port: 0, token: "t" });
+  const send = (hook_event_name, fields = {}) => h.ingest({ agent: "codex", env: {}, payload: { hook_event_name, session_id: "a", turn_id: "turn-1", ...fields } });
+  send("PreToolUse", { tool_name: "Bash", tool_use_id: "tool-a", tool_input: { command: "npm test" } });
+  send("PostToolUse", { tool_use_id: "other-tool" });
+  assert.equal(h.list()[0].detail, "Running npm test");
+  send("PostToolUse", { tool_use_id: "tool-a" });
+  assert.equal(h.list()[0].detail, null);
+  send("PreToolUse", { tool_name: "Bash", tool_use_id: "tool-b" });
+  send("PostToolUseFailure", { tool_name: "Bash", tool_use_id: "tool-b" });
+  assert.equal(h.list()[0].detail, "Bash failed");
+  assert.equal(h.list()[0].status, "working");
+  send("Interrupt");
+  send("Stop");
+  send("PostToolUse", { tool_use_id: "tool-b" });
+  assert.equal(h.list()[0].status, "stopped");
+  send("UserPromptSubmit", { turn_id: "turn-2" });
+  send("Stop", { turn_id: "turn-1" });
+  assert.equal(h.list()[0].status, "working");
+  send("SessionEnd");
+  assert.deepEqual(h.list(), []);
+});
+
+test("Codex Desktop read receipts clear only the matching completed turn and respect mark unread", { timeout: 5000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-receipts-"));
+  const db = path.join(dir, "state.sqlite");
+  const id = "019ad10b-187b-7e8b-abcd-1234567890ab";
+  const sql = (statement) => execFileSync("/usr/bin/sqlite3", [db, statement]);
+  sql(`create table thread_read_receipts(thread_id text, first_unread_turn text, revision text, last_published_turn text);
+       insert into thread_read_receipts values ('${id}', null, '1', 'turn-1');`);
+  const h = new HookSource({ port: 0, token: "t" });
+  const stop = (turn_id) => {
+    const env = { codexOriginator: "Codex Desktop" };
+    h.ingest({ agent: "codex", env, payload: { hook_event_name: "UserPromptSubmit", session_id: id, turn_id } });
+    h.ingest({ agent: "codex", env, payload: { hook_event_name: "Stop", session_id: id, turn_id } });
+  };
+  stop("turn-1");
+  const read = new CodexReadSource({ db, sessions: () => h.list() });
+  t.after(() => {
+    read.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const refresh = async () => {
+    const changed = once(read, "change", { signal: AbortSignal.timeout(2000) });
+    read.poll();
+    await changed;
+  };
+  const cards = () => mergeSessions({ hooks: h.list(), settings, codexRead: (s) => read.hasRead(s) });
+  assert.equal(cards().length, 1);
+  await refresh();
+  assert.equal(cards().length, 0);
+  stop("turn-2");
+  assert.equal(cards().length, 1, "the old read receipt can't hide the new completion");
+  sql("update thread_read_receipts set last_published_turn='turn-2', first_unread_turn='turn-2'");
+  await refresh();
+  assert.equal(cards().length, 1);
+  sql("update thread_read_receipts set first_unread_turn=null");
+  await refresh();
+  assert.equal(cards().length, 0);
+  sql("update thread_read_receipts set first_unread_turn='turn-2'");
+  await refresh();
+  assert.equal(cards().length, 1);
+  sql("update thread_read_receipts set first_unread_turn=null");
+  await refresh();
+  sql("drop table thread_read_receipts");
+  await refresh();
+  assert.equal(cards().length, 1, "an unsupported schema keeps manual review available");
+});
+
+test("Codex automatic permission review stays working while manual and unknown requests need input", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-approval-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const sessions = path.join(home, "sessions");
+  fs.mkdirSync(sessions);
+  const sessionId = "019ad10b-187b-7e8b-abcd-1234567890ab";
+  const transcriptPath = path.join(sessions, `rollout-fixture-${sessionId}.jsonl`);
+  const record = (turn_id, approvals_reviewer) => JSON.stringify({ type: "turn_context", payload: { turn_id, approvals_reviewer } });
+  fs.writeFileSync(transcriptPath, `${record("manual", "user")}\n${record("automatic", "auto_review")}\n`);
+
+  function request(turnId, options = {}) {
+    const h = new HookSource({ port: 0, token: "t" });
+    h.ingest({
+      agent: options.agent ?? "codex",
+      env: { codexHome: home },
+      payload: {
+        hook_event_name: "PermissionRequest", session_id: sessionId, turn_id: turnId,
+        transcript_path: options.transcriptPath ?? transcriptPath, tool_name: "Bash", tool_use_id: "ask",
+      },
+    });
+    return h.list()[0];
+  }
+
+  const automatic = request("automatic");
+  assert.equal(automatic.status, "working");
+  assert.equal(automatic.detail, "Automatic permission review");
+  assert.equal(request("manual").status, "waiting");
+  assert.equal(request("unrecorded").status, "waiting");
+  assert.equal(request("automatic", { agent: "claude" }).status, "waiting");
+
+  const outside = path.join(home, `rollout-outside-${sessionId}.jsonl`);
+  fs.writeFileSync(outside, `${record("automatic", "auto_review")}\n`);
+  assert.equal(request("automatic", { transcriptPath: outside }).status, "waiting");
+});
+
+test("subagent events stay on their parent, dedupe T3 workers, and never hide a pending card", () => {
+  const h = new HookSource({ port: 0, token: "t" });
+  const send = (agent, hook_event_name, session_id, fields = {}, env = {}) => h.ingest({ agent, env, payload: { hook_event_name, session_id, ...fields } });
+  send("claude", "PermissionRequest", "main", { tool_use_id: "ask" });
+  send("claude", "SubagentStart", "main", { agent_id: "helper" });
+  send("claude", "SubagentStart", "main", { agent_id: "helper" });
+  send("claude", "SubagentStop", "main", { agent_id: "helper-other" });
+  send("claude", "SubagentStart", "main", { agent_id: "helper-other" });
+  send("claude", "PostToolUse", "main", { agent_id: "helper", tool_use_id: "ask" });
+  assert.deepEqual(h.subagents("claude:main"), ["claude:helper"]);
+  assert.equal(h.list()[0].status, "waiting");
+  send("claude", "SubagentStop", "main", { agent_id: "helper" });
+  send("claude", "PostToolUse", "main", { agent_id: "helper", tool_use_id: "ask" });
+  assert.deepEqual(h.subagents("claude:main"), []);
+  assert.equal(h.list()[0].status, "waiting");
+
+  const env = { t3ThreadId: "parent" };
+  send("codex", "SubagentStart", "thread", { agent_id: "child-id" }, env);
+  send("codex", "SubagentStart", "thread", { agent_id: "hook-only" }, env);
+  const parent = { id: "t3:parent", source: "t3", status: "working" };
+  const child = { id: "t3:child", source: "t3", agent: "codex", subagent: true, parentId: parent.id, providerThreadId: "child-id", status: "working" };
+  const merged = mergeSessions({ t3: [parent, child], settings: { ...settings, showSubagents: false }, subagents: (id) => h.subagents(id) });
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].subagentCount, 2);
+});
+
 test("T3 rows map to sessions with exact thread links", () => {
   const s = toSession({ threadId: "abc", runId: "r1", provider: "codex_5a", status: "waiting", requestedAt: "2026-12-04T10:00:00Z", completedAt: null, title: "T", project: "P", cwd: "/p", relationship: null, pendingRequests: 0, lastMessage: null }, "env1");
   assert.equal(s.agent, "codex");
@@ -70,6 +262,33 @@ test("T3 rows map to sessions with exact thread links", () => {
   assert.equal(s.open.url, "t3code://threads/env1/abc");
   const pending = toSession({ threadId: "b", runId: "r", provider: "claudeAgent", status: "running", requestedAt: "2026-12-04T10:00:00Z", pendingRequests: 1 }, "env1");
   assert.equal(pending.status, "waiting");
+});
+
+test("T3 clears a finished run only when its latest visit covers the completion", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-t3-visits-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const db = path.join(dir, "t3.sqlite");
+  const sql = (statement) => execFileSync("/usr/bin/sqlite3", ["-json", db, statement], { encoding: "utf8" });
+  const completed = new Date(Date.now() - 5000).toISOString();
+  const visitedBefore = new Date(Date.parse(completed) - 1000).toISOString();
+  sql(`create table orchestration_v2_projection_runs(thread_id, run_id, ordinal, provider, provider_thread_id, status, requested_at, completed_at);
+       create table orchestration_v2_projection_threads(thread_id, title, project_id, payload_json, archived_at, deleted_at);
+       create table projection_projects(project_id, title, workspace_root);
+       create table orchestration_v2_projection_runtime_requests(thread_id, status);
+       create table orchestration_v2_projection_messages(thread_id, role, updated_at, payload_json);
+       create table orchestration_events(sequence integer primary key, aggregate_kind, stream_id, event_type, payload_json);
+       insert into orchestration_v2_projection_threads values ('a', 'Test', null, '{}', null, null);
+       insert into orchestration_v2_projection_runs values ('a', 'run-1', 1, 'claude', null, 'completed', '${visitedBefore}', '${completed}');
+       insert into orchestration_events values (1, 'thread', 'a', 'thread.visited', '{"lastVisitedAt":"${visitedBefore}"}');`);
+  const cards = () => mergeSessions({ t3: JSON.parse(sql(buildQuery(60))).map((row) => toSession(row, "env")), settings });
+  assert.equal(cards().length, 1);
+  sql(`insert into orchestration_events values (2, 'thread', 'a', 'thread.visited', '{"lastVisitedAt":"${completed}"}');`);
+  assert.equal(cards().length, 0);
+  sql(`insert into orchestration_v2_projection_runtime_requests values ('a', 'pending');`);
+  assert.equal(cards()[0].status, "waiting");
+  sql(`delete from orchestration_v2_projection_runtime_requests;
+       insert into orchestration_events values (3, 'thread', 'a', 'thread.marked-unread', '{"lastVisitedAt":"${visitedBefore}"}');`);
+  assert.equal(cards().length, 1);
 });
 
 test("merge: reviewed and stale finished sessions drop out; waiting sorts first", () => {
