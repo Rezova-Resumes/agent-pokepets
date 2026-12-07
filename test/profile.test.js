@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { resolveProfile } = require("../src/main/profile");
+const { resolveProfile, realPath, overlaps } = require("../src/main/profile");
 const hooksInstall = require("../src/main/hooks-install");
 
 const home = "/Users/me";
@@ -32,18 +32,77 @@ test("npm start uses its own name, data, hook dir and port, and leaves hooks alo
 });
 
 test("a custom data dir keeps everything inside it, with a random port", () => {
+  const dir = path.join(os.tmpdir(), "pp-custom-x");
   for (const packaged of [true, false]) {
-    const p = resolveProfile({ packaged, env: { POKEPETS_DATA_DIR: "/tmp/pp" }, home, appData });
-    assert.equal(p.dataDir, "/tmp/pp");
-    assert.equal(p.appDir, "/tmp/pp/app-dir");
+    const p = resolveProfile({ packaged, env: { POKEPETS_DATA_DIR: dir }, home, appData });
+    assert.equal(p.kind, "custom");
+    assert.equal(p.dataDir, realPath(dir)); // /var/folders/… → /private/var/folders/…
+    assert.equal(p.appDir, path.join(realPath(dir), "app-dir"));
     assert.equal(p.port, 0);
     assert.equal(p.manageHooks, false); // even a packaged build: it's a throwaway run
     assert.equal(p.manageLoginItem, false);
+    assert.equal(p.appName, packaged ? "Agent PokePets Test" : "Agent PokePets Dev");
   }
 });
 
-test("a dev build refuses the installed app's data dir", () => {
-  assert.throws(() => resolveProfile({ packaged: false, env: { POKEPETS_DATA_DIR: `${appData}/Agent PokePets/` }, home, appData }), /installed app's data/);
+test("every profile has its own credential service; throwaway dirs get one each", () => {
+  const prod = resolveProfile({ packaged: true, home, appData });
+  const dev = resolveProfile({ packaged: false, home, appData });
+  const a = resolveProfile({ packaged: true, env: { POKEPETS_DATA_DIR: "/tmp/pp-a" }, home, appData });
+  const b = resolveProfile({ packaged: true, env: { POKEPETS_DATA_DIR: "/tmp/pp-b" }, home, appData });
+  const names = [prod, dev, a, b].map((p) => p.credentialService);
+  assert.equal(new Set(names).size, 4, names.join(" "));
+  assert.equal(prod.credentialService, "com.osirispatience.agent-pokepets.prod");
+  // A packaged throwaway run doesn't share the installed app's name, which keys Electron's Keychain item.
+  assert.notEqual(a.appName, prod.appName);
+});
+
+test("development profiles refuse the installed app's folders, however they're spelled", () => {
+  const prodData = `${appData}/Agent PokePets`;
+  for (const [packaged, dir] of [
+    [false, prodData],
+    [false, `${prodData}/`],
+    [false, `${appData}/x/../Agent PokePets`],
+    [false, `${prodData}/sub`], // inside it
+    [false, appData], // contains it
+    [false, `${home}/.agent-pokepets`], // the hook folder
+    [true, prodData], // a packaged throwaway run too
+  ]) {
+    assert.throws(() => resolveProfile({ packaged, env: { POKEPETS_DATA_DIR: dir }, home, appData }), /overlaps the installed app/, dir);
+  }
+});
+
+test("symbolic links to the installed app's folders are refused", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pp-link-"));
+  const fakeHome = path.join(root, "home");
+  const fakeAppData = path.join(fakeHome, "Library/Application Support");
+  fs.mkdirSync(path.join(fakeAppData, "Agent PokePets"), { recursive: true });
+  fs.mkdirSync(path.join(fakeHome, ".agent-pokepets"));
+  fs.symlinkSync(path.join(fakeAppData, "Agent PokePets"), path.join(root, "data-link"));
+  fs.symlinkSync(path.join(fakeHome, ".agent-pokepets"), path.join(root, "hooks-link"));
+  fs.symlinkSync(fakeAppData, path.join(root, "parent-link"));
+  for (const dir of ["data-link", "hooks-link", "parent-link/Agent PokePets", "data-link/not-yet-created"]) {
+    assert.throws(
+      () => resolveProfile({ packaged: false, env: { POKEPETS_DATA_DIR: path.join(root, dir) }, home: fakeHome, appData: fakeAppData }),
+      /overlaps the installed app/,
+      dir,
+    );
+  }
+  // The dev default folder being a symlink to production is refused too.
+  fs.symlinkSync(path.join(fakeAppData, "Agent PokePets"), path.join(fakeAppData, "Agent PokePets Dev"));
+  assert.throws(() => resolveProfile({ packaged: false, home: fakeHome, appData: fakeAppData }), /overlaps the installed app/);
+  // A real separate folder is fine.
+  assert.doesNotThrow(() => resolveProfile({ packaged: false, env: { POKEPETS_DATA_DIR: path.join(root, "own") }, home: fakeHome, appData: fakeAppData }));
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("realPath and overlaps", () => {
+  assert.equal(realPath("/definitely/not/here"), "/definitely/not/here");
+  assert.ok(overlaps("/a/b", "/a/b"));
+  assert.ok(overlaps("/a/b", "/a/b/c"));
+  assert.ok(overlaps("/a/b/c", "/a/b"));
+  assert.ok(!overlaps("/a/b", "/a/bc"));
+  assert.ok(!overlaps("/a/b", "/a/c"));
 });
 
 test("ensureAppDir for another profile writes only its own dir and no hook script", () => {

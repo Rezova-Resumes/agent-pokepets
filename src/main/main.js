@@ -94,6 +94,19 @@ function syncWakeFlag(on = settings().wakeWithAgents) {
   } catch {}
 }
 
+/**
+ * The only place that touches the macOS login item. Other profiles never call the API, not even
+ * to turn it off: an unpackaged build would edit Electron.app's entry, and a throwaway packaged
+ * run would edit the installed app's.
+ */
+let loginItemCalls = 0; // POKEPETS_DEBUG exposes this so tests can prove other profiles never call it
+function setLoginItem(on) {
+  if (!PROFILE.manageLoginItem) return false;
+  loginItemCalls++;
+  app.setLoginItemSettings({ openAtLogin: Boolean(on) });
+  return true;
+}
+
 function quitUntilReopened() {
   syncWakeFlag(false);
   app.quit();
@@ -604,6 +617,10 @@ function registerIpc() {
     if (!DEBUG) throw new Error("debug only");
     debugCursor = pt && Number.isFinite(pt.x) && Number.isFinite(pt.y) ? { x: pt.x, y: pt.y } : null;
   });
+  handle("debug-login-item-calls", () => {
+    if (!DEBUG) throw new Error("debug only");
+    return loginItemCalls;
+  });
   handle("debug-shortcuts", () => {
     if (!DEBUG) throw new Error("debug only");
     return shortcuts.SHORTCUTS.map((d) => ({ id: d.id, registered: globalShortcut.isRegistered(settings()[SHORTCUTS_KEY][d.id].accelerator) }));
@@ -714,7 +731,7 @@ function applySettings(patch) {
   settingsStore.save();
   if (next.petSize !== s.petSize && petWin) applyPetLayout();
   if (!PROFILE.manageLoginItem) next.launchAtLogin = false;
-  if (next.launchAtLogin !== s.launchAtLogin) app.setLoginItemSettings({ openAtLogin: Boolean(next.launchAtLogin) });
+  if (next.launchAtLogin !== s.launchAtLogin) setLoginItem(next.launchAtLogin);
   next.wakeWithAgents = next.wakeWithAgents !== false;
   if (next.wakeWithAgents !== s.wakeWithAgents) syncWakeFlag(next.wakeWithAgents);
   if (next.petVisible !== s.petVisible) setPetVisible(next.petVisible);
@@ -791,6 +808,10 @@ app.whenReady().then(async () => {
     settingsStore.data.settingsVersion = 3;
     settingsStore.save();
   }
+  if (!PROFILE.manageLoginItem && settingsStore.data.launchAtLogin) {
+    settingsStore.data.launchAtLogin = false;
+    settingsStore.save();
+  }
   gameStore = new JsonStore(path.join(dir, "game.json"), game.initialState());
   usageStore = new JsonStore(path.join(dir, "usage.json"), {});
   uiStore = new JsonStore(path.join(dir, "ui.json"), { reviewed: {} });
@@ -802,7 +823,7 @@ app.whenReady().then(async () => {
   // Re-arm on every launch: a "Quit until I reopen it" ends once you reopen the app.
   syncWakeFlag();
   // Keep the login item pointing at wherever the app lives now.
-  if (settings().launchAtLogin && PROFILE.manageLoginItem) app.setLoginItemSettings({ openAtLogin: true });
+  if (settings().launchAtLogin) setLoginItem(true);
   hooks = new HookSource({ port, token, isT3Hosted: defaultIsT3Hosted });
   hooks.on("change", refreshSessions);
   hooks.on("error", (err) => console.error("[hooks]", err.message));
