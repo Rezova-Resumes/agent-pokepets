@@ -5,7 +5,12 @@
 // | -------------------------- | ----------------------- | ---------------------------------------- | ---------------------------- | ----------------- |
 // | Installed app              | Agent PokePets          | Application Support/Agent PokePets       | ~/.agent-pokepets, 47621     | Managed           |
 // | npm start                  | Agent PokePets Dev      | Application Support/Agent PokePets Dev   | ~/.agent-pokepets-dev, 47622 | Never touched     |
-// | POKEPETS_DATA_DIR (either) | Agent PokePets Dev/Test | that directory                           | <dir>/app-dir, random port   | Never touched     |
+// | Signed dev app (--dev)     | Agent PokePets Dev App  | Application Support/Agent PokePets Dev App | ~/.agent-pokepets-devapp, 47623 | Never touched |
+// | POKEPETS_DATA_DIR (any)    | …Dev / …Test / …Dev App | that directory                           | <dir>/app-dir, random port   | Never touched     |
+//
+// The signed dev app (npm run package -- --dev) is a packaged build with its own bundle id, so it
+// gets its own macOS permissions; a marker file in its Resources (channel "devapp") selects its
+// profile. It counts as development: shortcuts start off and keep their own settings key.
 //
 // Only the installed app with its default data directory edits ~/.claude/settings.json,
 // ~/.codex/hooks.json or the login item, because the hook script always reports to the
@@ -18,6 +23,7 @@ const crypto = require("node:crypto");
 
 const PROD = { appName: "Agent PokePets", appDirName: ".agent-pokepets", port: 47621 };
 const DEV = { appName: "Agent PokePets Dev", appDirName: ".agent-pokepets-dev", port: 47622 };
+const DEVAPP = { appName: "Agent PokePets Dev App", appDirName: ".agent-pokepets-devapp", port: 47623 };
 const TEST_NAME = "Agent PokePets Test"; // packaged build with a custom data dir
 const CREDENTIAL_PREFIX = "com.osirispatience.agent-pokepets";
 
@@ -49,16 +55,18 @@ function overlaps(a, b) {
 }
 
 /**
- * @param {{ packaged: boolean, env?: Record<string,string|undefined>, home: string, appData: string, realpath?: Function }} input
- *   `appData` is ~/Library/Application Support. `realpath` is injectable for tests.
+ * @param {{ packaged: boolean, channel?: string|null, env?: Record<string,string|undefined>, home: string, appData: string, realpath?: Function }} input
+ *   `appData` is ~/Library/Application Support. `channel` is "devapp" for the signed dev app
+ *   (from its marker file; ignored unless packaged). `realpath` is injectable for tests.
  */
-function resolveProfile({ packaged, env = {}, home, appData, realpath }) {
+function resolveProfile({ packaged, channel = null, env = {}, home, appData, realpath }) {
   const real = (p) => realPath(p, realpath);
-  const dev = !packaged;
+  const devApp = packaged && channel === "devapp";
+  const dev = !packaged || devApp;
   const custom = env.POKEPETS_DATA_DIR ? real(env.POKEPETS_DATA_DIR) : null;
   const isDefault = !custom;
-  const kind = isDefault ? (dev ? "dev" : "prod") : "custom";
-  const base = dev ? DEV : PROD;
+  const kind = isDefault ? (devApp ? "devapp" : dev ? "dev" : "prod") : "custom";
+  const base = devApp ? DEVAPP : dev ? DEV : PROD;
 
   const prodData = real(path.join(appData, PROD.appName));
   const prodAppDir = real(path.join(home, PROD.appDirName));
@@ -78,7 +86,9 @@ function resolveProfile({ packaged, env = {}, home, appData, realpath }) {
     }
   }
 
-  const appName = kind === "custom" ? (dev ? DEV.appName : TEST_NAME) : base.appName;
+  // The name also keys Electron's Keychain item, which is tied to the signature of the app that
+  // made it, so each differently signed build gets its own name.
+  const appName = kind === "custom" ? (devApp ? DEVAPP.appName : dev ? DEV.appName : TEST_NAME) : base.appName;
   // Throwaway data dirs get their own credential namespace each, derived from the folder.
   const credentialService =
     kind === "custom" ? `${CREDENTIAL_PREFIX}.test.${crypto.createHash("sha256").update(dataDir).digest("hex").slice(0, 16)}` : `${CREDENTIAL_PREFIX}.${kind}`;
@@ -104,4 +114,4 @@ function publicProfile(p) {
   return { kind: p.kind, dev: p.dev, appName: p.appName, dataDir: p.dataDir, appDir: p.appDir, port: p.port, manageHooks: p.manageHooks, manageLoginItem: p.manageLoginItem, credentialService: p.credentialService };
 }
 
-module.exports = { resolveProfile, publicProfile, realPath, overlaps, PROD, DEV, TEST_NAME };
+module.exports = { resolveProfile, publicProfile, realPath, overlaps, PROD, DEV, DEVAPP, TEST_NAME };

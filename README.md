@@ -84,6 +84,20 @@ The app name also keys Electron's Keychain storage, so credentials added later s
 
 Global shortcuts start off in `npm start` builds and are saved separately from the installed app's. If you turn one on while the installed app uses the same combo, both respond to it; Settings warns about this, so pick a different combo for the dev build.
 
+### Native helper
+
+`native/helper/main.swift` is a small Swift program, `pokepets-helper`, for the few things Electron can't do: report and (only when you turn a feature on) request the Input Monitoring and Screen Recording permissions, notice Command+Command with a listen-only tap on modifier keys, and capture one window to memory. The app starts it only while a feature needs it and talks to it with JSON lines on stdin/stdout (`src/main/native.js`); it exits when the app does. It has no dependencies; building it needs the Xcode command line tools (`xcode-select --install`). `npm run package` builds it into `dist/helper/` and puts it in the app's `Contents/Resources`.
+
+macOS ties those permissions to an app's code signature. An ad hoc signature changes with every build, so permissions granted to one build don't carry over to the next. For testing permission features there's a separately signed dev app:
+
+```sh
+npm run package:dev                        # dist/Agent PokePets Dev-darwin-arm64/Agent PokePets Dev.app
+npm run probe:dev-permissions              # what it can do, launched as macOS would launch it
+npm run probe:dev-permissions -- --request # also shows macOS's permission prompts
+```
+
+It has its own bundle id (`com.osirispatience.agent-pokepets.dev`), name, data (`Application Support/Agent PokePets Dev App`), hook dir (`~/.agent-pokepets-devapp`), port 47623, Keychain item and permissions, and like `npm start` it never touches hooks or the login item. `scripts/sign-dev.mjs` signs it with a local self-signed certificate, "Agent PokePets Local", kept in its own keychain in `~/Library/Application Support/Agent PokePets Dev Signing/` (not the login keychain, never trusted system-wide, private key not exportable). It refuses to sign anything but the dev app. Without that keychain, `package:dev` fails at signing; the installed app and releases stay ad hoc signed and don't need it.
+
 ## Release
 
 Everything runs locally; there's no CI.
@@ -96,7 +110,7 @@ npm run release -- publish 0.2.0             # asks you to type the version, the
 npm run release -- abort 0.2.0               # drops an unpublished prepared release
 ```
 
-`prepare` runs `npm ci`, the unit and e2e tests, and packages the app with only its runtime files (`package.json`, `src/`, `data/`, `assets/hook.sh`; see `scripts/lib/package-policy.mjs`). It signs it ad hoc and checks the version, bundle id and signature. It also checks that `app.asar` holds exactly the tracked, allowed files, unchanged and with nothing that looks like a credential. It then starts the app in a throwaway profile, builds `Agent-PokePets-<v>-arm64.zip` and `.dmg`, and writes `SHA256SUMS` and release notes to `dist/release/<v>/`. Finally it commits `Release v<v>` and tags it, both locally only. If it fails or you press Ctrl-C before the commit, it undoes its changes; after that, or if it was killed, run `abort`.
+`prepare` runs `npm ci`, the unit and e2e tests, builds the native helper from source, and packages the app with only its runtime files (`package.json`, `src/`, `data/`, `assets/hook.sh`; see `scripts/lib/package-policy.mjs`) plus the helper. It signs it ad hoc and checks the version, bundle id and signatures, and that the helper is the one just built. It also checks that `app.asar` holds exactly the tracked, allowed files, unchanged and with nothing that looks like a credential. It then starts the app in a throwaway profile, builds `Agent-PokePets-<v>-arm64.zip` and `.dmg`, and writes `SHA256SUMS` and release notes to `dist/release/<v>/`. Finally it commits `Release v<v>` and tags it, both locally only. If it fails or you press Ctrl-C before the commit, it undoes its changes; after that, or if it was killed, run `abort`.
 
 `publish` re-checks the files against their checksums, that the repo is private, and asks you to type the version. It pushes the release commit and tag in one atomic push and creates a **draft** release. Then it uploads the files, downloads them again to compare checksums, and only then publishes the draft (as a prerelease for betas). If anything fails, such as the network, run `publish` again: it skips what's already done, replaces half-uploaded or mismatched files, and never makes a second release.
 
