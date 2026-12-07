@@ -143,8 +143,11 @@ function withOurHooks(config, agent, { removeAgentPet = false } = {}) {
   let hooks = stripHandlers(config.hooks, (c) => c.includes(MARKER) || (removeAgentPet && c.includes(AGENTPET_MARKER)));
   hooks = { ...hooks };
   for (const event of TARGETS[agent].events) {
-    const timeout = event === "Interrupt" ? 2 : 5;
-    const handler = { type: "command", command: commandFor(agent), async: true, timeout };
+    const syncCodexSessionEnd = agent === "codex" && event === "SessionEnd";
+    const timeout = event === "Interrupt" ? 2 : syncCodexSessionEnd ? 3 : 5;
+    const handler = syncCodexSessionEnd
+      ? { type: "command", command: commandFor(agent), timeout }
+      : { type: "command", command: commandFor(agent), async: true, timeout };
     hooks[event] = [...(hooks[event] ?? []), { hooks: [handler] }];
   }
   return { ...config, hooks };
