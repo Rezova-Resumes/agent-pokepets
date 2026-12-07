@@ -758,6 +758,13 @@ function release() {
   api.petDragEnd({});
 }
 hit.addEventListener("pointerup", release);
+hit.addEventListener("pointercancel", release);
+// The window follows the cursor while dragging, so moves keep arriving here. If one comes with
+// the button already up, the pointerup went missing (released over another window, a native
+// menu ate it...): drop the pet instead of leaving it stuck to the cursor.
+document.addEventListener("pointermove", (ev) => {
+  if (pressing && !(ev.buttons & 1)) release();
+});
 hit.addEventListener("contextmenu", (ev) => {
   ev.preventDefault();
   api.petMenu();
@@ -765,6 +772,8 @@ hit.addEventListener("contextmenu", (ev) => {
 hit.addEventListener("lostpointercapture", release);
 
 api.onPetDrag((d) => {
+  // Main is still dragging but the button isn't held here (e.g. the page reloaded mid-drag).
+  if ((d.phase === "start" || d.phase === "move") && !pressing) return api.petDragEnd({});
   if (d.phase === "start") {
     drag.dist = 0;
     drag.row = 0;
