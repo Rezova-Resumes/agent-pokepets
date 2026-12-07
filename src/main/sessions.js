@@ -2,6 +2,8 @@
 // Merges T3 threads and terminal hook sessions into one list, like ChatGPT pets' overlay:
 // working, waiting for you, or ready for review. A finished session stays until you open or
 // dismiss it, its source marks that completion read, or the retention window passes.
+// A T3 thread that ended its turn while its subagent threads still run isn't finished: it
+// shows as working (or waiting, if a hidden subagent needs you) until they're done.
 //
 // Priority matches ChatGPT pets: needs input, then failed, then ready, then running.
 const ORDER = { waiting: 0, error: 1, ready: 2, working: 3, idle: 4 };
@@ -10,16 +12,28 @@ function mergeSessions({ t3 = [], hooks = [], t3Detail = () => null, subagents =
   const retentionMs = (settings.readyRetentionMin ?? 60) * 60_000;
   const out = [];
   const childIds = new Map();
+  const childWaiting = new Set();
   for (const child of t3) {
     if (!child.subagent || !child.parentId || !["working", "waiting"].includes(child.status)) continue;
     const ids = childIds.get(child.parentId) ?? [];
     ids.push(child.providerThreadId ? `${child.agent}:${child.providerThreadId}` : child.id);
     childIds.set(child.parentId, ids);
+    if (child.status === "waiting") childWaiting.add(child.parentId);
   }
   const consider = (s) => {
     if (settings.sources?.[s.source] === false) return;
     if (s.subagent && !settings.showSubagents) return;
     if (s.status === "stopped") return;
+    if (childIds.has(s.id) && (s.status === "ready" || s.status === "working")) {
+      // Only T3's own child threads hold a parent open: they come from T3's database, while a
+      // missed SubagentStop hook could keep a finished parent working for hours.
+      const n = new Set([...childIds.get(s.id), ...subagents(s.id)]).size;
+      const hiddenAsk = !settings.showSubagents && childWaiting.has(s.id);
+      const detail = hiddenAsk ? "A subagent needs your input"
+        : s.status === "ready" ? `Waiting on ${n} ${n === 1 ? "subagent" : "subagents"}` : s.detail;
+      out.push({ ...s, status: hiddenAsk ? "waiting" : "working", detail, subagentCount: n });
+      return;
+    }
     if (s.status === "ready" && (s.seen || (s.source === "codex" && codexRead(s)))) return;
     const finished = s.status === "ready" || s.status === "error";
     if (finished) {
