@@ -32,31 +32,48 @@ function buildQuery(recentMinutes, { hasTurnItems = true } = {}) {
     : "";
   return `
 with latest as (
-  select r.* from orchestration_v2_projection_runs r
+  select r.thread_id, r.run_id, r.provider, r.provider_thread_id, r.status,
+    r.requested_at, r.completed_at, t.title, t.project_id,
+    json_extract(t.payload_json, '$.lineage.relationshipToParent') as relationship,
+    json_extract(t.payload_json, '$.lineage.parentThreadId') as parentThreadId,
+    (select count(*) from orchestration_v2_projection_runtime_requests q
+       where q.thread_id = r.thread_id and q.status != 'resolved') as pendingRequests
+  from orchestration_v2_projection_runs r
+  join orchestration_v2_projection_threads t on t.thread_id = r.thread_id
   where r.ordinal = (select max(r2.ordinal) from orchestration_v2_projection_runs r2 where r2.thread_id = r.thread_id)
-    and (r.status in (${ACTIVE.map((s) => `'${s}'`).join(",")})
-         or r.completed_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${minutes} minutes'))
+    and t.archived_at is null and t.deleted_at is null
+), classified as (
+  -- Match mapStatus: a failed run stays failed even if it still has a request.
+  select latest.*,
+    (status in (${ACTIVE.map((s) => `'${s}'`).join(",")})
+      or (status is not 'failed' and pendingRequests > 0)) as isActive
+  from latest
+), recent as (
+  select * from classified
+  where isActive is not true
+    and completed_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${minutes} minutes')
+  order by completed_at desc
+  limit 60
+), visible as (
+  select * from classified where isActive
+  union all
+  select * from recent
 )
 select l.thread_id as threadId, l.run_id as runId, l.provider, l.status,
   l.requested_at as requestedAt, l.completed_at as completedAt,
-  t.title, p.title as project, p.workspace_root as cwd,
-  json_extract(t.payload_json, '$.lineage.relationshipToParent') as relationship,
-  json_extract(t.payload_json, '$.lineage.parentThreadId') as parentThreadId,
+  l.title, p.title as project, p.workspace_root as cwd,
+  l.relationship, l.parentThreadId,
   l.provider_thread_id as providerThreadId,
   (select json_extract(e.payload_json, '$.lastVisitedAt') from orchestration_events e
      where e.aggregate_kind = 'thread' and e.stream_id = l.thread_id
        and e.event_type in ('thread.visited', 'thread.marked-unread')
      order by e.sequence desc limit 1) as lastVisitedAt,
-  (select count(*) from orchestration_v2_projection_runtime_requests q
-     where q.thread_id = l.thread_id and q.status != 'resolved') as pendingRequests,
+  l.pendingRequests,
   (select substr(json_extract(m.payload_json, '$.text'), 1, 280) from orchestration_v2_projection_messages m
      where m.thread_id = l.thread_id and m.role = 'assistant' order by m.updated_at desc limit 1) as lastMessage${failureSelect}
-from latest l
-join orchestration_v2_projection_threads t on t.thread_id = l.thread_id
-left join projection_projects p on p.project_id = t.project_id
-where t.archived_at is null and t.deleted_at is null
-order by coalesce(l.completed_at, l.requested_at) desc
-limit 60`;
+from visible l
+left join projection_projects p on p.project_id = l.project_id
+order by coalesce(l.completed_at, l.requested_at) desc`;
 }
 
 /** Collapses provider instance ids like "codex_518d…" to the agent name. */

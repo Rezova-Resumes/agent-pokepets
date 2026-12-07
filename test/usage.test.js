@@ -315,8 +315,10 @@ function assertGameplay(store, tokens, encounters) {
   const state = store.data;
   assert.equal(state.lifetimeTokens, tokens);
   assert.equal(game.equipped(state).xp, 125 + tokens / gameContext.settings.tokensPerXp);
-  assert.equal(state.pets.length, 1 + encounters);
-  assert.equal(state.log.filter(({ type }) => type === "caught").length, encounters);
+  assert.equal(state.pets.length, 1);
+  assert.deepEqual(state.pendingEncounters.map(({ milestone }) => milestone),
+    Array.from({ length: encounters }, (_, index) => (index + 1) * gameContext.settings.encounterEvery));
+  assert.ok(state.pendingEncounters.every(({ options }) => options.length > 0));
   assert.equal(state.nextEncounterAt, (encounters + 1) * gameContext.settings.encounterEvery);
 }
 
@@ -445,7 +447,7 @@ test("tracker recovers exactly one gameplay award at each save interruption", as
       assert.deepEqual(reopened.errors, []);
       assert.equal(reopened.store.data.totals.lifetime, 10_100);
       assertGameplay(reopened.gameStore, 10_100, 1);
-      assert.equal(reopened.events.filter(({ type }) => type === "encounter").length, stage === "after game save" ? 0 : 1);
+      assert.equal(reopened.events.filter(({ type }) => type === "encounter-ready").length, stage === "after game save" ? 0 : 1);
       assert.equal(reopened.store.data.gameCredit.id, reopened.gameStore.data.usageCreditId);
       const replay = openTracker(dir, { roots });
       await replay.tracker.scan();
@@ -479,7 +481,7 @@ test("a failed game save retries the pending batch before committing newer usage
   assert.deepEqual(savedReceipts, [pendingId, pendingId, store.data.gameCredit.id]);
   assert.equal(store.data.totals.lifetime, 10_200);
   assertGameplay(gameStore, 10_200, 1);
-  assert.equal(events.filter(({ type }) => type === "encounter").length, 1);
+  assert.equal(events.filter(({ type }) => type === "encounter-ready").length, 1);
   assert.deepEqual(errors, ["temporary game write failure"]);
 });
 

@@ -463,6 +463,16 @@ test("T3 rows map to sessions with exact thread links", () => {
   assert.equal(pending.status, "waiting");
 });
 
+const T3_SCHEMA = `
+  create table orchestration_v2_projection_runs(thread_id, run_id, ordinal, provider, provider_thread_id, status, requested_at, completed_at);
+  create table orchestration_v2_projection_threads(thread_id, title, project_id, payload_json, archived_at, deleted_at);
+  create table projection_projects(project_id, title, workspace_root);
+  create table orchestration_v2_projection_runtime_requests(thread_id, status);
+  create table orchestration_v2_projection_messages(thread_id, role, updated_at, payload_json);
+  create table orchestration_v2_projection_turn_items(turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json);
+  create table orchestration_events(sequence integer primary key, aggregate_kind, stream_id, event_type, payload_json);
+`;
+
 test("T3 clears a finished run only when its latest visit covers the completion", (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-t3-visits-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -470,13 +480,7 @@ test("T3 clears a finished run only when its latest visit covers the completion"
   const sql = (statement) => execFileSync("/usr/bin/sqlite3", ["-json", db, statement], { encoding: "utf8" });
   const completed = new Date(Date.now() - 5000).toISOString();
   const visitedBefore = new Date(Date.parse(completed) - 1000).toISOString();
-  sql(`create table orchestration_v2_projection_runs(thread_id, run_id, ordinal, provider, provider_thread_id, status, requested_at, completed_at);
-       create table orchestration_v2_projection_threads(thread_id, title, project_id, payload_json, archived_at, deleted_at);
-       create table projection_projects(project_id, title, workspace_root);
-       create table orchestration_v2_projection_runtime_requests(thread_id, status);
-       create table orchestration_v2_projection_messages(thread_id, role, updated_at, payload_json);
-       create table orchestration_v2_projection_turn_items(turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json);
-       create table orchestration_events(sequence integer primary key, aggregate_kind, stream_id, event_type, payload_json);
+  sql(`${T3_SCHEMA}
        insert into orchestration_v2_projection_threads values ('a', 'Test', null, '{}', null, null);
        insert into orchestration_v2_projection_runs values ('a', 'run-1', 1, 'claude', null, 'completed', '${visitedBefore}', '${completed}');
        insert into orchestration_events values (1, 'thread', 'a', 'thread.visited', '{"lastVisitedAt":"${visitedBefore}"}');`);
@@ -489,6 +493,51 @@ test("T3 clears a finished run only when its latest visit covers the completion"
   sql(`delete from orchestration_v2_projection_runtime_requests;
        insert into orchestration_events values (3, 'thread', 'a', 'thread.marked-unread', '{"lastVisitedAt":"${visitedBefore}"}');`);
   assert.equal(cards().length, 1);
+});
+
+test("T3 keeps active work and unresolved requests alongside the 60 most recent completions", { timeout: 5000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-t3-active-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const db = path.join(dir, "t3.sqlite");
+  const sql = (statement) => execFileSync("/usr/bin/sqlite3", [db, statement]);
+  const old = "2025-01-01T00:00:00.000Z";
+  sql(`${T3_SCHEMA}
+       with recursive counter(n) as (values (1) union all select n + 1 from counter where n < 61)
+       insert into orchestration_v2_projection_runs
+       select 'recent-' || n, 'run-' || n, 1, 'codex', null, 'completed', '${old}',
+              strftime('%Y-%m-%dT%H:%M:%fZ', 'now', printf('-%d seconds', n)) from counter;
+       insert into orchestration_events (aggregate_kind, stream_id, event_type, payload_json)
+       select 'thread', thread_id, 'thread.visited', json_object('lastVisitedAt', completed_at)
+       from orchestration_v2_projection_runs where run_id not in ('run-1', 'run-61');
+       insert into orchestration_v2_projection_runs values
+         ('waiting', 'waiting-run', 1, 'codex', null, 'waiting', '${old}', null),
+         ('working', 'working-run', 1, 'codex', null, 'running', '${old}', null),
+         ('pending', 'pending-run', 1, 'claude', null, 'completed', '${old}', '2025-01-01T00:00:01.000Z'),
+         ('resolved', 'resolved-run', 1, 'claude', null, 'completed', '${old}', '${old}'),
+         ('failed', 'failed-run', 1, 'claude', null, 'failed', '${old}', '${old}'),
+         ('archived', 'archived-run', 1, 'codex', null, 'waiting', '${old}', null),
+         ('superseded', 'first-run', 1, 'codex', null, 'waiting', '${old}', null),
+         ('superseded', 'latest-run', 2, 'codex', null, 'completed', '${old}', '${old}');
+       insert into orchestration_v2_projection_threads
+       select distinct thread_id, thread_id, null, '{}', null, null from orchestration_v2_projection_runs;
+       update orchestration_v2_projection_threads set archived_at = '${old}' where thread_id = 'archived';
+       insert into orchestration_v2_projection_runtime_requests values
+         ('pending', 'pending'), ('resolved', 'resolved'), ('failed', 'pending');`);
+
+  const source = new T3Source({ db, envFile: path.join(dir, "missing-env"), recentMinutes: 60 });
+  async function poll() {
+    const changed = once(source, "change", { signal: AbortSignal.timeout(2000) });
+    source.poll();
+    const [t3] = await changed;
+    assert.equal(t3.filter((s) => s.status === "ready").length, 60);
+    const cards = mergeSessions({ t3, reviewed: { "run-1": true }, settings });
+    return cards.map((s) => [s.id, s.status]);
+  }
+  assert.deepEqual(await poll(), [["t3:pending", "waiting"], ["t3:waiting", "waiting"], ["t3:working", "working"]]);
+
+  sql(`update orchestration_v2_projection_runtime_requests set status = 'resolved' where thread_id = 'pending';
+       update orchestration_v2_projection_threads set deleted_at = '${old}' where thread_id = 'recent-1';`);
+  assert.deepEqual(await poll(), [["t3:waiting", "waiting"], ["t3:recent-61", "ready"], ["t3:working", "working"]]);
 });
 
 test("Codex usage-limit exhaustion turns Working into Failed while recoverable retries stay Working", () => {
@@ -739,4 +788,28 @@ test("tray: running threads fold into one card; finished ones get their own", ()
   // Expanded: every thread individually.
   r = trayEntries([mk("r1", "ready"), mk("w1", "working"), mk("w2", "working")], { expanded: true });
   assert.deepEqual(shape(r), ["r1", "w1", "w2"]);
+});
+
+test("tray: waiting cards outrank the working group at every limit and overflow identifies hidden attention", () => {
+  const { trayEntries } = require("../src/main/sessions");
+  const waiting = Array.from({ length: 7 }, (_, i) => ({ id: `waiting-${i}`, status: "waiting" }));
+  const working = { id: "working", status: "working" };
+  const ready = { id: "ready", status: "ready" };
+  const one = trayEntries([waiting[0], working], { max: 1 });
+  assert.deepEqual(one.entries.map((e) => e.session.id), [waiting[0].id]);
+  assert.equal(one.hidden, 1);
+  assert.equal(one.hiddenAttention, undefined);
+
+  for (let limit = 1; limit <= 6; limit++) {
+    const sessions = [...waiting, ready, working];
+    const collapsed = trayEntries(sessions, { max: limit });
+    assert.deepEqual(collapsed.entries.map((e) => e.session), waiting.slice(0, limit));
+    assert.equal(collapsed.hidden, sessions.length - limit);
+    assert.equal(collapsed.hiddenAttention, "waiting");
+  }
+  const roomLimited = trayEntries([waiting[0], ready, working], { max: 6, room: 1 });
+  assert.equal(roomLimited.hiddenAttention, "ready");
+  const expanded = trayEntries([...waiting, working], { expanded: true });
+  assert.equal(expanded.hidden, 2);
+  assert.equal(expanded.hiddenAttention, "waiting");
 });
