@@ -11,7 +11,8 @@
 // signalled. It never signals a process group and never matches processes by name, so it
 // can't reach the shell or agent that runs it, T3 Code or the installed app.
 
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { createOwnership, processTable } from "./lib/owned-processes.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -24,102 +25,25 @@ const DEADLINE_MS = Number(process.env.E2E_DEADLINE_MS) || 90_000; // lowered on
 const CALL_TIMEOUT_MS = 5_000;
 
 // Canonical path: the app resolves symlinks (/var → /private/var) before using its folders.
+if (!fs.existsSync(ELECTRON)) {
+  console.error("✖ Electron isn't downloaded yet. Run: node node_modules/electron/install.js");
+  process.exit(1);
+}
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-e2e-")));
 const dataDir = path.join(tmp, "data");
 let child = null;
 let failed = 0;
 const ELECTRON_BUNDLE = path.join(ROOT, "node_modules/electron/dist/Electron.app/");
 
-// ---- process ownership ----
-// A process is ours only if it's recorded here with the PID, start time and executable seen
-// when it was first observed as a child of a main process this run spawned (whose parent is
-// this script). Every signal re-checks all three plus the parent PID, so a recycled PID or an
-// unrelated process can never be signalled. No process groups, no name matching.
-const owned = new Map(); // pid → { pid, start, exe, parent: pid it must still be under, or 1 once orphaned }
-const mains = new Set(); // ChildProcess objects this run spawned
-
-/** { pid, ppid, start, exe } for live processes; read-only. */
-function processTable() {
-  const out = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,lstart=,comm="], { encoding: "utf8" });
-  return out
-    .split("\n")
-    .map((l) => /^\s*(\d+)\s+(\d+)\s+(\w{3} \w{3} [ \d]\d \d\d:\d\d:\d\d \d{4})\s+(.*)$/.exec(l))
-    .filter(Boolean)
-    .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), start: m[3], exe: m[4] }));
-}
-
-/** Records spawned mains and any new direct children of them. Cheap; called often. */
-function track(table = processTable()) {
-  for (const c of mains) {
-    if (!owned.has(c.pid)) {
-      const p = table.find((x) => x.pid === c.pid && x.ppid === process.pid && x.exe.startsWith(ELECTRON_BUNDLE));
-      if (p) owned.set(p.pid, { ...p, parent: process.pid, main: p.pid });
-    }
-  }
-  for (const p of table) {
-    const parent = owned.get(p.ppid);
-    if (!owned.has(p.pid) && parent && parent.main === parent.pid && p.exe.startsWith(ELECTRON_BUNDLE) && isSame(parent, table)) {
-      owned.set(p.pid, { ...p, parent: p.ppid, main: p.ppid });
-    }
-  }
-}
-const isSame = (rec, table) => table.some((x) => x.pid === rec.pid && x.start === rec.start && x.exe === rec.exe);
-
-/** The live, still-verified processes we own: same PID, start time and executable, and a parent that is its main or 1 (orphaned). */
-function verifiedOwned(filter = () => true, table = processTable()) {
-  return [...owned.values()].filter((rec) => {
-    if (!filter(rec)) return false;
-    const now = table.find((x) => x.pid === rec.pid);
-    return now && now.start === rec.start && now.exe === rec.exe && (now.ppid === rec.parent || now.ppid === 1);
-  });
-}
-
-function signal(recs, sig) {
-  for (const r of recs) {
-    try {
-      process.kill(r.pid, sig);
-    } catch {}
-  }
-}
-
-/** Kills owned processes that outlived their main (crash, timeout). Returns how many. */
-function reapOrphans() {
-  const table = processTable();
-  const liveMains = new Set(verifiedOwned((r) => r.main === r.pid, table).map((r) => r.pid));
-  const orphans = verifiedOwned((r) => r.main !== r.pid && !liveMains.has(r.main), table);
-  signal(orphans, "SIGKILL");
-  return orphans.length;
-}
-
-const tracker = setInterval(() => {
-  try {
-    track();
-  } catch {}
-}, 250);
-
-/** Ends one launched app: SIGTERM, then SIGKILL after `graceMs`, then reaps its helpers. */
-async function stopOwned(c, graceMs = 3000) {
-  if (!c) return;
-  track();
-  const mine = (r) => r.main === c.pid;
-  signal(verifiedOwned((r) => r.pid === c.pid), "SIGTERM");
-  const end = Date.now() + graceMs;
-  while (Date.now() < end && c.exitCode === null && c.signalCode === null) await sleep(100);
-  if (c.exitCode === null && c.signalCode === null) signal(verifiedOwned(mine), "SIGKILL");
-  await until(() => {
-    signal(verifiedOwned(mine), "SIGKILL"); // helpers left behind are orphans now
-    return verifiedOwned(mine).length === 0;
-  }, "helpers exit");
-  mains.delete(c);
-}
+// Only processes this run spawned are ever signalled; see lib/owned-processes.mjs.
+const procs = createOwnership(ELECTRON_BUNDLE);
+const { track, signal, reapOrphans, owned } = procs;
+const verifiedOwned = procs.verified;
+const stopOwned = (c) => procs.stop(c);
 
 /** Synchronous last resort for exit, errors, the deadline and signals. */
 function cleanup() {
-  clearInterval(tracker);
-  try {
-    track();
-    signal(verifiedOwned(), "SIGKILL");
-  } catch {}
+  procs.killAllSync();
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 process.on("exit", cleanup);
@@ -173,7 +97,7 @@ function launch({ customData = true } = {}) {
     env,
     stdio: ["ignore", "ignore", "pipe"],
   });
-  mains.add(child);
+  procs.add(child);
   child.stderr.on("data", () => {}); // drain
   child.on("exit", (code, sig) => child && console.log(`  (electron exited: ${code ?? sig})`));
 }
@@ -256,9 +180,23 @@ const eq = (a, b, what) => {
 const registered = (panel) => panel.eval("window.pokepets.debugShortcuts().then((r) => r[0].registered)");
 const shortcut = (panel) => panel.eval("window.pokepets.state().then((s) => s.shortcuts[0])");
 const openSettings = (panel) => panel.eval(`(async () => { document.querySelector("[data-tab=settings]").click(); await new Promise(r => setTimeout(r, 300)); return Boolean(document.querySelector(".keycap")); })()`);
-const startRecording = (panel) => panel.eval(`(async () => { document.querySelector(".keycap").click(); await new Promise(r => setTimeout(r, 200)); return document.querySelector(".keycap").textContent; })()`);
-const press = (panel, init) =>
-  panel.eval(`(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...${JSON.stringify(init)} })); await new Promise(r => setTimeout(r, 400)); return document.querySelector(".keycap").closest(".field").innerText; })()`);
+const fieldText = (panel) => panel.eval(`document.querySelector(".keycap")?.closest(".field")?.innerText ?? ""`);
+async function startRecording(panel) {
+  await panel.eval(`document.querySelector(".keycap").click()`);
+  return until(async () => {
+    const t = await panel.eval(`document.querySelector(".keycap")?.textContent`);
+    return t === "Type shortcut…" && t;
+  }, "recorder armed");
+}
+/** Presses keys in the recorder and waits for the shortcut row to change (an error or a new combo). */
+async function press(panel, init) {
+  const before = await fieldText(panel);
+  await panel.eval(`document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...${JSON.stringify(init)} })); true`);
+  return until(async () => {
+    const t = await fieldText(panel);
+    return t !== before && !t.includes("Type shortcut") && t;
+  }, "shortcut row updated");
+}
 
 launch();
 const panel = new Panel(await devtoolsPort());
@@ -397,10 +335,10 @@ await check("a crashed main process leaves no orphaned helpers", async () => {
     const live = processTable();
     return helpers.every((pid) => !live.some((p) => p.pid === pid && owned.get(pid)?.start === p.start));
   }, "orphans reaped");
-  mains.delete(crashed);
+  await procs.stop(crashed);
 });
 
 clearTimeout(deadline);
-clearInterval(tracker);
+
 console.log(failed ? `\n${failed} failed` : "\nall passed");
 process.exit(failed ? 1 : 0);
