@@ -1,25 +1,34 @@
 "use strict";
 // Merges T3 threads and terminal hook sessions into one list, like ChatGPT pets' overlay:
 // working, waiting for you, or ready for review. A finished session stays until you open or
-// dismiss it, or until the retention window passes.
+// dismiss it, its source marks that completion read, or the retention window passes.
 //
 // Priority matches ChatGPT pets: needs input, then failed, then ready, then running.
 const ORDER = { waiting: 0, error: 1, ready: 2, working: 3, idle: 4 };
 
-function mergeSessions({ t3 = [], hooks = [], t3Detail = () => null, reviewed = {}, settings, now = Date.now() }) {
+function mergeSessions({ t3 = [], hooks = [], t3Detail = () => null, subagents = () => [], codexRead = () => false, reviewed = {}, settings, now = Date.now() }) {
   const retentionMs = (settings.readyRetentionMin ?? 60) * 60_000;
   const out = [];
+  const childIds = new Map();
+  for (const child of t3) {
+    if (!child.subagent || !child.parentId || !["working", "waiting"].includes(child.status)) continue;
+    const ids = childIds.get(child.parentId) ?? [];
+    ids.push(child.providerThreadId ? `${child.agent}:${child.providerThreadId}` : child.id);
+    childIds.set(child.parentId, ids);
+  }
   const consider = (s) => {
     if (settings.sources?.[s.source] === false) return;
     if (s.subagent && !settings.showSubagents) return;
     if (s.status === "stopped") return;
+    if (s.status === "ready" && (s.seen || (s.source === "codex" && codexRead(s)))) return;
     const finished = s.status === "ready" || s.status === "error";
     if (finished) {
       if (s.reviewKey && reviewed[s.reviewKey]) return;
       if (now - (s.finishedAt ?? s.updatedAt) > retentionMs) return;
     }
     if (s.status === "idle" && now - s.updatedAt > retentionMs) return;
-    out.push(s);
+    const workers = new Set([...(childIds.get(s.id) ?? []), ...subagents(s.id)]);
+    out.push(workers.size ? { ...s, subagentCount: workers.size } : s);
   };
 
   for (const s of t3) {

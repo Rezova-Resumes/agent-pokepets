@@ -24,6 +24,7 @@ window.PP = (() => {
   const AGENTS = {
     claude: { label: "Claude", color: "#d97757" },
     codex: { label: "Codex", color: "#6b7280" },
+    antigravity: { label: "Antigravity", color: "#5376da" },
     kiro: { label: "Kiro", color: "#8b5cf6" },
     cursor: { label: "Cursor", color: "#3b82f6" },
     opencode: { label: "OpenCode", color: "#10b981" },

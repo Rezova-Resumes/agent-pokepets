@@ -8,6 +8,7 @@ const { JsonStore } = require("./store");
 const { UsageTracker } = require("./usage/tracker");
 const { T3Source } = require("./sources/t3");
 const { HookSource, defaultIsT3Hosted } = require("./sources/hooks");
+const { CodexReadSource } = require("./sources/codex-read");
 const { mergeSessions, summarize } = require("./sessions");
 const game = require("./game");
 const { SpriteCache } = require("./sprites");
@@ -54,7 +55,7 @@ const DEFAULT_SETTINGS = {
   tray: "always",
   trayMax: 3,
   showSubagents: false,
-  sources: { t3: true, claude: true, codex: true },
+  sources: { t3: true, claude: true, codex: true, antigravity: true },
   readyRetentionMin: 60,
   encounterEvery: 100_000_000,
   tokensPerXp: 25_000,
@@ -73,7 +74,7 @@ const TRAY_SPACE = 360; // room for the expanded stack: 6 cards plus the "View a
 const PET_PAD = 8;
 
 let settingsStore, gameStore, usageStore, uiStore;
-let tracker, t3, hooks, sprites, shortcutManager;
+let tracker, t3, hooks, codexRead, sprites, shortcutManager;
 let petWin = null;
 let panelWin = null;
 let tray = null;
@@ -215,6 +216,8 @@ function refreshSessions() {
     t3: t3.sessions,
     hooks: hooks.list(),
     t3Detail: (id) => hooks.t3Detail(id),
+    subagents: (id) => hooks.subagents(id),
+    codexRead: (s) => codexRead.hasRead(s),
     reviewed: uiStore.data.reviewed,
     settings: settings(),
   });
@@ -606,10 +609,20 @@ function registerIpc() {
   });
   // The hook script reports to the installed app only, so other profiles leave hooks alone.
   const hooksGuard = () => {
-    if (!PROFILE.manageHooks) throw new Error("Only the installed app with its normal data changes Claude Code and Codex hooks.");
+    if (!PROFILE.manageHooks) throw new Error("Only the installed app with its normal data changes agent hooks.");
   };
-  handle("install-hooks", (opts) => (hooksGuard(), hooksInstall.install({ removeAgentPet: Boolean(opts?.removeAgentPet) })));
-  handle("uninstall-hooks", () => (hooksGuard(), hooksInstall.uninstall()));
+  handle("install-hooks", (opts) => {
+    hooksGuard();
+    const result = hooksInstall.install({ removeAgentPet: Boolean(opts?.removeAgentPet), antigravity: opts?.antigravity === true });
+    broadcast();
+    return result;
+  });
+  handle("uninstall-hooks", (opts) => {
+    hooksGuard();
+    const result = hooksInstall.uninstall({ antigravity: opts?.antigravity === true });
+    broadcast();
+    return result;
+  });
   handle("toggle-panel", (tab) => togglePanel(undefined, tab));
   handle("hide-panel", () => panelWin?.hide());
   handle("set-pet-visible", (v) => setPetVisible(Boolean(v)));
@@ -825,6 +838,8 @@ app.whenReady().then(async () => {
   // Keep the login item pointing at wherever the app lives now.
   if (settings().launchAtLogin) setLoginItem(true);
   hooks = new HookSource({ port, token, isT3Hosted: defaultIsT3Hosted });
+  codexRead = new CodexReadSource({ sessions: () => settings().sources.codex ? hooks.list() : [] });
+  codexRead.on("change", refreshSessions);
   hooks.on("change", refreshSessions);
   hooks.on("error", (err) => console.error("[hooks]", err.message));
   hooks.on("listening", (p) => p !== port && hooksInstall.writePort(PROFILE.appDir, p));
@@ -834,6 +849,7 @@ app.whenReady().then(async () => {
   t3.on("change", refreshSessions);
   t3.on("error", (err) => console.error("[t3]", err.message));
   t3.start(2000);
+  codexRead.start();
 
   tracker = new UsageTracker(usageStore);
   tracker.on("usage", onUsage);
@@ -869,6 +885,7 @@ app.on("will-quit", () => {
   globalShortcut.unregisterAll();
   tracker?.stop();
   t3?.stop();
+  codexRead?.stop();
   hooks?.stop();
   for (const s of [settingsStore, gameStore, usageStore, uiStore]) s?.flush();
 });

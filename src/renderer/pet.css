@@ -284,6 +284,21 @@ body.dragging #tray {
   font-size: 11px;
   white-space: nowrap;
 }
+.card .meta-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.card .meta-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.card .subagents {
+  color: var(--fg-2);
+  font-size: 10px;
+}
 .card .agents {
   display: flex;
 }
