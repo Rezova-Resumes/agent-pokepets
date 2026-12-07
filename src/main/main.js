@@ -24,6 +24,7 @@ const { QuickChat } = require("./quickchat/controller");
 const { ComposerWindow, INSET: COMPOSER_INSET } = require("./quickchat/window");
 const { planVertical } = require("./quickchat/placement");
 const { Helper, helperPath } = require("./native");
+const { Appshots, appBundle, pngSize } = require("./appshots");
 
 // Development and production keep separate data, hook dirs, ports and app names (the name also
 // keys Electron's Keychain item, so future credentials stay separate too). See profile.js.
@@ -106,6 +107,8 @@ const DEFAULT_SETTINGS = {
   wakeWithAgents: true,
   petVisible: true,
   petAnchor: null,
+  // Off until you turn it on. commandCommand is null until the first time it's turned on.
+  appshots: { enabled: false, commandCommand: null },
   [SHORTCUTS_KEY]: shortcuts.defaultShortcutSettings({ dev: DEV }),
 };
 // The pet window is a transparent canvas holding the pet plus its thread cards.
@@ -116,7 +119,9 @@ const TRAY_SPACE = 360; // room for the expanded stack: 6 cards plus the "View a
 const PET_PAD = 8;
 
 let settingsStore, gameStore, usageStore, uiStore;
-let tracker, t3, hooks, codexRead, sprites, shortcutManager, t3Connection, quickChat, composer;
+let tracker, t3, hooks, codexRead, sprites, shortcutManager, t3Connection, quickChat, composer, appshots;
+// Counts Quick Chat closings, so an Appshot that finishes after its Quick Chat closed is dropped.
+let composerSession = 0;
 // Threads just started or messaged from Quick Chat, shown as a working card until T3's own
 // database lists the new run (a couple of seconds). threadId → { title, project, at }.
 const quickChatPending = new Map();
@@ -237,6 +242,7 @@ function view() {
     t3Connection: t3Connection?.view() ?? { status: "signed-out" },
     shortcuts: shortcutManager?.view() ?? [],
     shortcutsSuspended: Boolean(shortcutManager?.suspended),
+    appshots: appshots?.view() ?? null,
     layout: petLayout,
   };
 }
@@ -652,6 +658,7 @@ function togglePanel(anchor, tab) {
   if (a) placePanel(a, { beside: fromPet });
   if (tab) panelWin.webContents.send("panel-tab", tab);
   refreshShortcutConflicts();
+  appshots?.refresh().catch(() => {});
   if (HEADLESS) {
     panelWin.showInactive();
   } else {
@@ -860,6 +867,41 @@ function registerIpc() {
   });
   handle("set-settings", (patch) => applySettings(patch ?? {}));
   handle("set-shortcut", (id, patch) => setShortcut(String(id), patch ?? {}));
+  // Appshots change only here, so turning them on always goes with its permission request.
+  handle("appshots-status", () => appshots.refresh());
+  handle("set-appshots", async (patch) => {
+    let v = appshots.view();
+    if (typeof patch?.enabled === "boolean") v = await appshots.setEnabled(patch.enabled);
+    if (typeof patch?.commandCommand === "boolean") v = await appshots.setCommandCommand(patch.commandCommand);
+    shortcutManager.apply(settings()[SHORTCUTS_KEY]);
+    broadcast();
+    return v;
+  });
+  // Opens the matching pane of System Settings. Only these two fixed addresses.
+  handle("open-privacy-settings", (kind) => {
+    const pane = { screenRecording: "Privacy_ScreenCapture", inputMonitoring: "Privacy_ListenEvent" }[kind];
+    if (!pane) throw new Error("Unknown setting.");
+    return shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${pane}`);
+  });
+  // Shows this app in Finder, for adding it to that list with "+" when macOS didn't.
+  handle("reveal-app-bundle", () => {
+    const bundle = appshots.app;
+    if (!bundle) throw new Error("Only the installed app can be added.");
+    shell.showItemInFolder(bundle.path);
+    return true;
+  });
+  handle("debug-appshots", async (op, arg) => {
+    if (!DEBUG || PROFILE.kind === "prod") throw new Error("debug only");
+    if (op === "trigger") return appshots.trigger({ source: "debug" });
+    // The test helper (test/fixtures/fake-helper.js) sends a Command+Command event.
+    if (op === "emit-gesture") return nativeHelper.call("emit", { event: "gesture", target: arg ?? null });
+    // ...and can pretend a permission was taken away.
+    if (op === "fake-permissions") {
+      await nativeHelper.call("set-perms", arg ?? {});
+      return appshots.refresh();
+    }
+    return { running: nativeHelper.running, watching: nativeHelper.watching, view: appshots.view() };
+  });
   handle("record-shortcut", (on) => {
     // Release the shortcuts while Settings records one, so pressing an existing combo reaches it.
     shortcutManager.suspend(Boolean(on));
@@ -1033,7 +1075,7 @@ function endDrag(what) {
 function applySettings(patch) {
   const s = settings();
   // Shortcuts change only through set-shortcut, which validates them.
-  const allowed = Object.keys(DEFAULT_SETTINGS).filter((k) => !["settingsVersion", "shortcuts", "devShortcuts"].includes(k));
+  const allowed = Object.keys(DEFAULT_SETTINGS).filter((k) => !["settingsVersion", "shortcuts", "devShortcuts", "appshots"].includes(k));
   const next = { ...s };
   for (const [k, v] of Object.entries(patch)) if (allowed.includes(k)) next[k] = v;
   if (patch.sources) next.sources = { ...s.sources, ...patch.sources };
@@ -1218,9 +1260,32 @@ app.whenReady().then(async () => {
     // Cards above the pet, composer below it, for as long as it's open.
     beforePlace: (height) => settings().petVisible && applyQuickChatLayout(height, quickChatLayout ? undefined : { from: settings().petAnchor ?? petLayout?.anchor }),
     onHide: () => {
+      composerSession++;
       quickChat.discardImages();
       endQuickChatLayout();
     },
+  });
+
+  appshots = new Appshots({
+    helper: nativeHelper,
+    store: {
+      get: () => settingsStore.data.appshots,
+      set: (v) => {
+        settingsStore.data.appshots = v;
+        settingsStore.save();
+      },
+    },
+    composer: {
+      open: () => openQuickChat(),
+      isVisible: () => composer.isVisible(),
+      session: () => composerSession,
+      previousApp: () => composer.previousApp,
+      send: (channel, payload) => composer.webContents?.send(channel, payload),
+    },
+    listApps: shortcuts.runningBundleIds,
+    onChange: broadcast,
+    app: appBundle({ packaged: app.isPackaged, execPath: process.execPath }),
+    log: (msg) => console.error("[appshots]", msg),
   });
 
   tracker = new UsageTracker(usageStore, { applyCredit: onUsageCredit });
@@ -1234,7 +1299,8 @@ app.whenReady().then(async () => {
     globalShortcut,
     dev: DEV,
     onChange: broadcast,
-    handlers: { togglePet: () => setPetVisible(!settings().petVisible), quickChat: toggleQuickChat },
+    handlers: { togglePet: () => setPetVisible(!settings().petVisible), quickChat: toggleQuickChat, appshot: () => appshots.trigger({ source: "shortcut" }).catch((err) => console.error("[appshots]", err.message)) },
+    available: (def) => def.needs !== "appshots" || appshots.enabled,
   });
   // A shortcut added by an update starts on its fallback if a running app uses its default
   // (Quick Chat: ⌃⌥Q instead of ⌥Space when ChatGPT, Codex or Raycast is running).
@@ -1261,12 +1327,15 @@ app.whenReady().then(async () => {
   broadcast();
   if (g.pets.length === 0) setTimeout(() => togglePanel(), 900);
   if (process.env.POKEPETS_HELPER_PROBE && PROFILE.kind !== "prod") probeHelper(process.env.POKEPETS_HELPER_PROBE);
+  // Command+Command, if you turned it on.
+  else appshots.apply();
 });
 
 // The native helper (permissions, Command+Command, window capture). Started only by a feature
-// that needs it, and stopped with the app.
+// that needs it, and stopped with the app. Tests may point a throwaway profile at a stand-in.
+const HELPER_OVERRIDE = DEBUG && PROFILE.kind === "custom" ? process.env.POKEPETS_HELPER_PATH : null;
 const nativeHelper = new Helper({
-  path: helperPath({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, root: path.join(__dirname, "..", "..") }),
+  path: HELPER_OVERRIDE || helperPath({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, root: path.join(__dirname, "..", "..") }),
   log: (msg) => console.error("[native]", msg),
 });
 
@@ -1303,9 +1372,85 @@ async function probeHelper(file) {
     await nativeHelper.call("capture", { windowId: 4294967040 });
     return "captured";
   });
+  // POKEPETS_HELPER_PROBE_LIVE=<seconds>: the real thing, in this throwaway profile. Turns
+  // Appshots and Command+Command on and waits for you to press both Command keys; then takes the
+  // ⌃⌥A path too (no key needed). Reports what reached Quick Chat; never sends anything.
+  const live = Number(process.env.POKEPETS_HELPER_PROBE_LIVE);
+  if (live > 0) await step("live", () => liveAppshotProbe(live * 1000, process.env.POKEPETS_HELPER_PROBE_SHOTS || null));
   nativeHelper.stop();
   fs.writeFileSync(file, `${JSON.stringify(result, null, 2)}\n`);
   if (process.env.POKEPETS_HELPER_PROBE_QUIT === "1") app.quit();
+}
+
+// Development only, from probeHelper. `shotsDir`, if set, gets the captured PNGs so they can be
+// checked by eye; otherwise only their sizes are reported.
+async function liveAppshotProbe(waitMs, shotsDir) {
+  const out = { app: appshots.app, shots: [] };
+  const deliveries = [];
+  const realSend = appshots.composer.send;
+  appshots.composer.send = (channel, payload) => {
+    if (channel === "qc-appshot") deliveries.push(payload);
+    return realSend(channel, payload);
+  };
+  const shot = (label, result, target) => {
+    const done = deliveries.find((d) => d.key === result?.key && d.phase === "done");
+    const errors = deliveries.filter((d) => d.phase === "error").map((d) => d.error);
+    const bytes = done ? Buffer.from(done.bytes) : null;
+    const entry = { label, result, target, name: done?.name ?? null, png: bytes ? { bytes: bytes.length, ...pngSize(bytes) } : null, errors };
+    if (bytes && shotsDir) {
+      entry.file = path.join(shotsDir, `${label}.png`);
+      fs.writeFileSync(entry.file, bytes);
+    }
+    deliveries.length = 0;
+    return entry;
+  };
+  // What the helper said it was about to capture (no window title, only app and bounds).
+  let gestureTarget = null;
+  const onGesture = (e) => {
+    const t = e?.target ?? {};
+    gestureTarget = { app: t.app ?? null, bundleId: t.bundleId ?? null, windowId: t.windowId ?? null, bounds: t.bounds ?? null };
+  };
+  nativeHelper.on("gesture", onGesture);
+  const realTrigger = appshots.trigger.bind(appshots);
+  try {
+    out.enable = await appshots.setEnabled(true);
+    out.commandCommand = await appshots.setCommandCommand(true);
+    out.watching = appshots.watching;
+    out.watchError = appshots.watchError;
+    if (!appshots.watching) return out;
+    console.error(`[probe] Press both Command keys together within ${Math.round(waitMs / 1000)} s.`);
+    const started = Date.now();
+    const gesture = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), waitMs);
+      appshots.trigger = async (o) => {
+        const r = await realTrigger(o);
+        if (o?.source === "gesture") {
+          clearTimeout(timer);
+          resolve(r);
+        }
+        return r;
+      };
+    });
+    appshots.trigger = realTrigger;
+    if (!gesture) {
+      out.gesture = "timed-out";
+      return out;
+    }
+    out.gestureAfterMs = Date.now() - started;
+    out.shots.push(shot("command-command", gesture, gestureTarget));
+    out.quickChatOpen = composer.isVisible();
+    out.previousApp = composer.previousApp ?? null;
+    // The ⌃⌥A path, with Quick Chat open: it should pick the app you were in, not Quick Chat.
+    // (Headless test windows never take focus, so previousApp stays null and the app in front is
+    // still yours.)
+    out.shots.push(shot("shortcut", await appshots.trigger({ source: "shortcut" }), null));
+    return out;
+  } finally {
+    appshots.trigger = realTrigger;
+    appshots.composer.send = realSend;
+    nativeHelper.off("gesture", onGesture);
+    composer.hide({ restoreFocus: false });
+  }
 }
 
 app.on("will-quit", () => {

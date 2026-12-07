@@ -475,7 +475,7 @@ const fakeT3 = await startFakeT3();
   st.tools.t3_thread_send_attachments = (a) => ({ threadId: a.threadId, messageId: "m2", runId: "r3", status: "running" });
 }
 const qcCalls = (name) => fakeT3.state.toolCalls.filter((c) => c.name === name);
-launch({ t3Home: fakeT3.home, extraEnv: { POKEPETS_E2E_BROWSER: "1", POKEPETS_KEEP_COMPOSER: "1" } });
+launch({ t3Home: fakeT3.home, extraEnv: { POKEPETS_E2E_BROWSER: "1", POKEPETS_KEEP_COMPOSER: "1", POKEPETS_HELPER_PATH: path.join(ROOT, "test/fixtures/fake-helper.js") } });
 const port = await devtoolsPort();
 const qcPanel = new Renderer(port);
 await qcPanel.connect();
@@ -733,6 +733,106 @@ await check("an image to a running thread asks first; Cancel sends nothing", asy
   eq(qcCalls("t3_thread_send_attachments").length, sends, "nothing sent");
   eq((await qcState()).visible, true, "Escape closed only the question");
   await escapeComposer();
+});
+
+// Appshots, with test/fixtures/fake-helper.js standing in for the native helper.
+const appshotsState = () => qcPanel.eval("window.pokepets.debugAppshots('state')");
+const thumbNames = () => composerPage.eval("[...document.querySelectorAll('.thumb')].map((t) => t.getAttribute('aria-label'))");
+
+await check("Appshots: off by default; the helper isn't running and ⌃⌥A isn't registered", async () => {
+  const s = await appshotsState();
+  eq([s.view.enabled, s.view.watching, s.running], [false, false, false], "off, nothing running");
+  eq(s.view.available, true, "the test helper is used");
+  await qcPanel.eval("window.pokepets.setShortcut('appshot', { enabled: true })");
+  const sc = (await qcPanel.eval("window.pokepets.state()")).shortcuts.find((x) => x.id === "appshot");
+  eq([sc.display, sc.state, sc.needs], ["⌃⌥A", "unavailable", "appshots"], "shortcut waits for Appshots");
+  eq(await qcPanel.eval("window.pokepets.debugShortcuts().then((r) => r.find((x) => x.id === 'appshot').registered)"), false, "not registered");
+  eq((await appshotsState()).running, false, "still nothing running");
+});
+
+await check("Appshots: turning them on watches Command+Command and registers ⌃⌥A", async () => {
+  let v = await qcPanel.eval("window.pokepets.setAppshots({ enabled: true })");
+  // ChatGPT running on this Mac starts Command+Command off; turn it on for the test.
+  if (!v.commandCommand) v = await qcPanel.eval("window.pokepets.setAppshots({ commandCommand: true })");
+  eq([v.enabled, v.commandCommand, v.watching], [true, true, true], "on and watching");
+  eq(v.permissions, { inputMonitoring: true, screenRecording: true }, "permissions");
+  const sc = (await qcPanel.eval("window.pokepets.state()")).shortcuts.find((x) => x.id === "appshot");
+  eq(sc.state, "active", "shortcut active");
+  eq(await qcPanel.eval("window.pokepets.debugShortcuts().then((r) => r.find((x) => x.id === 'appshot').registered)"), true, "registered");
+  await openSettings(qcPanel);
+  const text = await until(async () => {
+    const t = await qcPanel.eval("document.querySelector('#appshots')?.innerText ?? ''");
+    return /Command\+Command/.test(t) && /Screen Recording/.test(t) && /Input Monitoring/.test(t) ? t : null;
+  }, "Settings shows Appshots with both permissions");
+  if (!/Allowed/.test(text) || /Not allowed/.test(text)) throw new Error(`Settings: ${text}`);
+  if (process.env.E2E_SHOTS) {
+    await qcPanel.eval("(document.querySelector('#appshots').previousElementSibling.scrollIntoView(), true)");
+    const { data } = (await qcPanel.send("Page.captureScreenshot", { format: "png" })).result;
+    fs.writeFileSync(path.join(process.env.E2E_SHOTS, "9-appshots-settings.png"), Buffer.from(data, "base64"));
+  }
+});
+
+await check("Appshots: a shot opens Quick Chat with the window as a removable image; nothing is sent", async () => {
+  const uploads = fakeT3.state.uploadPosts.length;
+  const sends = () => fakeT3.state.toolCalls.filter((c) => /^t3_thread_(launch|send)/.test(c.name)).length;
+  const calls = sends();
+  const r = await qcPanel.eval("window.pokepets.debugAppshots('trigger')");
+  eq(r.ok, true, "shot taken");
+  await openComposer();
+  await until(async () => (await thumbNames()).includes("Remove Fake App window.png"), "Appshot thumbnail");
+  await shot("8-appshot");
+  await new Promise((r) => setTimeout(r, 300));
+  eq([fakeT3.state.uploadPosts.length, sends()], [uploads, calls], "nothing sent by itself");
+  await composerPage.eval("document.querySelector('.thumb').click()");
+  await until(async () => (await thumbCount()) === 0, "removed");
+  // Command+Command adds another to the open Quick Chat.
+  await qcPanel.eval("window.pokepets.debugAppshots('emit-gesture', { app: 'Notes', windowId: 7 })");
+  await until(async () => (await thumbNames()).includes("Remove Notes window.png"), "gesture shot");
+  eq(fakeT3.state.uploadPosts.length, uploads, "no uploads");
+  eq(sends(), calls, "no launches or sends");
+  // Escape drops it, like any image.
+  await escapeComposer();
+  await openComposer();
+  eq(await thumbCount(), 0, "discarded on close");
+});
+
+await check("Appshots: a window that's gone shows an error, no image", async () => {
+  await qcPanel.eval("window.pokepets.debugAppshots('emit-gesture', { app: 'Gone', windowId: 404 })");
+  await until(() => composerPage.eval("document.querySelector('#error').textContent.includes(\"isn't on screen\")"), "error shown");
+  eq(await thumbCount(), 0, "no image");
+  await escapeComposer();
+});
+
+await check("Appshots: without Screen Recording, Settings explains adding the app with +", async () => {
+  const v = await qcPanel.eval("window.pokepets.debugAppshots('fake-permissions', { screenRecording: false })");
+  eq(v.permissions?.screenRecording, false, "Screen Recording off");
+  await openSettings(qcPanel);
+  const text = await until(async () => {
+    const t = await qcPanel.eval("document.querySelector('#appshots-manual-add')?.innerText ?? ''");
+    return t || null;
+  }, "add-by-hand steps shown");
+  if (!/Screen & System Audio Recording, click \+/.test(text) || /Input Monitoring/.test(text)) throw new Error(`steps: ${text}`);
+  // Running from source there is no .app of its own to show.
+  eq(await qcPanel.eval("[...document.querySelectorAll('#appshots button')].some((b) => b.textContent === 'Show in Finder')"), false, "no Finder button from source");
+  if (process.env.E2E_SHOTS) {
+    await qcPanel.eval("(document.querySelector('#appshots-manual-add').scrollIntoView({ block: 'center' }), true)");
+    const { data } = (await qcPanel.send("Page.captureScreenshot", { format: "png" })).result;
+    fs.writeFileSync(path.join(process.env.E2E_SHOTS, "10-appshots-manual-add.png"), Buffer.from(data, "base64"));
+  }
+  // Allowed again: the steps go away.
+  const back = await qcPanel.eval("window.pokepets.debugAppshots('fake-permissions', { screenRecording: true })");
+  eq(back.permissions?.screenRecording, true, "Screen Recording back");
+  await until(async () => !(await qcPanel.eval("Boolean(document.querySelector('#appshots-manual-add'))")), "steps hidden");
+});
+
+await check("Appshots: turning them off stops the helper and releases ⌃⌥A", async () => {
+  const v = await qcPanel.eval("window.pokepets.setAppshots({ enabled: false })");
+  eq([v.enabled, v.watching], [false, false], "off");
+  await until(async () => !(await appshotsState()).running, "helper stopped");
+  const sc = (await qcPanel.eval("window.pokepets.state()")).shortcuts.find((x) => x.id === "appshot");
+  eq(sc.state, "unavailable", "shortcut waits again");
+  eq((await qcPanel.eval("window.pokepets.debugAppshots('trigger')")).reason, "off", "no shots while off");
+  await qcPanel.eval("window.pokepets.setShortcut('appshot', { enabled: false })");
 });
 
 await check("placement: while open, cards above and composer below at every edge and pet size; the saved spot never changes", async () => {

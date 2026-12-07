@@ -47,6 +47,16 @@ Press Option-Space (Control-Option-Q if ChatGPT, Codex or Raycast was running wh
 - Change or turn off the shortcut in Settings → Keyboard shortcuts. Development builds start with it off.
 - `npm run screens:quickchat` renders it in light and dark mode with long names, checks the layout and saves screenshots to `dist/quickchat-screens`.
 
+### Appshots
+
+An Appshot is a picture of one app window, added to Quick Chat as an image. It's off until you turn it on in Settings → Appshots (macOS 14 or later).
+
+- Take one by pressing both Command keys together (Command+Command), or with Control-Option-A. If Quick Chat is closed, it captures the front window of the app in front; if Quick Chat is open, it captures the app you were in before opening it. Only that one window is captured, never the whole screen.
+- It shows up in Quick Chat like a pasted image: a placeholder while capturing, then a thumbnail you can click to remove. Nothing is sent until you press Send, and closing Quick Chat discards it. It's kept in memory only, never written to disk or logged.
+- Turning Appshots on asks macOS for Screen Recording. Command+Command also needs Input Monitoring, asked for when you turn it on; the helper watches only modifier keys. Settings shows whether each is allowed, with a button to the right System Settings pane. macOS may need the app to be quit and reopened after you allow one.
+- ChatGPT also uses Command+Command. If it's running the first time you turn Appshots on, Command+Command starts off and Control-Option-A is the way to take one; you can turn it on later.
+- Turning Appshots off stops the native helper and releases Control-Option-A.
+
 ## T3 Code sign-in
 
 Settings → T3 Code sign-in → Connect opens T3 Code's approval page in your browser. There you pick what Agent PokePets may do, from Read only to Full access; Approval required is the safest level that can still start threads. T3 enforces that level on every thread the app starts, so the app can't raise it. The sign-in lasts 30 days. Disconnect ends it on T3's side too.
@@ -94,7 +104,10 @@ macOS ties those permissions to an app's code signature. An ad hoc signature cha
 npm run package:dev                        # dist/Agent PokePets Dev-darwin-arm64/Agent PokePets Dev.app
 npm run probe:dev-permissions              # what it can do, launched as macOS would launch it
 npm run probe:dev-permissions -- --request # also shows macOS's permission prompts
+npm run probe:dev-permissions -- --live    # then press both Command keys over a window: a real Appshot, never sent
 ```
+
+On macOS 14, asking for Screen Recording shows a prompt but doesn't add the app to System Settings → Privacy & Security → Screen & System Audio Recording, so add it there with **+** (Settings → Appshots says so and has a **Show in Finder** button). Permissions follow the signing identity, not the build: in testing, both Input Monitoring and Screen Recording stayed on across rebuilds and restarts of the dev app.
 
 It has its own bundle id (`com.osirispatience.agent-pokepets.dev`), name, data (`Application Support/Agent PokePets Dev App`), hook dir (`~/.agent-pokepets-devapp`), port 47623, Keychain item and permissions, and like `npm start` it never touches hooks or the login item. `scripts/sign-dev.mjs` signs it with a local self-signed certificate, "Agent PokePets Local", kept in its own keychain in `~/Library/Application Support/Agent PokePets Dev Signing/` (not the login keychain, never trusted system-wide, private key not exportable). It refuses to sign anything but the dev app. Without that keychain, `package:dev` fails at signing; the installed app and releases stay ad hoc signed and don't need it.
 

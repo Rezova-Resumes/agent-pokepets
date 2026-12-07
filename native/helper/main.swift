@@ -85,9 +85,13 @@ final class ActivationObserver {
   }
 }
 
-func targetApp() -> NSRunningApplication? {
+/// The app an Appshot is of: the frontmost app, or, when ours is in front (Quick Chat is open),
+/// the app you were in before. `prefer` is the bundle id the app recorded when Quick Chat opened,
+/// used when ours is in front; the helper may have started after that, so it can't know.
+func targetApp(prefer: String? = nil) -> NSRunningApplication? {
   let front = NSWorkspace.shared.frontmostApplication
   if !isOwn(front) { return front }
+  if let id = prefer, let app = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: { !isOwn($0) && !$0.isTerminated }) { return app }
   if let last = lastOtherApp, !last.isTerminated { return last }
   return nil
 }
@@ -110,8 +114,8 @@ func frontWindow(pid: pid_t) -> [String: Any]? {
   return nil
 }
 
-func describeTarget() -> [String: Any]? {
-  guard let app = targetApp() else { return nil }
+func describeTarget(prefer: String? = nil) -> [String: Any]? {
+  guard let app = targetApp(prefer: prefer) else { return nil }
   var t: [String: Any] = ["pid": app.processIdentifier, "app": app.localizedName ?? "App"]
   if let b = app.bundleIdentifier { t["bundleId"] = b }
   if let w = frontWindow(pid: app.processIdentifier) { t.merge(w) { a, _ in a } }
@@ -303,7 +307,8 @@ func handle(_ msg: [String: Any]) {
     watcher.stop()
     reply(id, ["watching": false])
   case "target":
-    reply(id, ["target": describeTarget() ?? NSNull()])
+    let prefer = (msg["prefer"] as? String).flatMap { $0.count <= 255 ? $0 : nil }
+    reply(id, ["target": describeTarget(prefer: prefer) ?? NSNull()])
   case "capture":
     guard let wid = (msg["windowId"] as? NSNumber)?.uint32Value else { return fail(id, "Missing window.") }
     let maxEdge = min(max((msg["maxEdge"] as? Int) ?? 4096, 256), 8192)
