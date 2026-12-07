@@ -76,8 +76,8 @@ The output should show `"installed": true` for both. If the user had AgentPet in
 wants it replaced, run `npm run hooks:install -- --remove-agentpet` instead, after asking them.
 
 **User step (Codex only):** Codex skips new hooks until they're approved. Ask the user to open
-Codex, run `/hooks`, and trust the five Agent PokePets hooks. The hook command contains
-`.agent-pokepets/hook.sh`. Claude Code hooks work immediately.
+Codex, run `/hooks` (or open **Settings → Hooks**), and review and trust the Agent PokePets hook
+entries. Each hook command contains `.agent-pokepets/hook.sh`. Claude Code hooks work immediately.
 
 ## 5. Verify
 

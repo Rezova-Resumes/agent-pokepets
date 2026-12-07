@@ -30,6 +30,8 @@ const TARGETS = {
   codex: {
     file: path.join(HOME, ".codex", "hooks.json"),
     events: ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "SubagentStart", "SubagentStop", "Stop", "Interrupt", "SessionEnd"],
+    // Codex runs these synchronously and clamps them to 3s, so omit `async` and cap the timeout.
+    syncEvents: { SessionEnd: 3 },
   },
 };
 
@@ -143,8 +145,10 @@ function withOurHooks(config, agent, { removeAgentPet = false } = {}) {
   let hooks = stripHandlers(config.hooks, (c) => c.includes(MARKER) || (removeAgentPet && c.includes(AGENTPET_MARKER)));
   hooks = { ...hooks };
   for (const event of TARGETS[agent].events) {
-    const timeout = event === "Interrupt" ? 2 : 5;
-    const handler = { type: "command", command: commandFor(agent), async: true, timeout };
+    const syncTimeout = TARGETS[agent].syncEvents?.[event];
+    const handler = syncTimeout !== undefined
+      ? { type: "command", command: commandFor(agent), timeout: syncTimeout }
+      : { type: "command", command: commandFor(agent), async: true, timeout: event === "Interrupt" ? 2 : 5 };
     hooks[event] = [...(hooks[event] ?? []), { hooks: [handler] }];
   }
   return { ...config, hooks };

@@ -6,7 +6,7 @@ const { once } = require("node:events");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { stripHandlers, withOurHooks, withoutOurHooks } = require("../src/main/hooks-install");
+const { stripHandlers, withOurHooks, withoutOurHooks, TARGETS } = require("../src/main/hooks-install");
 const { HookSource, toolDetail } = require("../src/main/sources/hooks");
 const { CodexReadSource } = require("../src/main/sources/codex-read");
 const { mergeSessions, summarize } = require("../src/main/sessions");
@@ -44,6 +44,47 @@ test("hook install keeps other hooks, adds ours once, optionally removes AgentPe
   assert.ok(!JSON.stringify(removed).includes("agent-pokepets"));
   assert.equal(removed.hooks.Stop.length, 1);
   assert.deepEqual(stripHandlers(undefined, () => true), {});
+});
+
+const LEGACY_CODEX = {
+  hooks: {
+    SessionEnd: [{ hooks: [{ type: "command", command: "'/Users/test/.agent-pokepets/hook.sh' codex", async: true, timeout: 5 }] }],
+  },
+};
+
+test("Codex SessionEnd hook is synchronous with a 3s timeout and refreshes idempotently from legacy config", () => {
+  const installed = withOurHooks(LEGACY_CODEX, "codex");
+  assert.deepEqual(installed, withOurHooks(installed, "codex"));
+  assert.equal(installed.hooks.SessionEnd.length, 1);
+
+  const handler = installed.hooks.SessionEnd[0].hooks[0];
+  assert.equal(Object.hasOwn(handler, "async"), false);
+  assert.equal(handler.timeout, 3);
+  assert.equal(handler.type, "command");
+  assert.ok(handler.command.includes("/.agent-pokepets/hook.sh"));
+});
+
+test("other Codex and Claude hooks stay async with their original timeouts", () => {
+  const codex = withOurHooks({}, "codex");
+  for (const event of TARGETS.codex.events) {
+    if (event === "SessionEnd") continue;
+    const handler = codex.hooks[event][0].hooks[0];
+    assert.equal(handler.async, true, `Codex ${event} stays async`);
+    assert.equal(handler.timeout, event === "Interrupt" ? 2 : 5, `Codex ${event} keeps expected timeout`);
+  }
+
+  const claude = withOurHooks({}, "claude");
+  assert.deepEqual(claude, withOurHooks(claude, "claude"));
+  for (const event of TARGETS.claude.events) {
+    const handler = claude.hooks[event][0].hooks[0];
+    assert.equal(handler.async, true, `Claude ${event} stays async`);
+    assert.equal(handler.timeout, 5, `Claude ${event} keeps 5s timeout`);
+  }
+});
+
+test("withoutOurHooks cleanly removes the Codex and Claude hooks", () => {
+  assert.deepEqual(withoutOurHooks(withOurHooks(LEGACY_CODEX, "codex")), {});
+  assert.deepEqual(withoutOurHooks(withOurHooks({}, "claude")), {});
 });
 
 test("hook events: terminal sessions get status; T3-hosted ones only enrich T3", () => {
