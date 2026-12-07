@@ -32,7 +32,15 @@ function buildQuery(recentMinutes, { hasTurnItems = true } = {}) {
     : "";
   return `
 with latest as (
-  select r.thread_id, r.run_id, r.provider, r.provider_thread_id, r.status,
+  select r.thread_id, r.run_id,
+    r.provider as run_provider,
+    coalesce(
+      case when r.status in (${ACTIVE.map((s) => `'${s}'`).join(",")}) then nullif(r.provider, '') end,
+      nullif(json_extract(t.payload_json, '$.modelSelection.instanceId'), ''),
+      nullif(json_extract(t.payload_json, '$.providerInstanceId'), ''),
+      r.provider
+    ) as provider,
+    r.provider_thread_id, r.status,
     r.requested_at, r.completed_at, t.title, t.project_id,
     json_extract(t.payload_json, '$.lineage.relationshipToParent') as relationship,
     json_extract(t.payload_json, '$.lineage.parentThreadId') as parentThreadId,
@@ -59,7 +67,7 @@ with latest as (
   union all
   select * from recent
 )
-select l.thread_id as threadId, l.run_id as runId, l.provider, l.status,
+select l.thread_id as threadId, l.run_id as runId, l.provider, l.run_provider as runProvider, l.status,
   l.requested_at as requestedAt, l.completed_at as completedAt,
   l.title, p.title as project, p.workspace_root as cwd,
   l.relationship, l.parentThreadId,
@@ -76,12 +84,33 @@ left join projection_projects p on p.project_id = l.project_id
 order by coalesce(l.completed_at, l.requested_at) desc`;
 }
 
-/** Collapses provider instance ids like "codex_518d…" to the agent name. */
-function agentName(provider) {
-  const p = String(provider ?? "").toLowerCase();
-  for (const name of ["claude", "codex", "antigravity", "kiro", "cursor", "opencode", "grok", "gemini", "pi"]) {
+const KNOWN_AGENTS = ["claude", "codex", "antigravity", "kiro", "cursor", "opencode", "grok", "gemini", "pi"];
+
+function matchAgent(value) {
+  const p = String(value ?? "").trim().toLowerCase();
+  if (!p) return null;
+  for (const name of KNOWN_AGENTS) {
     if (p.startsWith(name)) return name;
   }
+  const tokens = p.split(/[^a-z0-9]+/).filter(Boolean);
+  for (const name of KNOWN_AGENTS) {
+    if (tokens.some((tok) => tok === name || (name.length > 2 && tok.startsWith(name)))) return name;
+  }
+  return null;
+}
+
+function providerFromThreadId(providerThreadId) {
+  const match = /^provider-thread:provider:([^:]+):/i.exec(String(providerThreadId ?? ""));
+  return match ? match[1] : null;
+}
+
+/** Collapses provider instance ids like "codex_518d…" or "acpRegistry_kiro_cli" to the agent name. */
+function agentName(provider, providerThreadId = null) {
+  const fromProvider = matchAgent(provider);
+  if (fromProvider) return fromProvider;
+  const fromThread = matchAgent(providerFromThreadId(providerThreadId));
+  if (fromThread) return fromThread;
+  const p = String(provider ?? "").trim().toLowerCase();
   return p || "agent";
 }
 
@@ -123,10 +152,11 @@ function toSession(row, environmentId) {
   const detail = status === "error"
     ? (failure ? failureDetail("t3", failure) : null)
     : plainText(row.lastMessage);
+  const fallbackThreadId = !row.runProvider || row.provider === row.runProvider ? row.providerThreadId : null;
   return {
     id: `t3:${row.threadId}`,
     source: "t3",
-    agent: agentName(row.provider),
+    agent: agentName(row.provider, fallbackThreadId),
     title: row.title || "Untitled thread",
     project: row.project && row.project !== "No project" ? row.project : path.basename(row.cwd || "") || "",
     cwd: row.cwd || null,

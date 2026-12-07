@@ -11,7 +11,7 @@ const { HookSource, toolDetail } = require("../src/main/sources/hooks");
 const { CHUNK_SIZE, MAX_LINE_BYTES } = require("../src/main/sources/codex-approval");
 const { CodexReadSource } = require("../src/main/sources/codex-read");
 const { mergeSessions, summarize } = require("../src/main/sessions");
-const { T3Source, buildQuery, toSession } = require("../src/main/sources/t3");
+const { T3Source, agentName, buildQuery, toSession } = require("../src/main/sources/t3");
 
 const settings = { sources: { t3: true, claude: true, codex: true }, showSubagents: true, readyRetentionMin: 60 };
 
@@ -530,6 +530,10 @@ test("T3 rows map to sessions with exact thread links", () => {
   assert.equal(s.open.url, "t3code://threads/env1/abc");
   const pending = toSession({ threadId: "b", runId: "r", provider: "claudeAgent", status: "running", requestedAt: "2026-12-04T10:00:00Z", pendingRequests: 1 }, "env1");
   assert.equal(pending.status, "waiting");
+  assert.equal(agentName("acpRegistry_kiro_cli"), "kiro");
+  assert.equal(agentName("acp_claudeAgent_1"), "claude");
+  assert.equal(agentName("my_api_provider"), "my_api_provider");
+  assert.equal(agentName("work-account", "provider-thread:provider:antigravity:native-thread:123"), "antigravity");
 });
 
 const T3_SCHEMA = `
@@ -541,6 +545,60 @@ const T3_SCHEMA = `
   create table orchestration_v2_projection_turn_items(turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json);
   create table orchestration_events(sequence integer primary key, aggregate_kind, stream_id, event_type, payload_json);
 `;
+
+test("T3 updates a thread's agent when its provider switches before or after a new run", { timeout: 15000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-t3-provider-switch-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const db = path.join(dir, "t3.sqlite");
+  const sql = (statement) => execFileSync("/usr/bin/sqlite3", [db, statement]);
+  const started = new Date(Date.now() - 8000).toISOString();
+  const ended = new Date(Date.now() - 2000).toISOString();
+  sql(`${T3_SCHEMA}
+       insert into orchestration_v2_projection_threads values
+         ('t-idle', 'Idle switch', null, '{"providerInstanceId":"codex_518d","modelSelection":{"instanceId":"codex_518d"}}', null, null),
+         ('t-active', 'Active switch', null, '{"providerInstanceId":"codex_518d","modelSelection":{"instanceId":"codex_518d"}}', null, null),
+         ('t-acp', 'ACP Kiro', null, '{"providerInstanceId":"acpRegistry_kiro_cli"}', null, null);
+       insert into orchestration_v2_projection_runs values
+         ('t-idle', 'r-idle-1', 1, 'codex_518d', 'provider-thread:provider:codex:native-thread:1', 'failed', '${started}', '${ended}'),
+         ('t-active', 'r-active-1', 1, 'codex_518d', 'provider-thread:provider:codex:native-thread:2', 'running', '${started}', null),
+         ('t-acp', 'r-acp-1', 1, 'acpRegistry_kiro_cli', 'provider-thread:provider:acpRegistry:native-thread:3', 'running', '${started}', null);`);
+
+  const source = new T3Source({ db, envFile: path.join(dir, "missing-env"), recentMinutes: 60 });
+  t.after(() => source.stop());
+  async function poll() {
+    const changed = once(source, "change", { signal: AbortSignal.timeout(2000) });
+    source.poll();
+    const [list] = await changed;
+    return new Map(list.map((s) => [s.id, s]));
+  }
+
+  let byId = await poll();
+  assert.equal(byId.get("t3:t-idle").agent, "codex");
+  assert.equal(byId.get("t3:t-active").agent, "codex");
+  assert.equal(byId.get("t3:t-acp").agent, "kiro");
+
+  // Switching the thread's provider before a new run starts updates a finished/failed card right away,
+  // while an actively running turn keeps the provider that is currently executing.
+  sql(`update orchestration_v2_projection_threads
+         set payload_json = '{"providerInstanceId":"claudeAgent","modelSelection":{"instanceId":"claudeAgent"}}'
+         where thread_id in ('t-idle', 't-active');`);
+  byId = await poll();
+  assert.equal(byId.get("t3:t-idle").agent, "claude");
+  assert.equal(byId.get("t3:t-active").agent, "codex");
+
+  // Switching to an unrecognized custom provider does not fall back to the previous run's providerThreadId.
+  sql(`update orchestration_v2_projection_threads
+         set payload_json = '{"providerInstanceId":"custom-box","modelSelection":{"instanceId":"custom-box"}}'
+         where thread_id = 't-idle';`);
+  byId = await poll();
+  assert.equal(byId.get("t3:t-idle").agent, "custom-box");
+
+  // Once a new run starts on the switched provider, the active card reflects the new provider.
+  sql(`insert into orchestration_v2_projection_runs values
+         ('t-active', 'r-active-2', 2, 'antigravity', 'provider-thread:provider:antigravity:native-thread:4', 'running', '${new Date().toISOString()}', null);`);
+  byId = await poll();
+  assert.equal(byId.get("t3:t-active").agent, "antigravity");
+});
 
 test("T3 clears a finished run only when its latest visit covers the completion", (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-t3-visits-"));
