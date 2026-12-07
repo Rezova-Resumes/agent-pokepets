@@ -46,9 +46,9 @@ window.PP = (() => {
     if (!spriteCache.has(key)) {
       spriteCache.set(
         key,
-        window.pokepets.sprite(id, opts).catch(() => null).then((url) => {
-          if (!url) spriteCache.delete(key);
-          return url;
+        window.pokepets.sprite(id, opts).catch((err) => {
+          spriteCache.delete(key);
+          throw err;
         }),
       );
     }
@@ -59,7 +59,7 @@ window.PP = (() => {
   async function setSprite(img, id, opts) {
     const token = `${id}:${JSON.stringify(opts)}`;
     img.dataset.want = token;
-    const url = await sprite(id, opts);
+    const url = await sprite(id, opts).catch(() => null);
     if (img.dataset.want !== token) return;
     if (url) {
       if (opts?.pixelScale) {
