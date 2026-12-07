@@ -23,7 +23,7 @@
     "verify:upgrade": "node scripts/verify-upgrade.mjs",
     "build:helper": "node scripts/build-helper.mjs",
     "probe:dev-permissions": "node scripts/probe-dev-permissions.mjs",
-    "verify:keychain": "npm run package && node scripts/verify-keychain.mjs",
+    "verify:keychain": "npm run package && node scripts/verify-keychain.mjs --real-keychain",
     "screens:quickchat": "node scripts/quickchat-screens.mjs"
   },
   "license": "UNLICENSED",
