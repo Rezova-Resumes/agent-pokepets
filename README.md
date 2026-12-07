@@ -89,6 +89,8 @@ Releases keep the bundle id and app name, so saves and settings carry over when 
 
 Hooks: `npm run hooks:install` (add `-- --remove-agentpet` to drop AgentPet's), `npm run hooks:uninstall`. Every change backs up the file next to it as `*.pokepets-backup-<time>`.
 
+If you installed Codex hooks before Failed cards supported usage limits, run `npm run hooks:install` again to add the new hook. Review and trust it in Codex if prompted.
+
 Enable Antigravity in **Settings → Hooks → Antigravity → Install**, or run `npm run hooks:install -- --antigravity`. To remove it, use the same Settings row or run `npm run hooks:uninstall -- --antigravity`. The [Antigravity hooks](https://antigravity.google/docs/hooks/) report work, explicit agent questions, and how a turn ended. Completed cards stay until opened, dismissed, or expired. The hooks don't report other approval dialogs, whether a conversation was read, or token totals.
 
 Party/panel sprites come from [PokeAPI/sprites](https://github.com/PokeAPI/sprites); desktop pet sprites come from [PMD SpriteCollab](https://github.com/PMDCollab/SpriteCollab) (CC BY-NC 4.0, credit to its artists). Both are downloaded on first use. Pokémon is © Nintendo, Game Freak and The Pokémon Company. This is a personal project; don't redistribute it with the sprites.

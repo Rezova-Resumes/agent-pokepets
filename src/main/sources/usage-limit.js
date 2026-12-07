@@ -11,7 +11,6 @@ const TERMINAL_USAGE_CODES = new Set([
   "subscription_sharing_usage_limit_exceeded",
   "insufficient_quota",
   "quota_exceeded",
-  "resource_exhausted",
   "billing_error",
   "billing_hard_limit_reached",
   "out_of_credits",
@@ -30,6 +29,7 @@ const CLAUDE_FAILURE_LABELS = {
 };
 
 const clip = (text, max = 70) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+const SPEND_LIMIT = /\bspend[\s_-]+(?:cap|limit)\b/i;
 
 function cleanString(value) {
   return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
@@ -39,10 +39,14 @@ function normalizeCode(value) {
   return cleanString(value).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
 }
 
+function isSpendLimit(codes, text) {
+  return codes.some((code) => /spend_?limit_?exceeded$/.test(code)) || SPEND_LIMIT.test(text);
+}
+
 function extractResetHint(text, resetAt) {
   const s = cleanString(text);
   if (s) {
-    const atMatch = /\b(?:resets?|try again)\s+(?:at\s+)?((?:[A-Za-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?(?:,?\s+\d{1,2}(?::\d{2})?\s*(?:am|pm))?)|(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)(?:\s*\([^)]{1,30}\))?))/i.exec(s);
+    const atMatch = /\b(?:resets?|try again)\s+(?:at\s+)?((?:[A-Za-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?(?:,?\s+\d{1,2}(?::\d{2})?\s*(?:am|pm))?)|(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)))\b/i.exec(s);
     if (atMatch) return `resets ${atMatch[1].trim()}`;
     const inMatch = /\btry again in\s+(\d+\s+(?:days?|hours?|hrs?|minutes?|mins?)(?:\s+\d+\s+(?:hours?|hrs?|minutes?|mins?))?)/i.exec(s);
     if (inMatch) return `try again in ${inMatch[1].trim()}`;
@@ -57,18 +61,15 @@ function extractResetHint(text, resetAt) {
 
 /** True only for terminal usage/quota/credit/spend-cap exhaustion, not transient retries. */
 function isTerminalUsageLimit({ error, code, errorClass, message } = {}) {
-  for (const raw of [code, errorClass, error]) {
-    const norm = normalizeCode(raw);
-    if (norm && TERMINAL_USAGE_CODES.has(norm)) return true;
-  }
+  const codes = [code, errorClass, error].map(normalizeCode);
   const text = [error, message].map(cleanString).filter(Boolean).join(" ");
-  if (!text) return false;
+  if (codes.some((code) => TERMINAL_USAGE_CODES.has(code)) || isSpendLimit(codes, text)) return true;
+  // RESOURCE_EXHAUSTED alone can also describe a retryable rate limit.
   return /\byou(?:'ve| have)?\s+(?:hit|reached|exceeded)\s+(?:your|the)\s+(?:(?:weekly|daily|monthly|session|plan|account|current)\s+)?(?:usage\s+limit|limit|spend\s+cap|quota)\b/i.test(text) ||
     /\busage[\s_-]*limit(?:[\s_-]*(?:reached|exceeded))?\b/i.test(text) ||
     /\b(?:out of|insufficient)\s+(?:credits|usage|extra usage)\b/i.test(text) ||
     /\bcredit balance is too low\b/i.test(text) ||
-    /\bspend\s+cap\b/i.test(text) ||
-    /\b(?:insufficient[\s_-]*quota|quota[\s_-]*exceeded|resource[\s_-]*exhausted|billing[\s_-]*hard[\s_-]*limit|subscription_sharing_usage_limit_exceeded|session[\s_-]*budget[\s_-]*exceeded|token[\s_-]*budget[\s_-]*exceeded)\b/i.test(text);
+    /\b(?:insufficient[\s_-]*quota|quota[\s_-]*exceeded|billing[\s_-]*hard[\s_-]*limit|subscription_sharing_usage_limit_exceeded|session[\s_-]*budget[\s_-]*exceeded|token[\s_-]*budget[\s_-]*exceeded)\b/i.test(text);
 }
 
 /** Concise, sanitized label for usage/quota/billing/rate/token limits, or null if unrelated. */
@@ -77,7 +78,7 @@ function usageLimitReason({ error, code, errorClass, message, resetAt } = {}) {
   const text = [error, message].map(cleanString).filter(Boolean).join(" ");
 
   let label = null;
-  if (/\bspend\s+cap\b/i.test(text)) label = "Spend cap reached";
+  if (isSpendLimit(codes, text)) label = "Spend cap reached";
   else if (codes.includes("out_of_credits") || /\b(?:out of|insufficient)\s+credits\b|credit balance is too low/i.test(text)) label = "Out of credits";
   else if (codes.some((c) => c === "billing_error" || c === "billing_hard_limit_reached") || /\bbilling[\s_-]*(?:hard[\s_-]*)?(?:limit|error)\b/i.test(text)) label = "Billing limit reached";
   else if (codes.some((c) => c === "max_token_budget_exceeded" || c === "session_budget_exceeded" || c === "sessionbudgetexceeded") || /\btoken[\s_-]*budget\b/i.test(text)) label = "Token budget reached";

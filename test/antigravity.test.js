@@ -82,6 +82,13 @@ test("Antigravity reports concise token-budget and quota failures while keeping 
   const source = new HookSource({ port: 0, token: "test" });
   agentEvent(source, "PreInvocation", { invocationNum: 0, lastUserInput: "Refactor module" });
   assert.equal(agentEvent(source, "Stop", { terminationReason: "NO_TOOL_CALL", fullyIdle: false }).status, "working");
+  const stillActive = agentEvent(source, "Stop", {
+    terminationReason: "ERROR",
+    fullyIdle: false,
+    error: "RESOURCE_EXHAUSTED: Quota exceeded.",
+  });
+  assert.equal(stillActive.status, "working");
+  assert.equal(stillActive.reviewKey, null);
 
   const budget = agentEvent(source, "Stop", { terminationReason: "MAX_TOKEN_BUDGET_EXCEEDED", fullyIdle: true });
   assert.equal(budget.status, "error");

@@ -69,10 +69,10 @@ function agentName(provider) {
 }
 
 function mapStatus(row) {
+  if (row.status === "failed") return "error";
   if (row.pendingRequests > 0 || row.status === "waiting") return "waiting";
   if (ACTIVE.includes(row.status)) return "working";
   if (row.status === "completed") return "ready";
-  if (row.status === "failed") return "error";
   return "stopped"; // cancelled / interrupted
 }
 

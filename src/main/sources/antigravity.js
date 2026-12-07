@@ -41,6 +41,7 @@ function normalizeAntigravityHook(payload) {
       };
     case "Stop":
       if (payload.terminationReason === "USER_CANCELED") return { ...event, hook_event_name: "Interrupt" };
+      if (payload.fullyIdle === false) return { ...event, hook_event_name: "PreInvocation" };
       if (FAILED_STOPS.has(payload.terminationReason)) {
         const reason = usageLimitReason({ code: payload.terminationReason, message: payload.error });
         return {
@@ -50,7 +51,6 @@ function normalizeAntigravityHook(payload) {
           ...(reason ? { failure_reason: reason } : {}),
         };
       }
-      if (payload.fullyIdle === false) return { ...event, hook_event_name: "PreInvocation" };
       if (payload.fullyIdle === true && COMPLETED_STOPS.has(payload.terminationReason)) {
         return { ...event, hook_event_name: "Stop" };
       }

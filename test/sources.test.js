@@ -346,7 +346,7 @@ test("Codex usage-limit exhaustion turns Working into Failed while recoverable r
   send("PostModelRequest", {
     turn_id: "turn-1",
     status: "failed",
-    error: "429 Too Many Requests: Rate limit reached for gpt-5. Please try again in 20s.",
+    error: "429 RESOURCE_EXHAUSTED: Rate limit reached for gpt-5. Please try again in 20s.",
   });
   let [s] = h.list();
   assert.equal(s.status, "working");
@@ -376,7 +376,7 @@ test("Codex usage-limit exhaustion turns Working into Failed while recoverable r
   send("PostModelRequest", {
     turn_id: "turn-1",
     status: "failed",
-    error: "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:00 PM.",
+    error: "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:00 PM (https://example.test/reset).",
   });
   [s] = h.list();
   assert.equal(s.status, "error");
@@ -415,6 +415,15 @@ test("Codex usage-limit exhaustion turns Working into Failed while recoverable r
   send("Interrupt", { turn_id: "turn-3" });
   send("PostModelRequest", { turn_id: "turn-3", status: "failed", error: "You've hit your usage limit." });
   assert.equal(h.list()[0].status, "stopped");
+
+  send("UserPromptSubmit", { turn_id: "turn-4", prompt: "Try the API" });
+  send("PostModelRequest", {
+    turn_id: "turn-4",
+    status: "failed",
+    error: "Your API project has reached its spend limit.",
+  });
+  assert.equal(h.list()[0].status, "error");
+  assert.equal(h.list()[0].detail, "Spend cap reached");
 });
 
 test("Claude Code StopFailure extracts concise usage and billing reasons and recovers on the next prompt", () => {
@@ -482,6 +491,7 @@ test("T3 failed usage-limit runs report a concise reason while active retries st
        insert into orchestration_v2_projection_turn_items values ('ti-1', 't-retry', 'r-retry', 1, 'error', 'completed', '${started}', '{"type":"error","status":"completed","failure":{"class":"transport_error","code":"responseStreamDisconnected","message":"Stream disconnected","retryable":true},"retry":{"attempt":1,"maxAttempts":3,"retryDelayMs":2000}}');
        insert into orchestration_v2_projection_runs values ('t-limit', 'r-limit', 1, 'codex', null, 'failed', '${started}', '${ended}');
        insert into orchestration_v2_projection_turn_items values ('ti-2', 't-limit', 'r-limit', 1, 'error', 'failed', '${ended}', '{"type":"error","status":"failed","failure":{"class":"usage_limit","code":"usageLimitExceeded","message":"You''ve hit your usage limit. Try again at 6:00 PM.","retryable":false,"resetAt":"2026-12-07T23:00:00Z"}}');
+       insert into orchestration_v2_projection_runtime_requests values ('t-limit', 'pending');
        insert into orchestration_v2_projection_runs values ('t-generic', 'r-generic', 1, 'claude', null, 'failed', '${started}', '${ended}');
        insert into orchestration_v2_projection_turn_items values ('ti-3', 't-generic', 'r-generic', 1, 'error', 'failed', '${ended}', '{"type":"error","status":"failed","failure":{"class":"provider_error","code":"-32603","message":"internal stack trace"}}');`);
 
@@ -494,7 +504,8 @@ test("T3 failed usage-limit runs report a concise reason while active retries st
   assert.equal(rows.get("t-generic").detail, null);
 
   // Starting a subsequent run on the failed thread returns it to Working.
-  sql(`insert into orchestration_v2_projection_runs values ('t-limit', 'r-limit-2', 2, 'codex', null, 'running', '${new Date().toISOString()}', null);`);
+  sql(`delete from orchestration_v2_projection_runtime_requests where thread_id = 't-limit';
+       insert into orchestration_v2_projection_runs values ('t-limit', 'r-limit-2', 2, 'codex', null, 'running', '${new Date().toISOString()}', null);`);
   rows = byId();
   assert.equal(rows.get("t-limit").status, "working");
   assert.equal(rows.get("t-limit").reviewKey, "r-limit-2");
