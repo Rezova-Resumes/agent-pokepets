@@ -7,6 +7,7 @@
 // repeated events Codex writes, and fork/subagent sessions that replay parent history.
 // Parsing is stateful per file, so the state is persisted with the file offset.
 
+const { createHash } = require("node:crypto");
 const { parseTimestampMs } = require("./claude");
 
 const FIELDS = [
@@ -203,10 +204,19 @@ function parseCodexLine(line, state) {
     state.lastCumulativeUsage = advanced;
   }
   state.lastUsageSignature = signature;
-  return [
+  const records = [
     ...unreported.map((r) => toRecord(state, r.usage, r.timestampMs, r.model)),
     toRecord(state, last, ts, state.model),
   ];
+  if (state.sessionId) {
+    // Include the cumulative counter and bridge position to distinguish requests that
+    // share a timestamp and token counts within a single session.
+    const eventId = createHash("sha256")
+      .update(JSON.stringify([state.sessionId, ts, last, cumulative]))
+      .digest("base64url");
+    for (const [index, record] of records.entries()) record.dedupeKey = `codex:${eventId}:${index}`;
+  }
+  return records;
 }
 
 module.exports = { parseCodexLine, initialState };

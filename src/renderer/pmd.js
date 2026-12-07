@@ -6,13 +6,25 @@
 // Durations are in game frames (1/60 s).
 window.PmdActor = (() => {
   const metaCache = new Map();
+  const RETRY_MS = 30_000;
   // Loaded after Idle. Only the first row of names exists for every Pokémon; the rest are
   // used when present (Pose, Pain, Wake) and fall back otherwise.
   const EXTRA = ["Walk", "Sleep", "Hop", "Hurt", "Charge", "Attack", "Pose", "Pain", "Wake", "Nod", "DeepBreath"];
 
   function loadMeta(id, anim, shiny) {
     const key = `${id}:${anim}:${shiny ? 1 : 0}`;
-    if (!metaCache.has(key)) metaCache.set(key, window.pokepets.pmdAnim(id, anim, { shiny }).catch(() => null));
+    if (!metaCache.has(key)) {
+      metaCache.set(key, window.pokepets.pmdAnim(id, anim, { shiny }).then(
+        (meta) => {
+          if (meta?.retry) metaCache.delete(key);
+          return meta;
+        },
+        (err) => {
+          metaCache.delete(key);
+          throw err;
+        },
+      ));
+    }
     return metaCache.get(key);
   }
 
@@ -37,15 +49,38 @@ window.PmdActor = (() => {
       this.current = null; // { name, row, frame, acc, loop, onDone, speed }
       this.frozen = false;
       this.token = 0;
+      this.retryAt = Infinity;
     }
 
     /** Loads a species. `scaleFor(bodyHeight)` picks the pixel scale. Resolves to the body box. */
     async setSpecies(id, shiny, scaleFor, fallbackUrl) {
       const token = ++this.token;
-      let idle = await loadMeta(id, "Idle", shiny);
-      if (!idle) idle = await loadMeta(id, "Walk", shiny);
+      this.retryAt = Infinity;
+      const scheduleRetry = () => {
+        if (token === this.token && this.retryAt === Infinity) this.retryAt = Date.now() + RETRY_MS;
+      };
+      const get = (name) => loadMeta(id, name, shiny).then(
+        (meta) => {
+          if (meta?.retry) scheduleRetry();
+          return meta;
+        },
+        () => {
+          scheduleRetry();
+          return null;
+        },
+      );
+      let idle = await get("Idle");
       if (token !== this.token) return null;
-      if (!idle && fallbackUrl) idle = fallbackMeta(await fallbackUrl());
+      if (!idle) idle = await get("Walk");
+      if (token !== this.token) return null;
+      if (!idle && fallbackUrl) {
+        const url = await fallbackUrl().catch(() => {
+          scheduleRetry();
+          return null;
+        });
+        if (token !== this.token) return null;
+        if (url) idle = fallbackMeta(url);
+      }
       if (!idle) return null;
       this.id = id;
       this.shiny = shiny;
@@ -58,7 +93,7 @@ window.PmdActor = (() => {
       // Load the rest in the background; anything missing falls back to Idle.
       if (!idle.fallback) {
         for (const name of EXTRA) {
-          loadMeta(id, name, shiny).then((m) => {
+          get(name).then((m) => {
             if (token === this.token && m) this.anims[name] = m;
           });
         }

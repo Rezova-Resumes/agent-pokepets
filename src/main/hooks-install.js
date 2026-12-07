@@ -105,6 +105,21 @@ function readJson(file) {
   }
 }
 
+const isObject = (value) => value && typeof value === "object" && !Array.isArray(value);
+
+function readHookConfig({ file, events }) {
+  const config = readJson(file);
+  if (!isObject(config) || (config.hooks != null && !isObject(config.hooks))) {
+    throw new Error(`Expected a JSON object for the settings and hooks in ${file}.`);
+  }
+  for (const event of events) {
+    if (config.hooks?.[event] != null && !Array.isArray(config.hooks[event])) {
+      throw new Error(`Expected an array for the ${event} hooks in ${file}.`);
+    }
+  }
+  return config;
+}
+
 function readAntigravityConfig() {
   const config = readJson(ANTIGRAVITY_FILE);
   if (!config || typeof config !== "object" || Array.isArray(config)) {
@@ -164,18 +179,19 @@ function withoutOurHooks(config) {
 function status() {
   const result = {};
   for (const [agent, t] of Object.entries(TARGETS)) {
-    let config = {};
     try {
-      config = readJson(t.file);
-    } catch {}
-    const commands = Object.values(config.hooks ?? {}).flatMap((groups) =>
-      (Array.isArray(groups) ? groups : []).flatMap((g) => (g?.hooks ?? []).map((h) => String(h?.command ?? ""))),
-    );
-    result[agent] = {
-      file: t.file,
-      installed: commands.some((c) => c.includes(MARKER)),
-      agentPet: commands.some((c) => c.includes(AGENTPET_MARKER)),
-    };
+      const config = readHookConfig(t);
+      const commands = Object.values(config.hooks ?? {}).flatMap((groups) =>
+        (Array.isArray(groups) ? groups : []).flatMap((g) => (Array.isArray(g?.hooks) ? g.hooks : []).map((h) => String(h?.command ?? ""))),
+      );
+      result[agent] = {
+        file: t.file,
+        installed: commands.some((c) => c.includes(MARKER)),
+        agentPet: commands.some((c) => c.includes(AGENTPET_MARKER)),
+      };
+    } catch (err) {
+      result[agent] = { file: t.file, installed: false, error: err.message };
+    }
   }
   try {
     const config = readAntigravityConfig();
@@ -201,11 +217,15 @@ function install({ removeAgentPet = false, antigravity = false } = {}) {
     if (JSON.stringify(before) !== JSON.stringify(after)) writeJsonWithBackup(ANTIGRAVITY_FILE, after);
     return status();
   }
-  ensureAppDir();
-  for (const [agent, t] of Object.entries(TARGETS)) {
-    const before = readJson(t.file);
+  // Check both files before installing into either one.
+  const changes = Object.entries(TARGETS).map(([agent, target]) => {
+    const before = readHookConfig(target);
     const after = withOurHooks(before, agent, { removeAgentPet });
-    if (JSON.stringify(before) !== JSON.stringify(after)) writeJsonWithBackup(t.file, after);
+    return { file: target.file, before, after };
+  });
+  ensureAppDir();
+  for (const { file, before, after } of changes) {
+    if (JSON.stringify(before) !== JSON.stringify(after)) writeJsonWithBackup(file, after);
   }
   return status();
 }
@@ -217,11 +237,12 @@ function uninstall({ antigravity = false } = {}) {
     if (before !== after) writeJsonWithBackup(ANTIGRAVITY_FILE, after);
     return status();
   }
-  for (const t of Object.values(TARGETS)) {
-    if (!fs.existsSync(t.file)) continue;
-    const before = readJson(t.file);
-    const after = withoutOurHooks(before);
-    if (JSON.stringify(before) !== JSON.stringify(after)) writeJsonWithBackup(t.file, after);
+  const changes = Object.values(TARGETS).filter(({ file }) => fs.existsSync(file)).map((target) => {
+    const before = readHookConfig(target);
+    return { file: target.file, before, after: withoutOurHooks(before) };
+  });
+  for (const { file, before, after } of changes) {
+    if (JSON.stringify(before) !== JSON.stringify(after)) writeJsonWithBackup(file, after);
   }
   return status();
 }

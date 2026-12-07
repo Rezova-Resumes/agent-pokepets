@@ -2,14 +2,15 @@
 const { app, BrowserWindow, Tray, Menu, ipcMain, screen, shell, nativeImage, globalShortcut, Notification, safeStorage } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
-const { execFile } = require("node:child_process");
 
 const { JsonStore } = require("./store");
 const { UsageTracker } = require("./usage/tracker");
+const { saveGameCredit } = require("./usage/credit");
 const { T3Source, agentName } = require("./sources/t3");
 const { HookSource, defaultIsT3Hosted } = require("./sources/hooks");
 const { CodexReadSource } = require("./sources/codex-read");
 const { mergeSessions, summarize } = require("./sessions");
+const { openSessionDestination } = require("./session-destination");
 const game = require("./game");
 const { SpriteCache } = require("./sprites");
 const hooksInstall = require("./hooks-install");
@@ -109,6 +110,9 @@ let petWin = null;
 let panelWin = null;
 let tray = null;
 let sessions = [];
+let sessionOpenError = null;
+let sessionOpenAttempt = 0;
+let pendingSessionOpens = 0;
 let lastStatuses = new Map();
 let broadcastTimer = null;
 let drag = null;
@@ -164,6 +168,7 @@ function petView(pet) {
     progress: level >= 100 ? 1 : (pet.xp - floor) / (next - floor),
     tokensToNextLevel: level >= 100 ? 0 : Math.ceil((next - pet.xp) * settings().tokensPerXp),
     shiny: pet.shiny,
+    favorite: pet.favorite === true,
     formId: pet.formId ?? pet.speciesId,
     stars: game.petStars(pet, POKEDEX),
     forms: game.formsOf(pet.speciesId, POKEDEX).map((id) => ({ id, name: speciesName(id) })),
@@ -181,6 +186,7 @@ function view() {
   const s = settings();
   return {
     sessions,
+    sessionOpenError,
     summary: summarize(sessions),
     settings: s,
     game: {
@@ -281,9 +287,12 @@ function refreshSessions() {
   });
   // Notify on transitions into "waiting" (needs you) if the user opted in.
   const next = new Map(sessions.map((s) => [s.id, s.status]));
+  if (sessionOpenError && !next.has(sessionOpenError.id)) sessionOpenError = null;
   if (settings().notifications && Notification.isSupported()) {
     for (const s of sessions) {
-      if (s.status === "waiting" && lastStatuses.get(s.id) !== "waiting") notify(`${s.title}`, "Needs your input", () => openSession(s.id));
+      if (s.status === "waiting" && lastStatuses.get(s.id) !== "waiting") {
+        notify(`${s.title}`, "Needs your input", () => openSession(s.id).catch(() => togglePanel(undefined, "agents")));
+      }
     }
   }
   const finished = sessions.some((s) => s.status === "ready" && lastStatuses.has(s.id) && lastStatuses.get(s.id) !== "ready");
@@ -303,9 +312,11 @@ function pruneReviewed() {
   for (const [k, t] of Object.entries(uiStore.data.reviewed)) if (t < cutoff) delete uiStore.data.reviewed[k];
 }
 
-function onUsage(credited) {
-  const tokens = credited.reduce((s, c) => s + c.tokens, 0);
-  applyTokens(tokens);
+function onUsageCredit(credit) {
+  const events = saveGameCredit(gameStore, credit, { pokedex: POKEDEX, settings: settings() });
+  if (events === null) return;
+  handleGameEvents(events);
+  broadcast();
 }
 
 function applyTokens(tokens) {
@@ -332,22 +343,29 @@ function handleGameEvents(events) {
 
 // ---------- opening sessions ----------
 
-function openSession(id) {
+async function openSession(id) {
   const s = sessions.find((x) => x.id === id);
-  if (!s) return;
+  const attempt = ++sessionOpenAttempt;
+  pendingSessionOpens++;
+  try {
+    await openSessionDestination(s, { shell });
+  } catch (err) {
+    if (attempt === sessionOpenAttempt && sessions.some((session) => session.id === id)) {
+      sessionOpenError = { id, message: err.message };
+      broadcast();
+    }
+    throw err;
+  } finally {
+    pendingSessionOpens--;
+  }
   if (s.reviewKey && (s.status === "ready" || s.status === "error")) {
     uiStore.data.reviewed[s.reviewKey] = Date.now();
     uiStore.saveSoon();
   }
-  const target = s.open ?? { kind: "none" };
-  if (target.kind === "url") {
-    shell.openExternal(target.url, { activate: true });
-    // T3 switches threads without always raising its window, so bring it forward too.
-    if (target.url.startsWith("t3code://")) execFile("/usr/bin/open", ["-b", "com.t3tools.t3code"], () => {});
+  if (attempt === sessionOpenAttempt) {
+    sessionOpenError = null;
+    if (panelWin?.isVisible()) panelWin.hide();
   }
-  else if (target.kind === "app" && /^[\w.-]+$/.test(target.bundleId)) execFile("/usr/bin/open", ["-b", target.bundleId], () => {});
-  else if (s.cwd && fs.existsSync(s.cwd)) shell.openPath(s.cwd);
-  if (panelWin?.isVisible()) panelWin.hide();
   refreshSessions();
 }
 
@@ -359,7 +377,10 @@ function dismissSession(id) {
 }
 
 function clearFinished() {
-  for (const s of sessions) if ((s.status === "ready" || s.status === "error") && s.reviewKey) uiStore.data.reviewed[s.reviewKey] = Date.now();
+  for (const s of sessions) {
+    if ((s.status !== "ready" && s.status !== "error") || !s.reviewKey) continue;
+    uiStore.data.reviewed[s.reviewKey] = Date.now();
+  }
   uiStore.saveSoon();
   refreshSessions();
 }
@@ -493,7 +514,7 @@ function createPanel() {
   // also restores them on its own after a timeout.
   panelWin.on("blur", () => {
     endShortcutRecording();
-    if (!DEBUG || !process.env.POKEPETS_KEEP_PANEL) panelWin?.hide();
+    if (!pendingSessionOpens && (!DEBUG || !process.env.POKEPETS_KEEP_PANEL)) panelWin?.hide();
   });
   panelWin.on("hide", endShortcutRecording);
   panelWin.webContents.on("did-start-navigation", endShortcutRecording);
@@ -701,10 +722,20 @@ function registerIpc() {
   });
   handle("update-pet", (uid, patch) => {
     const clean = {};
+    const petUid = String(uid);
     if (patch && "nickname" in patch) clean.nickname = patch.nickname;
     if (patch && "everstone" in patch) clean.everstone = patch.everstone;
-    handleGameEvents(game.updatePet(gameStore.data, String(uid), clean, { pokedex: POKEDEX }));
-    gameStore.save();
+    if (typeof patch?.favorite === "boolean") clean.favorite = patch.favorite;
+    const favoritePet = "favorite" in clean ? gameStore.data.pets.find((p) => p.uid === petUid) : null;
+    const previousFavorite = favoritePet?.favorite;
+    const events = game.updatePet(gameStore.data, petUid, clean, { pokedex: POKEDEX });
+    try {
+      gameStore.save();
+    } catch (error) {
+      if (favoritePet) favoritePet.favorite = previousFavorite;
+      throw error;
+    }
+    handleGameEvents(events);
     broadcast();
   });
   handle("set-settings", (patch) => applySettings(patch ?? {}));
@@ -720,15 +751,19 @@ function registerIpc() {
   };
   handle("install-hooks", (opts) => {
     hooksGuard();
-    const result = hooksInstall.install({ removeAgentPet: Boolean(opts?.removeAgentPet), antigravity: opts?.antigravity === true });
-    broadcast();
-    return result;
+    try {
+      return hooksInstall.install({ antigravity: opts?.antigravity === true });
+    } finally {
+      broadcast();
+    }
   });
   handle("uninstall-hooks", (opts) => {
     hooksGuard();
-    const result = hooksInstall.uninstall({ antigravity: opts?.antigravity === true });
-    broadcast();
-    return result;
+    try {
+      return hooksInstall.uninstall({ antigravity: opts?.antigravity === true });
+    } finally {
+      broadcast();
+    }
   });
   // T3 Code sign-in. The token stays in this process; the renderer only sees t3Connection.view().
   handle("t3-connect", async () => {
@@ -849,7 +884,7 @@ function endDrag(what) {
     return;
   }
   petWin.webContents.send("pet-drag", { phase: "cancel" });
-  if (what?.sessionId) openSession(String(what.sessionId));
+  if (what?.sessionId) openSession(String(what.sessionId)).catch(() => {}); // the error is in state
   else togglePanel();
 }
 
@@ -1039,8 +1074,7 @@ app.whenReady().then(async () => {
     ownBundleIds: ["com.osirispatience.agent-pokepets", "com.github.Electron"],
   });
 
-  tracker = new UsageTracker(usageStore);
-  tracker.on("usage", onUsage);
+  tracker = new UsageTracker(usageStore, { applyCredit: onUsageCredit });
   tracker.on("error", (err) => console.error("[usage]", err.message));
 
   registerIpc();
