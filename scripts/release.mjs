@@ -1,0 +1,295 @@
+#!/usr/bin/env node
+// Local releases. No CI: everything runs on this Mac. The steps and their safety checks are in
+// lib/release-core.mjs; this file supplies the real build, GitHub (through gh) and prompts.
+//
+//   npm run release -- prepare <patch|minor|major|x.y.z> [--beta] [--dry-run]
+//       On a clean, up-to-date main: bump the version, run unit and e2e tests, package with only
+//       allowlisted files, sign ad hoc, validate the app, smoke-test it in a throwaway profile,
+//       build the .zip and .dmg, write SHA256SUMS and notes, then commit "Release vX" and tag it
+//       locally. Nothing leaves this Mac. --dry-run does the same from any clean branch and
+//       restores the version files, with no commit or tag.
+//   npm run release -- publish <x.y.z> [--confirm <x.y.z>]
+//       Asks you to type the version (or takes --confirm), then pushes the release commit and
+//       tag in one atomic push, creates a draft GitHub release on the private repo, uploads the
+//       files, downloads them to compare checksums, and only then publishes it (a prerelease
+//       for betas). Re-run it after any failure; it picks up where it stopped.
+//   npm run release -- abort <x.y.z>
+//       Drops an unpublished prepared release after checking every piece is the one prepare made.
+//
+// The app stays ad-hoc signed: no Developer ID, notarization or Gatekeeper changes. Releases
+// never touch user data: the bundle id and app name, which locate saves and settings, are
+// checked on every build.
+
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import readline from "node:readline/promises";
+import { fileURLToPath } from "node:url";
+import * as asar from "@electron/asar";
+import { createOwnership } from "./lib/owned-processes.mjs";
+import { auditPackage, secretsIn } from "./lib/package-policy.mjs";
+import { abort, prepare, publish, ReleaseError, run as runIn, sha256 } from "./lib/release-core.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const APP_NAME = "Agent PokePets";
+const BUNDLE_ID = "com.osirispatience.agent-pokepets";
+const APP = path.join(ROOT, `dist/${APP_NAME}-darwin-arm64/${APP_NAME}.app`);
+const REPO = "Rezova-Resumes/agent-pokepets";
+
+const env = { ...process.env };
+delete env.ELECTRON_RUN_AS_NODE; // set in T3 Code terminals; it breaks Electron and packaging
+
+let interrupted = false;
+const ctxBase = { root: ROOT, env, interrupted: () => interrupted };
+const run = (cmd, args, { capture = false, allowFail = false } = {}) => runIn(ctxBase, cmd, args, { capture, allowFail });
+const fail = (msg) => {
+  throw new ReleaseError(msg);
+};
+
+// ---------- validation ----------
+
+/** Checks the packaged app. Returns facts for the manifest. */
+function validateApp(version) {
+  const plist = (key) => run("/usr/libexec/PlistBuddy", ["-c", `Print ${key}`, path.join(APP, "Contents/Info.plist")], { capture: true });
+  const facts = {
+    version: plist("CFBundleShortVersionString"),
+    bundleId: plist("CFBundleIdentifier"),
+    name: plist("CFBundleName"),
+    agent: plist("LSUIElement"),
+  };
+  if (facts.version !== version) fail(`Info.plist version ${facts.version}, expected ${version}`);
+  // These locate the user's saves, settings and permissions. Changing them would orphan data.
+  if (facts.bundleId !== BUNDLE_ID) fail(`bundle id ${facts.bundleId}, expected ${BUNDLE_ID}`);
+  if (facts.name !== APP_NAME) fail(`bundle name ${facts.name}, expected ${APP_NAME}`);
+  if (facts.agent !== "true") fail("LSUIElement isn't set; the app would show in the Dock");
+  run("codesign", ["--verify", "--deep", "--strict", APP], { capture: true });
+
+  // Outside app.asar, Resources holds only what Electron and packager put there.
+  const resources = path.join(APP, "Contents/Resources");
+  const stray = fs.readdirSync(resources).filter((f) => !/^(app\.asar|electron\.icns|[A-Za-z0-9_]+\.lproj)$/.test(f));
+  if (stray.length) fail(`Contents/Resources has unexpected files: ${stray.join(", ")}`);
+
+  // app.asar must be exactly the tracked, allowlisted files, unchanged, with no credentials.
+  const archive = path.join(resources, "app.asar");
+  const entries = asar.listPackage(archive, { isPack: false });
+  const packaged = entries.filter((f) => asar.statFile(archive, f.slice(1)).files === undefined);
+  const tracked = run("git", ["ls-files"], { capture: true }).split("\n").filter(Boolean).map((f) => `/${f}`);
+  const problems = auditPackage(packaged, tracked);
+  for (const f of packaged) {
+    const data = asar.extractFile(archive, f.slice(1));
+    if (f !== "/package.json" && !data.equals(fs.readFileSync(path.join(ROOT, f)))) problems.push(`${f} differs from the working tree`);
+    const found = secretsIn(data.toString("latin1"));
+    if (found.length) problems.push(`${f} looks like it contains a credential (${found.join(", ")})`);
+  }
+  if (problems.length) fail(`The packaged app doesn't match what should ship:\n  ${problems.slice(0, 10).join("\n  ")}`);
+  const asarPkg = JSON.parse(asar.extractFile(archive, "package.json").toString("utf8"));
+  if (asarPkg.version !== version) fail(`app.asar package.json is ${asarPkg.version}, expected ${version}`);
+  return { ...facts, files: packaged.length };
+}
+
+// Files the installed app and the user's agents own; a smoke test must leave them unchanged.
+const GUARDED = [
+  ".agent-pokepets/hook.sh",
+  ".agent-pokepets/port",
+  ".agent-pokepets/token",
+  ".claude/settings.json",
+  ".codex/hooks.json",
+  `Library/Preferences/${BUNDLE_ID}.plist`,
+].map((f) => path.join(os.homedir(), f));
+const fingerprint = () => GUARDED.map((f) => (fs.existsSync(f) ? sha256(f) : null)).join(",");
+
+/** Starts the packaged app in a throwaway profile and checks it boots isolated from production. */
+async function smokeTest() {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-smoke-")));
+  const dataDir = path.join(tmp, "data");
+  const procs = createOwnership(`${APP}/`);
+  const cleanup = () => {
+    procs.killAllSync();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  };
+  process.on("exit", cleanup);
+  const before = fingerprint();
+  try {
+    const child = spawn(path.join(APP, "Contents/MacOS", APP_NAME), ["--remote-debugging-port=0"], {
+      env: { ...env, HOME: tmp, POKEPETS_DATA_DIR: dataDir },
+      stdio: "ignore",
+    });
+    procs.add(child);
+    const portFile = path.join(dataDir, "DevToolsActivePort");
+    const port = await waitFor(() => fs.existsSync(portFile) && Number(fs.readFileSync(portFile, "utf8").split("\n")[0]), 20_000, "app start");
+    const target = await waitFor(async () => {
+      const list = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000) })).json();
+      return list.find((t) => t.url.endsWith("/panel.html"));
+    }, 10_000, "panel");
+    const state = await evalIn(target.webSocketDebuggerUrl, "new Promise(r => { const go = () => window.pokepets ? window.pokepets.state().then(r) : setTimeout(go, 100); go(); })");
+    const p = state.profile;
+    if (p.kind !== "custom" || p.dev !== false || p.appName !== "Agent PokePets Test" || p.dataDir !== dataDir || p.manageHooks || p.manageLoginItem) {
+      fail(`throwaway profile isn't isolated: ${JSON.stringify(p)}`);
+    }
+    if (!Array.isArray(state.shortcuts) || state.shortcuts[0]?.id !== "togglePet") fail("shortcut state missing");
+    await procs.stop(child);
+    if (fingerprint() !== before) fail("the smoke test changed production files");
+    return { profile: p.kind, appName: p.appName };
+  } finally {
+    cleanup();
+    process.off("exit", cleanup);
+  }
+}
+
+async function waitFor(fn, ms, what) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    try {
+      const v = await fn();
+      if (v) return v;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  fail(`timed out waiting for ${what}`);
+}
+
+function evalIn(wsUrl, expression) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    const t = setTimeout(() => (ws.close(), reject(new Error("DevTools evaluate timed out"))), 10_000);
+    ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }));
+    ws.onmessage = (m) => {
+      const d = JSON.parse(m.data);
+      if (d.id !== 1) return;
+      clearTimeout(t);
+      ws.close();
+      d.result?.exceptionDetails ? reject(new Error(d.result.exceptionDetails.text)) : resolve(d.result.result.value);
+    };
+    ws.onerror = () => (clearTimeout(t), reject(new Error("DevTools connection failed")));
+  });
+}
+
+// ---------- the real pieces ----------
+
+async function install() {
+  run("npm", ["ci", "--no-audit", "--no-fund"]);
+  // Electron 45 fetches its binary on first use rather than at install; get it now, through its
+  // own installer, which checks the download against the package's checksums.
+  run("node", ["node_modules/electron/install.js"]);
+}
+
+async function build({ version, out }) {
+  const log = (m) => console.log(`\n▸ ${m}`);
+  log("Unit tests");
+  run("npm", ["test"]);
+  log("End-to-end tests");
+  run("node", ["scripts/e2e-shortcuts.mjs"]);
+
+  log("Packaging");
+  run("npm", ["run", "package"]);
+  // electron-packager leaves a linker signature that fails strict verification; re-sign ad hoc.
+  run("codesign", ["--force", "--deep", "--sign", "-", APP], { capture: true });
+
+  log("Validating the app");
+  const facts = validateApp(version);
+  console.log(`  ${facts.name} ${facts.version}, ${facts.bundleId}, ${facts.files} files in app.asar (all tracked and allowlisted), signature valid`);
+  log("Smoke test in a throwaway profile");
+  const smoke = await smokeTest();
+  console.log(`  started as "${smoke.appName}" with its own data; production files unchanged`);
+
+  log("Building artifacts");
+  const zip = `Agent-PokePets-${version}-arm64.zip`;
+  const dmg = `Agent-PokePets-${version}-arm64.dmg`;
+  run("ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", APP, path.join(out, zip)]);
+  run("sh", ["scripts/make-dmg.sh"]);
+  fs.renameSync(path.join(ROOT, `dist/${APP_NAME}.dmg`), path.join(out, dmg));
+  run("hdiutil", ["verify", path.join(out, dmg)], { capture: true });
+  // The zip must unpack to an app with the same valid signature.
+  const check = fs.mkdtempSync(path.join(os.tmpdir(), "pp-unzip-"));
+  try {
+    run("ditto", ["-x", "-k", path.join(out, zip), check]);
+    run("codesign", ["--verify", "--deep", "--strict", path.join(check, `${APP_NAME}.app`)], { capture: true });
+  } finally {
+    fs.rmSync(check, { recursive: true, force: true });
+  }
+  return { facts, artifacts: [zip, dmg] };
+}
+
+/** GitHub through the gh CLI. Releases are looked up by listing, which includes drafts, so a re-run finds the draft it made. */
+const github = {
+  name: `${REPO} (private)`,
+  async requireAccess() {
+    run("gh", ["auth", "status"], { capture: true });
+    const vis = run("gh", ["repo", "view", REPO, "--json", "visibility", "-q", ".visibility"], { capture: true });
+    if (vis !== "PRIVATE") fail(`${REPO} is ${vis}, not private. Releases are only published to a private repo.`);
+  },
+  async findRelease(tag) {
+    const jq = `.[] | select(.tag_name == ${JSON.stringify(tag)}) | {id, tag: .tag_name, draft, url: .html_url, assets: [.assets[] | {id, name, size, state}]}`;
+    const found = run("gh", ["api", "--paginate", `repos/${REPO}/releases?per_page=100`, "--jq", jq], { capture: true })
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
+    if (found.length > 1) fail(`GitHub has ${found.length} releases for ${tag}. Delete the extra drafts, then publish again.`);
+    return found[0] ?? null;
+  },
+  async createDraft({ tag, title, notesFile, prerelease }) {
+    const r = run("gh", ["api", "-X", "POST", `repos/${REPO}/releases`, "-f", `tag_name=${tag}`, "-f", `name=${title}`, "-F", `body=@${notesFile}`, "-F", "draft=true", "-F", `prerelease=${prerelease}`, "-F", "generate_release_notes=false"], { capture: true });
+    const j = JSON.parse(r);
+    return { id: j.id, tag, draft: j.draft, url: j.html_url, assets: [] };
+  },
+  async deleteAsset(_release, asset) {
+    run("gh", ["api", "-X", "DELETE", `repos/${REPO}/releases/assets/${asset.id}`], { capture: true });
+  },
+  async upload(release, file) {
+    // gh finds drafts by tag; findRelease already made sure there's only one.
+    run("gh", ["release", "upload", release.tag, file, "--repo", REPO], { capture: true });
+  },
+  async download(_release, asset, dest) {
+    const fd = fs.openSync(dest, "w");
+    try {
+      const r = spawnSync("gh", ["api", "-H", "Accept: application/octet-stream", `repos/${REPO}/releases/assets/${asset.id}`], { env, stdio: ["ignore", fd, "pipe"] });
+      if (r.status !== 0) fail(`downloading ${asset.name} failed: ${String(r.stderr).trim()}`);
+    } finally {
+      fs.closeSync(fd);
+    }
+  },
+  async publishDraft(release, { prerelease }) {
+    run("gh", ["api", "-X", "PATCH", `repos/${REPO}/releases/${release.id}`, "-F", "draft=false", "-F", `prerelease=${prerelease}`, "-f", `make_latest=${prerelease ? "false" : "true"}`], { capture: true });
+  },
+};
+
+// ---------- main ----------
+
+const [cmd, arg, ...rest] = process.argv.slice(2);
+const flag = (name) => {
+  const i = rest.indexOf(name);
+  return i === -1 ? undefined : rest[i + 1];
+};
+const confirmFlag = flag("--confirm");
+
+async function confirm(question, expected) {
+  if (confirmFlag !== undefined) return confirmFlag === expected;
+  if (!process.stdin.isTTY) fail("Publishing needs approval: run it in a terminal, or pass --confirm <version>.");
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return (await rl.question(question)).trim() === expected;
+  } finally {
+    rl.close();
+  }
+}
+
+// Ctrl-C reaches the running child too; the step then fails and prepare undoes its changes.
+// A second Ctrl-C quits at once, and the next prepare says to run abort.
+process.on("SIGINT", () => {
+  if (interrupted) process.exit(130);
+  interrupted = true;
+  console.error("\nStopping after the current step. Press Ctrl-C again to quit now.");
+});
+
+const ctx = { ...ctxBase, github, install, build, confirm };
+try {
+  if (process.platform !== "darwin") fail("Releases are built on macOS.");
+  if (cmd === "prepare") await prepare(ctx, arg, { beta: rest.includes("--beta"), dryRun: rest.includes("--dry-run") });
+  else if (cmd === "publish") await publish(ctx, arg);
+  else if (cmd === "abort") await abort(ctx, arg);
+  else fail("Usage: npm run release -- prepare <patch|minor|major|x.y.z> [--beta] [--dry-run] | publish <x.y.z> [--confirm <x.y.z>] | abort <x.y.z>");
+} catch (err) {
+  console.error(`\n✖ ${err.message}`);
+  process.exit(1);
+}

@@ -55,6 +55,26 @@ The app name also keys Electron's Keychain storage, so credentials added later s
 
 Global shortcuts start off in `npm start` builds and are saved separately from the installed app's. If you turn one on while the installed app uses the same combo, both respond to it; Settings warns about this, so pick a different combo for the dev build.
 
+## Release
+
+Everything runs locally; there's no CI.
+
+```sh
+npm run release -- prepare patch --dry-run   # full build and checks, nothing committed or published
+npm run release -- prepare minor             # on a clean, up-to-date main: bump, test, build, tag locally
+npm run release -- prepare minor --beta      # 0.2.0-beta.1; again with "patch --beta" for beta.2
+npm run release -- publish 0.2.0             # asks you to type the version, then publishes
+npm run release -- abort 0.2.0               # drops an unpublished prepared release
+```
+
+`prepare` runs `npm ci`, the unit and e2e tests, and packages the app with only its runtime files (`package.json`, `src/`, `data/`, `assets/hook.sh`; see `scripts/lib/package-policy.mjs`). It signs it ad hoc and checks the version, bundle id and signature. It also checks that `app.asar` holds exactly the tracked, allowed files, unchanged and with nothing that looks like a credential. It then starts the app in a throwaway profile, builds `Agent-PokePets-<v>-arm64.zip` and `.dmg`, and writes `SHA256SUMS` and release notes to `dist/release/<v>/`. Finally it commits `Release v<v>` and tags it, both locally only. If it fails or you press Ctrl-C before the commit, it undoes its changes; after that, or if it was killed, run `abort`.
+
+`publish` re-checks the files against their checksums, that the repo is private, and asks you to type the version. It pushes the release commit and tag in one atomic push and creates a **draft** release. Then it uploads the files, downloads them again to compare checksums, and only then publishes the draft (as a prerelease for betas). If anything fails, such as the network, run `publish` again: it skips what's already done, replaces half-uploaded or mismatched files, and never makes a second release.
+
+`abort` removes only what `prepare` made: the annotated tag (checked by its message and commit), the release commit when it only changes the version and sits directly on `origin/main` on no other branch, the version bump, and `dist/release/<v>`. Anything else makes it stop without changing anything.
+
+Releases keep the bundle id and app name, so saves and settings carry over when the new app replaces the old one in Applications. The app is ad-hoc signed and not notarized, so macOS may ask you to confirm the first launch in System Settings → Privacy & Security.
+
 Hooks: `npm run hooks:install` (add `-- --remove-agentpet` to drop AgentPet's), `npm run hooks:uninstall`. Every change backs up the file next to it as `*.pokepets-backup-<time>`.
 
 Party/panel sprites come from [PokeAPI/sprites](https://github.com/PokeAPI/sprites); desktop pet sprites come from [PMD SpriteCollab](https://github.com/PMDCollab/SpriteCollab) (CC BY-NC 4.0, credit to its artists). Both are downloaded on first use. Pokémon is © Nintendo, Game Freak and The Pokémon Company. This is a personal project; don't redistribute it with the sprites.

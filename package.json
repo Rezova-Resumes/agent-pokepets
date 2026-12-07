@@ -8,12 +8,13 @@
     "start": "electron .",
     "test": "node --test test/*.test.js",
     "e2e": "node scripts/e2e-shortcuts.mjs",
+    "release": "node scripts/release.mjs",
     "build:pokedex": "node scripts/build-pokedex.mjs",
     "hooks:install": "node src/main/hooks-install.js install",
     "hooks:uninstall": "node src/main/hooks-install.js uninstall",
     "dmg": "npm run package && sh scripts/make-dmg.sh",
     "install-app": "npm run package && rm -rf \"/Applications/Agent PokePets.app\" && cp -R \"dist/Agent PokePets-darwin-arm64/Agent PokePets.app\" /Applications/",
-    "package": "electron-packager . \"Agent PokePets\" --platform=darwin --out=dist --overwrite --icon=assets/icon.icns --ignore='^/dist' --ignore='^/test' --ignore='^/scripts' --extend-info=assets/extend-info.plist --app-bundle-id=com.osirispatience.agent-pokepets"
+    "package": "node scripts/package.mjs"
   },
   "license": "UNLICENSED",
   "devDependencies": {
