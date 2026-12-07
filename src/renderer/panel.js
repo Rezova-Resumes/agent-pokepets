@@ -7,6 +7,8 @@ let state = null;
 let tab = "agents";
 let selectedUid = null;
 let bannerDismissed = new Set();
+let catchingEncounter = false;
+let encounterError = null;
 
 function equippedPet() {
   return state.game.pets.find((p) => p.uid === state.game.equippedUid) ?? null;
@@ -39,21 +41,43 @@ function renderHeader() {
   $("encounter-text").title = `One wild Pokémon every ${fmtTokens(g.encounterEvery)} tokens`;
 }
 
-function renderEncounterChoice(banner) {
+async function catchEncounter(id, speciesId) {
+  if (catchingEncounter) return;
+  catchingEncounter = true;
+  encounterError = null;
+  renderEncounterBanner();
+  try {
+    await api.chooseEncounter(id, speciesId);
+  } catch {
+    encounterError = id;
+  } finally {
+    catchingEncounter = false;
+    renderEncounterBanner();
+  }
+}
+
+function renderEncounterBanner() {
+  const banner = $("encounter-banner");
   const pending = state.game.pendingEncounters[0];
-  if (!pending) return false;
-  banner.classList.remove("hidden");
+  banner.classList.toggle("hidden", !pending);
+  if (!pending) return;
+  const { id, options } = pending;
+  const single = options.length === 1;
   banner.replaceChildren(
-    el("p", {}, `${pending.options.length} wild Pokémon appeared! Catch one:`),
-    el(
+    el("p", {}, single ? "Wild Pokémon is waiting" : `${options.length} wild Pokémon appeared! Catch one:`),
+    single ? el("button", {
+      class: "btn primary",
+      disabled: catchingEncounter,
+      onclick: () => catchEncounter(id, options[0].speciesId),
+    }, "Catch") : el(
       "div",
       { class: "wild-choices" },
-      pending.options.map((o) => {
+      options.map((o) => {
         const img = el("img", { alt: "", draggable: "false", class: "sprite-px" });
         setSprite(img, o.speciesId, { animated: false, shiny: o.shiny });
         return el(
           "button",
-          { class: "wild", onclick: () => api.chooseEncounter(pending.id, o.speciesId) },
+          { class: "wild", disabled: catchingEncounter, onclick: () => catchEncounter(id, o.speciesId) },
           o.shiny ? el("span", { class: "shiny" }, "✨") : null,
           img,
           el("span", { class: "n" }, o.name),
@@ -61,14 +85,13 @@ function renderEncounterChoice(banner) {
         );
       }),
     ),
+    ...(encounterError === id ? [el("small", { role: "alert", class: "more-pending" }, "Couldn’t start the catch. Try again.")] : []),
     ...(state.game.pendingEncounters.length > 1 ? [el("small", { class: "more-pending" }, `${state.game.pendingEncounters.length - 1} more waiting`)] : []),
   );
-  return true;
 }
 
-function renderBanner() {
+function renderEvolutionBanner() {
   const banner = $("evolve-banner");
-  if (renderEncounterChoice(banner)) return;
   const pet = state.game.pets.find((p) => p.awaitingChoice && !p.everstone && !bannerDismissed.has(p.uid));
   if (!pet) {
     banner.classList.add("hidden");
@@ -81,7 +104,7 @@ function renderBanner() {
       "div",
       { class: "choices" },
       pet.options.map((o) => el("button", { class: "btn primary", onclick: () => api.evolve(pet.uid, o.id) }, o.name)),
-      el("button", { class: "btn", onclick: () => (bannerDismissed.add(pet.uid), renderBanner()) }, "Not now"),
+      el("button", { class: "btn", onclick: () => (bannerDismissed.add(pet.uid), renderEvolutionBanner()) }, "Not now"),
     ),
   );
 }
@@ -698,7 +721,8 @@ function render(next) {
   if (next) state = next;
   if (!state) return;
   renderHeader();
-  renderBanner();
+  renderEncounterBanner();
+  renderEvolutionBanner();
   renderAgents();
   if (tab === "party") renderParty();
   if (tab === "settings") renderSettings();
