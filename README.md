@@ -79,7 +79,7 @@ npm run e2e                                # launches a throwaway dev build; nee
 npm start                                  # "Agent PokePets Dev": its own data, hook dir and port
 POKEPETS_DATA_DIR=/tmp/pp POKEPETS_DEBUG=1 npm start   # throwaway data, adds "Add tokens" buttons
 POKEPETS_HEADLESS=1 ...                    # invisible, click-through windows that never take focus (for agents and scripts)
-npm run package && cp -R "dist/Agent PokePets-darwin-arm64/Agent PokePets.app" ~/Applications/
+npm run install-app                        # package, sign and install in /Applications, staged; keeps the old app (see Signing)
 ```
 
 Development builds never share state with the installed app:
@@ -113,16 +113,36 @@ It has its own bundle id (`com.osirispatience.agent-pokepets.dev`), name, data (
 
 ### Signing
 
-Two local self-signed code-signing identities, one per app, each in its own keychain (never the login keychain, never trusted system-wide, private key created non-exportable). Each signs only its own bundle id, with its certificate pinned by SHA-1 in `scripts/lib/local-signing.mjs`, and the result is checked against its exact designated requirement, which is what macOS ties permissions to.
+Two local self-signed code-signing identities, one per app, each in its own keychain (never the login keychain, never trusted system-wide, private key created non-exportable). Each signs only its own bundle id, with its own certificate, and the result is checked against its exact designated requirement, which is what macOS ties permissions to.
+
+Identities are per Mac and live only on it: nothing about them is in the repository. Each folder holds the keychain, its random password, the certificate and `identity.json`, which records the certificate's SHA-1; all readable only by you.
 
 | | Release (installed app) | Dev app |
 |---|---|---|
 | Identity | "Agent PokePets Release (Local)" | "Agent PokePets Local" |
-| Keychain folder | `~/Library/Application Support/Agent PokePets Release Signing/` | `~/Library/Application Support/Agent PokePets Dev Signing/` |
+| Folder | `~/Library/Application Support/Agent PokePets Release Signing/` | `~/Library/Application Support/Agent PokePets Dev Signing/` |
 | Bundle id | `com.osirispatience.agent-pokepets` | `com.osirispatience.agent-pokepets.dev` |
-| Signed by | `npm run release -- prepare`, `scripts/sign-release.mjs` | `npm run package:dev` (`scripts/sign-dev.mjs`) |
+| Signed by | `npm run release -- prepare`, `npm run install-app`, `scripts/sign-release.mjs` | `npm run package:dev` (`scripts/sign-dev.mjs`) |
 
-Create a missing identity once with `npm run setup:signing -- release` (or `dev`) and pin the SHA-1 it prints. Signing adds the keychain to the search list for a few seconds and puts the exact previous list back. Don't export, upload or commit the keys; delete an identity by deleting its folder (and then grant permissions again after the next build).
+```sh
+npm run setup:signing -- release           # once per Mac (or dev): create this Mac's identity
+npm run setup:signing -- release --show    # what this Mac signs with
+npm run setup:signing -- release --adopt   # record an identity made before identity.json existed
+```
+
+Signing adds the keychain to the search list for a few seconds and puts the exact previous list back. Passwords reach `security` on stdin, never its command line, and are redacted from errors. Release builds check the app, the zip and the dmg for keychains, keys and the keychain password before anything is committed. Don't export, upload or commit the keys; delete an identity by deleting its folder (and then grant permissions again after the next build).
+
+### Installing a build
+
+`npm run install-app` (or `node scripts/install-app.mjs install --from dist/release/<v>/Agent-PokePets-<v>-arm64.zip`) installs a release-signed build in `/Applications` without deleting anything:
+
+1. checks the build: bundle id, no dev marker, valid signatures with this Mac's release identity, no signing material; a zip must match the `SHA256SUMS` beside it
+2. copies it to a hidden staging folder in `/Applications` and checks the copy
+3. pauses "Wake with agents" and quits the running app gracefully (never force-quits; if it doesn't quit, nothing changes)
+4. backs up the app's data folder, `~/.agent-pokepets` and the agents' hook configs, and checks every copy
+5. moves the old app into the backup and the new one into place, checks it, and reopens it if it was running; if anything fails, the old app goes back
+
+Backups are in `~/Library/Application Support/Agent PokePets Backups/<time>/` and are never deleted automatically. `npm run install-app:status` lists them; `npm run install-app:rollback [-- <time>]` puts the previous app back (data is left alone; its copy is in the backup's `data/`).
 
 The first release signed this way replaces an ad-hoc-signed install, so grant Input Monitoring and Screen Recording once more; later releases signed with the same identity keep them. On macOS 14, add the app with **+** in Screen & System Audio Recording if it isn't listed.
 

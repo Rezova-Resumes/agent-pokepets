@@ -17,9 +17,10 @@
 //   npm run release -- abort <x.y.z>
 //       Drops an unpublished prepared release after checking every piece is the one prepare made.
 //
-// The app is signed with the local "Agent PokePets Release (Local)" identity (lib/local-signing.mjs),
-// so macOS keeps its permissions across updates. No Developer ID, notarization or Gatekeeper
-// changes. Releases never touch user data: the bundle id and app name, which locate saves and
+// The app is signed with this Mac's "Agent PokePets Release (Local)" identity (lib/local-signing.mjs;
+// its certificate is recorded outside the repo), so macOS keeps its permissions across updates. No
+// Developer ID, notarization or Gatekeeper changes. The app, the zip and the dmg are each checked
+// for signing material (keychains, keys, the keychain password) before anything is committed. Releases never touch user data: the bundle id and app name, which locate saves and
 // settings, are checked on every build.
 
 import { spawn, spawnSync } from "node:child_process";
@@ -29,7 +30,7 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import * as asar from "@electron/asar";
-import { CHANNELS, designatedRequirement, requirementFor, signApp, signingPaths } from "./lib/local-signing.mjs";
+import { CHANNELS, designatedRequirement, findSigningMaterial, loadIdentity, requirementFor, signApp, signingSecrets } from "./lib/local-signing.mjs";
 import { createOwnership } from "./lib/owned-processes.mjs";
 import { auditPackage, secretsIn } from "./lib/package-policy.mjs";
 import { abort, prepare, publish, ReleaseError, run as runIn, sha256 } from "./lib/release-core.mjs";
@@ -52,8 +53,14 @@ const fail = (msg) => {
 
 // ---------- validation ----------
 
+/** Fails if `root` holds signing material: key or keychain files, a private key, the keychain password. */
+function checkNoSigningMaterial(root, what) {
+  const found = findSigningMaterial(root, { secrets: signingSecrets(CHANNELS.release) });
+  if (found.length) fail(`${what} contains signing material:\n  ${found.slice(0, 10).join("\n  ")}`);
+}
+
 /** Checks the packaged app. Returns facts for the manifest. */
-function validateApp(version) {
+function validateApp(version, identity) {
   const plist = (key) => run("/usr/libexec/PlistBuddy", ["-c", `Print ${key}`, path.join(APP, "Contents/Info.plist")], { capture: true });
   const facts = {
     version: plist("CFBundleShortVersionString"),
@@ -71,7 +78,7 @@ function validateApp(version) {
   // what macOS ties permissions to, so it must be the same in every release.
   const release = CHANNELS.release;
   facts.requirement = designatedRequirement(APP);
-  if (facts.requirement !== requirementFor(release)) fail(`app signature is "${facts.requirement}", expected "${requirementFor(release)}"`);
+  if (facts.requirement !== requirementFor(release, identity)) fail(`app signature is "${facts.requirement}", expected "${requirementFor(release, identity)}"`);
 
   // Outside app.asar, Resources holds only what Electron and packager put there, plus the native
   // helper. Never the dev channel marker, which would make the app use the dev app's profile.
@@ -84,7 +91,7 @@ function validateApp(version) {
   if (!sameCode(helper, path.join(ROOT, "dist/helper/pokepets-helper"))) fail("pokepets-helper differs from dist/helper/pokepets-helper");
   run("codesign", ["--verify", "--strict", helper], { capture: true });
   const helperReq = designatedRequirement(helper);
-  if (helperReq !== requirementFor(release, release.helperId)) fail(`helper signature is "${helperReq}", expected "${requirementFor(release, release.helperId)}"`);
+  if (helperReq !== requirementFor(release, identity, release.helperId)) fail(`helper signature is "${helperReq}", expected "${requirementFor(release, identity, release.helperId)}"`);
 
   // app.asar must be exactly the tracked, allowlisted files, unchanged, with no credentials.
   const archive = path.join(resources, "app.asar");
@@ -101,6 +108,7 @@ function validateApp(version) {
   if (problems.length) fail(`The packaged app doesn't match what should ship:\n  ${problems.slice(0, 10).join("\n  ")}`);
   const asarPkg = JSON.parse(asar.extractFile(archive, "package.json").toString("utf8"));
   if (asarPkg.version !== version) fail(`app.asar package.json is ${asarPkg.version}, expected ${version}`);
+  checkNoSigningMaterial(APP, "The app");
   return { ...facts, files: packaged.length };
 }
 
@@ -210,9 +218,13 @@ async function install() {
 
 async function build({ version, out }) {
   const log = (m) => console.log(`\n▸ ${m}`);
-  // Fail now rather than after the tests if the release identity isn't set up.
-  const keychain = signingPaths(CHANNELS.release).keychain;
-  if (!fs.existsSync(keychain)) fail(`The release signing identity isn't set up (${keychain}). Run: node scripts/setup-signing.mjs release`);
+  // Fail now rather than after the tests if this Mac's release identity isn't set up.
+  let identity;
+  try {
+    identity = loadIdentity(CHANNELS.release).sha1;
+  } catch (err) {
+    fail(err.message);
+  }
   log("Unit tests");
   run("npm", ["test"]);
   log("End-to-end tests");
@@ -224,13 +236,13 @@ async function build({ version, out }) {
   // Sign with the release identity (electron-packager leaves only a linker signature).
   log("Signing with the release identity");
   try {
-    signApp(CHANNELS.release, APP);
+    signApp(CHANNELS.release, APP, { identity });
   } catch (err) {
     fail(`Signing failed: ${String(err.stderr || err.message).trim()}`);
   }
 
   log("Validating the app");
-  const facts = validateApp(version);
+  const facts = validateApp(version, identity);
   console.log(`  ${facts.name} ${facts.version}, ${facts.bundleId}, ${facts.files} files in app.asar (all tracked and allowlisted)`);
   console.log(`  signed: ${facts.requirement}`);
   log("Smoke test in a throwaway profile");
@@ -250,8 +262,23 @@ async function build({ version, out }) {
     run("ditto", ["-x", "-k", path.join(out, zip), check]);
     run("codesign", ["--verify", "--deep", "--strict", path.join(check, `${APP_NAME}.app`)], { capture: true });
     if (designatedRequirement(path.join(check, `${APP_NAME}.app`)) !== facts.requirement) fail("the zipped app's signature differs from the built app's");
+    checkNoSigningMaterial(check, zip);
   } finally {
     fs.rmSync(check, { recursive: true, force: true });
+  }
+  // So must the dmg, and it must hold nothing but the app and the Applications shortcut.
+  const mount = fs.mkdtempSync(path.join(os.tmpdir(), "pp-dmg-"));
+  run("hdiutil", ["attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, path.join(out, dmg)], { capture: true });
+  try {
+    const top = fs.readdirSync(mount).filter((f) => !f.startsWith("."));
+    if (top.sort().join(",") !== `${APP_NAME}.app,Applications`) fail(`the dmg holds unexpected files: ${top.join(", ")}`);
+    if (designatedRequirement(path.join(mount, `${APP_NAME}.app`)) !== facts.requirement) fail("the dmg's app signature differs from the built app's");
+    checkNoSigningMaterial(mount, dmg);
+  } finally {
+    run("hdiutil", ["detach", mount, "-quiet"], { capture: true, allowFail: true });
+    try {
+      fs.rmdirSync(mount); // only once it's an empty folder again; never recursive over a mounted image
+    } catch {}
   }
   return { facts, artifacts: [zip, dmg] };
 }

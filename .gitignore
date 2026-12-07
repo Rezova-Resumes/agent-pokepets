@@ -1,3 +1,10 @@
 node_modules/
 dist/
 .DS_Store
+
+# Signing material never belongs in the repo (identities live in ~/Library/Application Support).
+*.keychain
+*.keychain-db
+*.p12
+*.pfx
+keychain-password
