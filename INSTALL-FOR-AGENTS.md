@@ -94,7 +94,7 @@ If no card appears:
 ## 6. Tell the user how to use it
 
 - **Pet:** click it for the agent list, party and settings. Drag it anywhere, and it walks.
-  Control-Option-P hides or shows it.
+  Control-Option-P hides or shows it (changeable in Settings → Keyboard shortcuts).
 - **Cards:** click a card above the pet to jump to that thread or terminal.
 - **Reopening:** open the app from Launchpad or Spotlight. While "Wake with agents" is on
   (Settings, on by default), a new Claude Code or Codex prompt also reopens it.

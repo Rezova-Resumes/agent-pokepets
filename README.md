@@ -25,7 +25,7 @@ Tokens are counted the way T3 Code's usage page counts them: fresh input + cache
 
 - Thread cards stack above the pet, like ChatGPT pets: working (spinner), needs you (amber), ready for review (green check). Click a card to open the thread; hover a finished one for × to dismiss. Hover the pet to see up to 6.
 - Near the top of the screen the cards flip below the pet.
-- Click the pet for the agent list, party and settings. Drag it anywhere; it walks in the direction you carry it and lands with a bounce. Control-Option-P hides or shows it.
+- Click the pet for the agent list, party and settings. Drag it anywhere; it walks in the direction you carry it and lands with a bounce. Control-Option-P hides or shows it; change or turn off the shortcut in Settings → Keyboard shortcuts.
 - Click the menu-bar Poké Ball for the same panel; right-click for the menu.
 
 ## Install
@@ -41,6 +41,8 @@ npm start                                  # uses ~/Library/Application Support/
 POKEPETS_DATA_DIR=/tmp/pp POKEPETS_DEBUG=1 npm start   # throwaway data, adds "Add tokens" buttons
 npm run package && cp -R "dist/Agent PokePets-darwin-arm64/Agent PokePets.app" ~/Applications/
 ```
+
+Global shortcuts start off in `npm start` builds and are saved separately from the installed app's, so the two never fight over a key. Turn them on in Settings to test them.
 
 Hooks: `npm run hooks:install` (add `-- --remove-agentpet` to drop AgentPet's), `npm run hooks:uninstall`. Every change backs up the file next to it as `*.pokepets-backup-<time>`.
 

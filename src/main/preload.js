@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld("pokepets", {
   chooseEncounter: (id, speciesId) => call("choose-encounter", id, speciesId),
   petMenu: () => call("pet-menu"),
   setSettings: (patch) => call("set-settings", patch),
+  setShortcut: (id, patch) => call("set-shortcut", id, patch),
+  recordShortcut: (on) => call("record-shortcut", on),
   installHooks: (opts) => call("install-hooks", opts),
   uninstallHooks: () => call("uninstall-hooks"),
   togglePanel: (tab) => call("toggle-panel", tab),

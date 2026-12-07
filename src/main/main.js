@@ -13,10 +13,15 @@ const game = require("./game");
 const { SpriteCache } = require("./sprites");
 const hooksInstall = require("./hooks-install");
 const { trayImage } = require("./icons");
+const shortcuts = require("./shortcuts");
 
 app.setName("Agent PokePets");
 if (process.env.POKEPETS_DATA_DIR) app.setPath("userData", process.env.POKEPETS_DATA_DIR);
 const DEBUG = process.env.POKEPETS_DEBUG === "1";
+// Unpackaged (npm start) builds start with global shortcuts off so they don't fight the installed app.
+const DEV = !app.isPackaged;
+// `npm start` may share the installed app's settings file, so dev shortcuts live under their own key.
+const SHORTCUTS_KEY = DEV ? "devShortcuts" : "shortcuts";
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -42,6 +47,7 @@ const DEFAULT_SETTINGS = {
   wakeWithAgents: true,
   petVisible: true,
   petAnchor: null,
+  [SHORTCUTS_KEY]: shortcuts.defaultShortcutSettings({ dev: DEV }),
 };
 // The pet window is a transparent canvas holding the pet plus its thread cards.
 // `petAnchor` is the bottom-centre of the pet in screen points; the window is placed around it.
@@ -51,7 +57,7 @@ const TRAY_SPACE = 360; // room for the expanded stack: 6 cards plus the "View a
 const PET_PAD = 8;
 
 let settingsStore, gameStore, usageStore, uiStore;
-let tracker, t3, hooks, sprites;
+let tracker, t3, hooks, sprites, shortcutManager;
 let petWin = null;
 let panelWin = null;
 let tray = null;
@@ -146,6 +152,8 @@ function view() {
       hooks: safeHookStatus(),
     },
     debug: DEBUG,
+    dev: DEV,
+    shortcuts: shortcutManager?.view() ?? [],
     layout: petLayout,
   };
 }
@@ -388,6 +396,10 @@ function createPanel() {
   panelWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   panelWin.loadFile(path.join(RENDERER, "panel.html"));
   panelWin.on("blur", () => {
+    if (shortcutManager?.suspended) {
+      shortcutManager.suspend(false);
+      broadcast();
+    }
     if (!DEBUG || !process.env.POKEPETS_KEEP_PANEL) panelWin?.hide();
   });
   panelWin.on("closed", () => (panelWin = null));
@@ -421,6 +433,7 @@ function togglePanel(anchor, tab) {
   const a = anchor ?? (fromPet ? petRect() : tray?.getBounds());
   if (a) placePanel(a, { beside: fromPet });
   if (tab) panelWin.webContents.send("panel-tab", tab);
+  refreshShortcutConflicts();
   panelWin.show();
   app.focus({ steal: true });
   panelWin.focus();
@@ -530,7 +543,7 @@ function registerIpc() {
       { label: "Party", click: () => togglePanel(undefined, "party") },
       { label: "Settings…", click: () => togglePanel(undefined, "settings") },
       { type: "separator" },
-      { label: "Hide pet", accelerator: "Control+Alt+P", click: () => setPetVisible(false) },
+      { label: "Hide pet", accelerator: shortcutManager?.activeAccelerator("togglePet") ?? undefined, click: () => setPetVisible(false) },
       ...quitItems(),
     ]).popup({ window: petWin });
   });
@@ -543,6 +556,12 @@ function registerIpc() {
     broadcast();
   });
   handle("set-settings", (patch) => applySettings(patch ?? {}));
+  handle("set-shortcut", (id, patch) => setShortcut(String(id), patch ?? {}));
+  handle("record-shortcut", (on) => {
+    // Release the shortcuts while Settings records one, so pressing an existing combo reaches it.
+    shortcutManager.suspend(Boolean(on));
+    broadcast();
+  });
   handle("install-hooks", (opts) => hooksInstall.install({ removeAgentPet: Boolean(opts?.removeAgentPet) }));
   handle("uninstall-hooks", () => hooksInstall.uninstall());
   handle("toggle-panel", (tab) => togglePanel(undefined, tab));
@@ -636,7 +655,8 @@ function endDrag(what) {
 
 function applySettings(patch) {
   const s = settings();
-  const allowed = Object.keys(DEFAULT_SETTINGS).filter((k) => k !== "settingsVersion");
+  // Shortcuts change only through set-shortcut, which validates them.
+  const allowed = Object.keys(DEFAULT_SETTINGS).filter((k) => !["settingsVersion", "shortcuts", "devShortcuts"].includes(k));
   const next = { ...s };
   for (const [k, v] of Object.entries(patch)) if (allowed.includes(k)) next[k] = v;
   if (patch.sources) next.sources = { ...s.sources, ...patch.sources };
@@ -663,6 +683,31 @@ function applySettings(patch) {
   t3.recentMinutes = next.readyRetentionMin;
   refreshSessions();
   return next;
+}
+
+function setShortcut(id, patch) {
+  const clean = {};
+  if (typeof patch.enabled === "boolean") clean.enabled = patch.enabled;
+  if (patch.reset === true) clean.reset = true;
+  if (patch.keys && typeof patch.keys === "object") {
+    const k = patch.keys;
+    clean.keys = { code: String(k.code ?? ""), ctrlKey: k.ctrlKey === true, altKey: k.altKey === true, shiftKey: k.shiftKey === true, metaKey: k.metaKey === true };
+  }
+  const next = shortcuts.updateShortcut(settings()[SHORTCUTS_KEY], id, clean, { dev: DEV });
+  settingsStore.data[SHORTCUTS_KEY] = next;
+  settingsStore.save();
+  shortcutManager.suspended = false;
+  shortcutManager.apply(next);
+  broadcast();
+  return shortcutManager.view().find((s) => s.id === id);
+}
+
+/** Refreshes conflict hints (running apps) when Settings is opened. */
+function refreshShortcutConflicts() {
+  shortcutManager
+    ?.refreshConflicts()
+    .then((changed) => changed && broadcast())
+    .catch(() => {});
 }
 
 // ---------- boot ----------
@@ -732,7 +777,14 @@ app.whenReady().then(async () => {
   createTray();
   createPet();
   createPanel();
-  globalShortcut.register("Control+Alt+P", () => setPetVisible(!settings().petVisible));
+  shortcutManager = new shortcuts.ShortcutManager({
+    globalShortcut,
+    dev: DEV,
+    handlers: { togglePet: () => setPetVisible(!settings().petVisible) },
+  });
+  settingsStore.data[SHORTCUTS_KEY] = shortcuts.cleanShortcutSettings(settingsStore.data[SHORTCUTS_KEY], { dev: DEV });
+  shortcutManager.apply(settingsStore.data[SHORTCUTS_KEY]);
+  refreshShortcutConflicts();
   screen.on("display-metrics-changed", () => applyPetLayout());
   screen.on("display-removed", () => applyPetLayout());
 
@@ -746,6 +798,7 @@ app.whenReady().then(async () => {
 });
 
 app.on("will-quit", () => {
+  shortcutManager?.stop();
   globalShortcut.unregisterAll();
   tracker?.stop();
   t3?.stop();

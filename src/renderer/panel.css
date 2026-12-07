@@ -627,3 +627,54 @@ body.starter-mode #app > :not(#starter) {
   margin-top: 6px;
   color: var(--fg-2);
 }
+
+/* ---- keyboard shortcuts ---- */
+.field .label small.warn {
+  color: var(--amber);
+}
+.shortcut-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.keycap {
+  width: 104px;
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 7px;
+  background: var(--card-hover);
+  font-family: var(--font);
+  font-size: 12px;
+  font-weight: 550;
+  letter-spacing: 0.04em;
+  text-align: center;
+  white-space: nowrap;
+}
+.keycap:hover {
+  border-color: var(--muted);
+}
+.keycap.recording {
+  border-color: var(--blue);
+  color: var(--blue);
+  letter-spacing: 0;
+  animation: keycap-pulse 1.2s ease-in-out infinite;
+}
+@keyframes keycap-pulse {
+  50% {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 22%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .keycap.recording {
+    animation: none;
+  }
+}
+a.link {
+  color: var(--blue);
+  text-decoration: none;
+}
+a.link:hover {
+  text-decoration: underline;
+}
