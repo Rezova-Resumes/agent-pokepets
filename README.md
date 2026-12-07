@@ -10,7 +10,7 @@ A desktop Pokémon that watches your coding agents, modeled on ChatGPT/Codex pet
 | Claude Code outside T3 | Hooks in `~/.claude/settings.json` | The terminal app it runs in |
 | Codex outside T3 | Hooks in `~/.codex/hooks.json` (approve them once in Codex's hook settings) | The exact Codex Desktop thread, or the terminal app for CLI sessions |
 | Antigravity outside T3 | Opt-in hooks in `~/.gemini/config/hooks.json` | Antigravity, or the terminal app for CLI sessions when detected |
-| Tokens | `~/.claude/projects` and `~/.codex/sessions` transcripts | |
+| Tokens | `~/.claude/projects`, `~/.codex/sessions`, Antigravity (`~/.gemini/antigravity/brain`, `~/.gemini/antigravity-cli/brain`, `~/.t3/userdata/providers/antigravity`), and Kiro (`~/.kiro/sessions`) transcripts | |
 
 Tokens are counted the way T3 Code's usage page counts them: fresh input + cache reads + cache writes + output, with Claude's repeated content blocks and Codex's repeated or forked events removed. Only usage after the first launch counts.
 
