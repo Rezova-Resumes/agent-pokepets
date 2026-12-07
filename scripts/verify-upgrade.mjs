@@ -27,6 +27,7 @@ import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
+import { evalWhenReady } from "./lib/devtools.mjs";
 import { createOwnership } from "./lib/owned-processes.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -117,7 +118,7 @@ try {
     const list = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000) })).json();
     return list.find((t) => t.url.endsWith("/panel.html"));
   }, 15_000, "panel");
-  const getState = () => evalIn(target.webSocketDebuggerUrl, "new Promise(r => { const go = () => window.pokepets ? window.pokepets.state().then(r) : setTimeout(go, 100); go(); })");
+  const getState = () => evalWhenReady(target.webSocketDebuggerUrl, "new Promise(r => { const go = () => window.pokepets ? window.pokepets.state().then(r) : setTimeout(go, 100); go(); })");
   state = await getState();
   if (state.profile?.kind !== "custom" || state.profile?.dataDir !== dataDir || state.profile?.manageHooks) {
     throw new Error(`the build didn't start isolated on the copy: ${JSON.stringify(state.profile)}`);
@@ -248,18 +249,3 @@ async function waitFor(fn, ms, what) {
   throw new Error(`timed out waiting for ${what}`);
 }
 
-function evalIn(wsUrl, expression) {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(wsUrl);
-    const t = setTimeout(() => (ws.close(), reject(new Error("DevTools evaluate timed out"))), 10_000);
-    ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }));
-    ws.onmessage = (m) => {
-      const d = JSON.parse(m.data);
-      if (d.id !== 1) return;
-      clearTimeout(t);
-      ws.close();
-      d.result?.exceptionDetails ? reject(new Error(d.result.exceptionDetails.text)) : resolve(d.result.result.value);
-    };
-    ws.onerror = () => (clearTimeout(t), reject(new Error("DevTools connection failed")));
-  });
-}
