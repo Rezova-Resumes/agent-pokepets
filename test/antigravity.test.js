@@ -120,6 +120,9 @@ test("Antigravity CLI uses its terminal when detected and T3-hosted hooks avoid 
   assert.deepEqual(source.list(), []);
   assert.equal(source.t3Detail("thread").status, "working");
   assert.equal(agentName("antigravity_project"), "antigravity");
+  assert.equal(agentName("acpRegistry_kiro_cli"), "kiro");
+  assert.equal(agentName("muse"), "muse");
+  assert.equal(agentName("fx"), "fx");
   const cli = agentEvent(source, "PreInvocation", {
     invocationNum: 0, transcriptPath: `/fake/.gemini/antigravity-cli/brain/${id}/transcript.jsonl`,
   }, { bundleId: "com.apple.Terminal" });

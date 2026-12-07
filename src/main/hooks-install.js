@@ -1,11 +1,11 @@
 "use strict";
-// Installs Agent PokePets hooks into Claude Code (~/.claude/settings.json) and Codex
-// (~/.codex/hooks.json), or Antigravity (~/.gemini/config/hooks.json).
-// Claude/Codex setup can also remove AgentPet's hooks.
+// Installs Agent PokePets hooks for each agent in PROVIDERS. Core providers (Claude Code,
+// Codex) install together; optional ones (Antigravity, and future agents) are opted into
+// one at a time. Claude/Codex setup can also remove AgentPet's hooks.
 // Every write is preceded by a timestamped backup next to the original file.
 //
-// CLI: node src/main/hooks-install.js install [--remove-agentpet | --antigravity]
-//      node src/main/hooks-install.js uninstall [--antigravity] | status
+// CLI: node src/main/hooks-install.js install [--remove-agentpet | --provider <id>]
+//      node src/main/hooks-install.js uninstall [--provider <id>] | status
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -119,15 +119,6 @@ function readHookConfig({ file, events }) {
   }
   return config;
 }
-
-function readAntigravityConfig() {
-  const config = readJson(ANTIGRAVITY_FILE);
-  if (!config || typeof config !== "object" || Array.isArray(config)) {
-    throw new Error("Antigravity hooks.json must contain a JSON object.");
-  }
-  return config;
-}
-
 function writeJsonWithBackup(file, data) {
   if (fs.existsSync(file)) {
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -176,52 +167,85 @@ function withoutOurHooks(config) {
   return next;
 }
 
+/** Lists the hook commands in a Claude-style `hooks` object. */
+function hookCommands(config) {
+  return Object.values(config.hooks ?? {}).flatMap((groups) =>
+    (Array.isArray(groups) ? groups : []).flatMap((g) => (Array.isArray(g?.hooks) ? g.hooks : []).map((h) => String(h?.command ?? ""))),
+  );
+}
+
+/** A provider whose config uses Claude Code's `hooks: { Event: [{ hooks: [...] }] }` shape. */
+function claudeStyle(agent, label, tier, detectDir) {
+  return {
+    label,
+    tier,
+    file: TARGETS[agent].file,
+    detectDir,
+    read: () => readHookConfig(TARGETS[agent]),
+    apply: (config, opts) => withOurHooks(config, agent, opts),
+    remove: withoutOurHooks,
+    inspect: (config) => {
+      const commands = hookCommands(config);
+      return { installed: commands.some((c) => c.includes(MARKER)), agentPet: commands.some((c) => c.includes(AGENTPET_MARKER)) };
+    },
+  };
+}
+
+// Each provider: where its config lives, how to add and remove our hooks (pure), and how to
+// tell whether they're installed. `detectDir` tells the panel whether the tool is on this Mac.
+const PROVIDERS = {
+  claude: claudeStyle("claude", "Claude Code", "core", path.dirname(TARGETS.claude.file)),
+  codex: claudeStyle("codex", "Codex", "core", path.join(HOME, ".codex")),
+  antigravity: {
+    label: "Antigravity",
+    tier: "optional",
+    file: ANTIGRAVITY_FILE,
+    detectDir: path.join(HOME, ".gemini"),
+    apply: withAntigravityHooks,
+    remove: withoutAntigravityHooks,
+    inspect: (config) => {
+      const definition = config[ANTIGRAVITY_NAME];
+      const installed = ownsAntigravityDefinition(definition);
+      return { installed, disabled: installed && definition.enabled === false, conflict: Object.hasOwn(config, ANTIGRAVITY_NAME) && !installed };
+    },
+  },
+};
+const CORE = Object.keys(PROVIDERS).filter((id) => PROVIDERS[id].tier === "core");
+
+function providerFor(id) {
+  if (!Object.hasOwn(PROVIDERS, id)) throw new Error(`Unknown hook provider: ${id}`);
+  return PROVIDERS[id];
+}
+
+function readConfig(file) {
+  const config = readJson(file);
+  if (!isObject(config)) throw new Error(`${file} must contain a JSON object.`);
+  return config;
+}
+
+const readProviderConfig = (p) => (p.read ? p.read() : readConfig(p.file));
+
 function status() {
   const result = {};
-  for (const [agent, t] of Object.entries(TARGETS)) {
+  for (const [id, p] of Object.entries(PROVIDERS)) {
+    const base = { label: p.label, tier: p.tier, file: p.file, detected: fs.existsSync(p.detectDir) };
     try {
-      const config = readHookConfig(t);
-      const commands = Object.values(config.hooks ?? {}).flatMap((groups) =>
-        (Array.isArray(groups) ? groups : []).flatMap((g) => (Array.isArray(g?.hooks) ? g.hooks : []).map((h) => String(h?.command ?? ""))),
-      );
-      result[agent] = {
-        file: t.file,
-        installed: commands.some((c) => c.includes(MARKER)),
-        agentPet: commands.some((c) => c.includes(AGENTPET_MARKER)),
-      };
+      result[id] = { ...base, ...p.inspect(readProviderConfig(p)) };
     } catch (err) {
-      result[agent] = { file: t.file, installed: false, error: err.message };
+      result[id] = { ...base, installed: false, error: err.message };
     }
-  }
-  try {
-    const config = readAntigravityConfig();
-    const definition = config[ANTIGRAVITY_NAME];
-    const installed = ownsAntigravityDefinition(definition);
-    result.antigravity = {
-      file: ANTIGRAVITY_FILE,
-      installed,
-      disabled: installed && definition.enabled === false,
-      conflict: Object.hasOwn(config, ANTIGRAVITY_NAME) && !installed,
-    };
-  } catch (err) {
-    result.antigravity = { file: ANTIGRAVITY_FILE, installed: false, error: err.message };
   }
   return result;
 }
 
-function install({ removeAgentPet = false, antigravity = false } = {}) {
-  if (antigravity) {
-    const before = readAntigravityConfig();
-    const after = withAntigravityHooks(before);
-    ensureAppDir();
-    if (JSON.stringify(before) !== JSON.stringify(after)) writeJsonWithBackup(ANTIGRAVITY_FILE, after);
-    return status();
-  }
-  // Check both files before installing into either one.
-  const changes = Object.entries(TARGETS).map(([agent, target]) => {
-    const before = readHookConfig(target);
-    const after = withOurHooks(before, agent, { removeAgentPet });
-    return { file: target.file, before, after };
+/** Installs one provider's hooks, or every core provider's when `provider` is omitted. */
+function install({ provider, removeAgentPet = false } = {}) {
+  const ids = provider ? [provider] : CORE;
+  const providers = ids.map(providerFor);
+  // Check every target file before installing into any of them.
+  const changes = providers.map((p) => {
+    const before = readProviderConfig(p);
+    return { file: p.file, before, after: p.apply(before, { removeAgentPet }) };
   });
   ensureAppDir();
   for (const { file, before, after } of changes) {
@@ -230,29 +254,29 @@ function install({ removeAgentPet = false, antigravity = false } = {}) {
   return status();
 }
 
-function uninstall({ antigravity = false } = {}) {
-  if (antigravity) {
-    const before = readAntigravityConfig();
-    const after = withoutAntigravityHooks(before);
-    if (before !== after) writeJsonWithBackup(ANTIGRAVITY_FILE, after);
-    return status();
-  }
-  const changes = Object.values(TARGETS).filter(({ file }) => fs.existsSync(file)).map((target) => {
-    const before = readHookConfig(target);
-    return { file: target.file, before, after: withoutOurHooks(before) };
-  });
+/** Removes one provider's hooks, or every core provider's when `provider` is omitted. */
+function uninstall({ provider } = {}) {
+  const ids = provider ? [provider] : CORE;
+  const changes = ids
+    .map(providerFor)
+    .filter((p) => fs.existsSync(p.file))
+    .map((p) => {
+      const before = readProviderConfig(p);
+      return { file: p.file, before, after: p.remove(before) };
+    });
   for (const { file, before, after } of changes) {
     if (JSON.stringify(before) !== JSON.stringify(after)) writeJsonWithBackup(file, after);
   }
   return status();
 }
 
-module.exports = { ensureAppDir, writePort, install, uninstall, status, stripHandlers, withOurHooks, withoutOurHooks, withAntigravityHooks, withoutAntigravityHooks, APP_DIR, DEFAULT_PORT, TARGETS };
+module.exports = { ensureAppDir, writePort, install, uninstall, status, stripHandlers, withOurHooks, withoutOurHooks, withAntigravityHooks, withoutAntigravityHooks, APP_DIR, DEFAULT_PORT, TARGETS, PROVIDERS };
 
 if (require.main === module) {
   const [cmd, ...flags] = process.argv.slice(2);
-  const antigravity = flags.includes("--antigravity");
+  const at = flags.indexOf("--provider");
+  const provider = at >= 0 ? flags[at + 1] : flags.includes("--antigravity") ? "antigravity" : undefined;
   const out =
-    cmd === "install" ? install({ antigravity, removeAgentPet: flags.includes("--remove-agentpet") }) : cmd === "uninstall" ? uninstall({ antigravity }) : status();
+    cmd === "install" ? install({ provider, removeAgentPet: flags.includes("--remove-agentpet") }) : cmd === "uninstall" ? uninstall({ provider }) : status();
   console.log(JSON.stringify(out, null, 2));
 }

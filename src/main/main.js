@@ -911,10 +911,12 @@ function registerIpc() {
   const hooksGuard = () => {
     if (!PROFILE.manageHooks) throw new Error("Only the installed app with its normal data changes agent hooks.");
   };
+  // Omitted means the core providers; anything else must name a provider in the registry.
+  const hookProvider = (opts) => (opts?.provider === undefined ? undefined : String(opts.provider));
   handle("install-hooks", (opts) => {
     hooksGuard();
     try {
-      return hooksInstall.install({ antigravity: opts?.antigravity === true });
+      return hooksInstall.install({ provider: hookProvider(opts) });
     } finally {
       broadcast();
     }
@@ -922,7 +924,7 @@ function registerIpc() {
   handle("uninstall-hooks", (opts) => {
     hooksGuard();
     try {
-      return hooksInstall.uninstall({ antigravity: opts?.antigravity === true });
+      return hooksInstall.uninstall({ provider: hookProvider(opts) });
     } finally {
       broadcast();
     }

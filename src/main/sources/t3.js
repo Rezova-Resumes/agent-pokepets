@@ -78,8 +78,9 @@ order by coalesce(l.completed_at, l.requested_at) desc`;
 
 /** Collapses provider instance ids like "codex_518d…" to the agent name. */
 function agentName(provider) {
-  const p = String(provider ?? "").toLowerCase();
-  for (const name of ["claude", "codex", "antigravity", "kiro", "cursor", "opencode", "grok", "gemini", "pi"]) {
+  // ACP-hosted agents arrive as "acpRegistry_<agent>…", e.g. "acpRegistry_kiro_cli".
+  const p = String(provider ?? "").toLowerCase().replace(/^acpregistry_/, "");
+  for (const name of ["claude", "codex", "antigravity", "kiro", "cursor", "opencode", "grok", "gemini", "muse", "fx", "pi"]) {
     if (p.startsWith(name)) return name;
   }
   return p || "agent";

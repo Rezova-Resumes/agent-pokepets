@@ -789,7 +789,8 @@ function t3ConnectionRows() {
   return [field("Connect T3 Code", hint, btn("Connect", () => t3Action(() => api.t3Connect()), true))];
 }
 
-const hookActions = { terminal: {}, antigravity: {} };
+const hookActions = { terminal: {} };
+const hookAction = (id) => (hookActions[id] ??= {});
 
 function hookControl(installed, action, opts) {
   const label = installed ? "Remove" : "Install";
@@ -812,12 +813,13 @@ function hookControl(installed, action, opts) {
   return button;
 }
 
-function antigravityHookControl(hook, manageHooks) {
+/** Install/Remove control for one optional provider's hooks. */
+function providerHookControl(id, hook, manageHooks) {
   if (!manageHooks) return el("small", { class: "muted-note" }, "Installed app only");
   if (!hook || hook.error) return el("span", { class: "warn" }, "Unreadable");
   if (hook.conflict) return el("span", { class: "warn" }, "Hook name in use");
-  const note = hook.disabled ? el("small", { class: "warn" }, "Disabled in Antigravity") : null;
-  return el("div", { class: "shortcut-controls" }, note, hookControl(hook.installed, hookActions.antigravity, { antigravity: true }));
+  const note = hook.disabled ? el("small", { class: "warn" }, `Disabled in ${hook.label}`) : null;
+  return el("div", { class: "shortcut-controls" }, note, hookControl(hook.installed, hookAction(id), { provider: id }));
 }
 
 function renderSettings() {
@@ -886,7 +888,7 @@ function renderSettings() {
       { class: "settings-group" },
       field("Claude Code", hooks.claude?.file, hookLine(hooks.claude)),
       field("Codex", "New Codex hooks need approval once in Codex's hook settings", hookLine(hooks.codex)),
-      field("Antigravity", "Opt in to Antigravity conversation cards", antigravityHookControl(hooks.antigravity, state.profile?.manageHooks)),
+      field("Antigravity", "Opt in to Antigravity conversation cards", providerHookControl("antigravity", hooks.antigravity, state.profile?.manageHooks)),
       field("Claude Code and Codex hooks", null, state.profile?.manageHooks
         ? hookControl(terminalHooksInstalled, hookActions.terminal)
         : el("small", { class: "muted-note" }, "Installed app only")),

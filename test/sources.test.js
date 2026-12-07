@@ -882,3 +882,19 @@ test("tray: waiting cards outrank the working group at every limit and overflow 
   assert.equal(expanded.hidden, 2);
   assert.equal(expanded.hiddenAttention, "waiting");
 });
+
+test("hook providers: each round-trips through apply, inspect and remove", () => {
+  const { PROVIDERS, install, uninstall } = require("../src/main/hooks-install");
+  const foreign = { model: "x", hooks: { Stop: [{ hooks: [{ type: "command", command: "node other.mjs" }] }] } };
+  for (const [id, p] of Object.entries(PROVIDERS)) {
+    assert.ok(p.label && ["core", "optional"].includes(p.tier) && p.file && p.detectDir, id);
+    assert.equal(p.inspect(foreign).installed, false, id);
+    const on = p.apply(foreign, {});
+    assert.equal(p.inspect(on).installed, true, id);
+    assert.deepEqual(p.apply(on, {}), on, id);
+    assert.deepEqual(p.remove(on), foreign, id);
+  }
+  assert.deepEqual(Object.keys(PROVIDERS).filter((id) => PROVIDERS[id].tier === "core"), ["claude", "codex"]);
+  assert.throws(() => install({ provider: "nope" }), /Unknown hook provider/);
+  assert.throws(() => uninstall({ provider: "toString" }), /Unknown hook provider/);
+});
