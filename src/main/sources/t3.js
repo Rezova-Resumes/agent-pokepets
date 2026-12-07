@@ -66,6 +66,11 @@ with latest as (
   select * from classified where isActive
   union all
   select * from recent
+  union all
+  -- A parent waiting on running subagents stays listed however long ago its own turn ended.
+  select * from classified
+  where isActive is not true and thread_id not in (select thread_id from recent)
+    and thread_id in (select parentThreadId from classified where isActive and relationship = 'subagent')
 )
 select l.thread_id as threadId, l.run_id as runId, l.provider, l.run_provider as runProvider, l.status,
   l.requested_at as requestedAt, l.completed_at as completedAt,
@@ -76,6 +81,13 @@ select l.thread_id as threadId, l.run_id as runId, l.provider, l.run_provider as
      where e.aggregate_kind = 'thread' and e.stream_id = l.thread_id
        and e.event_type in ('thread.visited', 'thread.marked-unread')
      order by e.sequence desc limit 1) as lastVisitedAt,
+  (select e.occurred_at from orchestration_events e
+     where e.aggregate_kind = 'thread' and e.stream_id = l.thread_id
+       and e.event_type in ('thread.visited', 'thread.marked-unread')
+     order by e.sequence desc limit 1) as visitedAt,
+  (select e.stream_id from orchestration_events e
+     where e.aggregate_kind = 'thread' and e.event_type = 'thread.visited'
+     order by e.sequence desc limit 1) as openThreadId,
   l.pendingRequests,
   (select substr(json_extract(m.payload_json, '$.text'), 1, 280) from orchestration_v2_projection_messages m
      where m.thread_id = l.thread_id and m.role = 'assistant' order by m.updated_at desc limit 1) as lastMessage${failureSelect}
@@ -165,7 +177,12 @@ function toSession(row, environmentId) {
     startedAt: Date.parse(row.requestedAt) || Date.now(),
     updatedAt: Date.parse(row.completedAt || row.requestedAt) || Date.now(),
     finishedAt,
+    // T3's own read state. It also marks a thread read when it finishes while open, even with
+    // T3 in the background; T3ReadGuard (t3-read.js) checks that before a card is cleared.
     seen: status === "ready" && Number.isFinite(finishedAt) && Date.parse(row.lastVisitedAt) >= finishedAt,
+    // When that visit happened, and whether this is the thread T3 has open now.
+    visitedAt: Date.parse(row.visitedAt) || null,
+    openInT3: row.openThreadId === row.threadId,
     subagent: row.relationship === "subagent",
     parentId: row.parentThreadId ? `t3:${row.parentThreadId}` : null,
     providerThreadId: row.providerThreadId || null,

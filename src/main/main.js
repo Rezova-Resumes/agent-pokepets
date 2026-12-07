@@ -9,6 +9,8 @@ const { saveGameCredit } = require("./usage/credit");
 const { T3Source, agentName } = require("./sources/t3");
 const { HookSource, defaultIsT3Hosted } = require("./sources/hooks");
 const { CodexReadSource } = require("./sources/codex-read");
+const { FrontApp } = require("./sources/front-app");
+const { T3ReadGuard } = require("./sources/t3-read");
 const { mergeSessions, summarize } = require("./sessions");
 const { openSessionDestination } = require("./session-destination");
 const game = require("./game");
@@ -119,7 +121,7 @@ const TRAY_SPACE = 360; // room for the expanded stack: 6 cards plus the "View a
 const PET_PAD = 8;
 
 let settingsStore, gameStore, usageStore, uiStore;
-let tracker, t3, hooks, codexRead, sprites, shortcutManager, t3Connection, quickChat, composer, appshots;
+let tracker, t3, hooks, codexRead, frontApp, t3Read, sprites, shortcutManager, t3Connection, quickChat, composer, appshots;
 // Counts Quick Chat closings, so an Appshot that finishes after its Quick Chat closed is dropped.
 let composerSession = 0;
 // Threads just started or messaged from Quick Chat, shown as a working card until T3's own
@@ -296,8 +298,10 @@ function withQuickChatPending(list) {
 }
 
 function refreshSessions() {
+  const t3Sessions = t3Read.apply(t3.sessions);
+  frontApp.setActive(t3Read.needsFrontApp(t3.sessions));
   sessions = mergeSessions({
-    t3: withQuickChatPending(t3.sessions),
+    t3: withQuickChatPending(t3Sessions),
     hooks: hooks.list(),
     t3Detail: (id) => hooks.t3Detail(id),
     subagents: (id) => hooks.subagents(id),
@@ -1221,6 +1225,10 @@ app.whenReady().then(async () => {
   hooks.on("listening", (p) => p !== port && hooksInstall.writePort(PROFILE.appDir, p));
   hooks.start();
 
+  frontApp = new FrontApp();
+  t3Read = new T3ReadGuard({ frontApp });
+  // Coming back to T3 can clear a card whose automatic read mark was held back.
+  frontApp.on("change", () => t3Read.pending.size && refreshSessions());
   t3 = new T3Source({ recentMinutes: settings().readyRetentionMin });
   t3.on("change", refreshSessions);
   t3.on("error", (err) => console.error("[t3]", err.message));
@@ -1484,6 +1492,7 @@ app.on("will-quit", () => {
   tracker?.stop();
   t3?.stop();
   codexRead?.stop();
+  frontApp?.stop();
   hooks?.stop();
   nativeHelper.stop();
   for (const s of [settingsStore, gameStore, usageStore, uiStore]) s?.flush();

@@ -543,7 +543,7 @@ const T3_SCHEMA = `
   create table orchestration_v2_projection_runtime_requests(thread_id, status);
   create table orchestration_v2_projection_messages(thread_id, role, updated_at, payload_json);
   create table orchestration_v2_projection_turn_items(turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json);
-  create table orchestration_events(sequence integer primary key, aggregate_kind, stream_id, event_type, payload_json);
+  create table orchestration_events(sequence integer primary key, aggregate_kind, stream_id, event_type, payload_json, occurred_at);
 `;
 
 test("T3 updates a thread's agent when its provider switches before or after a new run", { timeout: 15000 }, async (t) => {
@@ -610,15 +610,15 @@ test("T3 clears a finished run only when its latest visit covers the completion"
   sql(`${T3_SCHEMA}
        insert into orchestration_v2_projection_threads values ('a', 'Test', null, '{}', null, null);
        insert into orchestration_v2_projection_runs values ('a', 'run-1', 1, 'claude', null, 'completed', '${visitedBefore}', '${completed}');
-       insert into orchestration_events values (1, 'thread', 'a', 'thread.visited', '{"lastVisitedAt":"${visitedBefore}"}');`);
+       insert into orchestration_events values (1, 'thread', 'a', 'thread.visited', '{"lastVisitedAt":"${visitedBefore}"}', '${visitedBefore}');`);
   const cards = () => mergeSessions({ t3: JSON.parse(sql(buildQuery(60))).map((row) => toSession(row, "env")), settings });
   assert.equal(cards().length, 1);
-  sql(`insert into orchestration_events values (2, 'thread', 'a', 'thread.visited', '{"lastVisitedAt":"${completed}"}');`);
+  sql(`insert into orchestration_events values (2, 'thread', 'a', 'thread.visited', '{"lastVisitedAt":"${completed}"}', '${completed}');`);
   assert.equal(cards().length, 0);
   sql(`insert into orchestration_v2_projection_runtime_requests values ('a', 'pending');`);
   assert.equal(cards()[0].status, "waiting");
   sql(`delete from orchestration_v2_projection_runtime_requests;
-       insert into orchestration_events values (3, 'thread', 'a', 'thread.marked-unread', '{"lastVisitedAt":"${visitedBefore}"}');`);
+       insert into orchestration_events values (3, 'thread', 'a', 'thread.marked-unread', '{"lastVisitedAt":"${visitedBefore}"}', '${completed}');`);
   assert.equal(cards().length, 1);
 });
 
@@ -815,7 +815,7 @@ test("T3 failed usage-limit runs report a concise reason while active retries st
        create table orchestration_v2_projection_runtime_requests(thread_id, status);
        create table orchestration_v2_projection_messages(thread_id, role, updated_at, payload_json);
        create table orchestration_v2_projection_turn_items(turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json);
-       create table orchestration_events(sequence integer primary key, aggregate_kind, stream_id, event_type, payload_json);
+       create table orchestration_events(sequence integer primary key, aggregate_kind, stream_id, event_type, payload_json, occurred_at);
        insert into orchestration_v2_projection_threads values ('t-retry', 'Retry thread', null, '{}', null, null);
        insert into orchestration_v2_projection_threads values ('t-limit', 'Limit thread', null, '{}', null, null);
        insert into orchestration_v2_projection_threads values ('t-generic', 'Generic fail', null, '{}', null, null);
