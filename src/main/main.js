@@ -38,6 +38,9 @@ const PROFILE = (() => {
 app.setName(PROFILE.appName);
 app.setPath("userData", PROFILE.dataDir);
 const DEBUG = process.env.POKEPETS_DEBUG === "1";
+// For agents and scripts testing the app: windows still "show" (so tests behave as usual) but
+// are fully transparent, click-through and never take focus, and notifications are skipped.
+const HEADLESS = process.env.POKEPETS_HEADLESS === "1";
 // Development builds start with global shortcuts off. Turned on with the same combo as the
 // installed app, both respond; Settings warns about that.
 const DEV = PROFILE.dev;
@@ -248,6 +251,7 @@ function refreshSessions() {
 }
 
 function notify(title, body, onClick) {
+  if (HEADLESS) return;
   const n = new Notification({ title, body, silent: true });
   if (onClick) n.on("click", onClick);
   n.show();
@@ -428,6 +432,7 @@ function createPet() {
   petWin.setAlwaysOnTop(true, "floating");
   petWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   petWin.setIgnoreMouseEvents(true, { forward: true });
+  if (HEADLESS) petWin.setOpacity(0);
   petWin.loadFile(path.join(RENDERER, "pet.html"));
   petWin.webContents.on("did-finish-load", () => petWin?.webContents.send("pet-layout", petLayout));
   petWin.once("ready-to-show", () => {
@@ -454,6 +459,10 @@ function createPanel() {
   });
   panelWin.setAlwaysOnTop(true, "pop-up-menu");
   panelWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  if (HEADLESS) {
+    panelWin.setOpacity(0);
+    panelWin.setIgnoreMouseEvents(true);
+  }
   panelWin.loadFile(path.join(RENDERER, "panel.html"));
   // Shortcuts are released while Settings records one. Bring them back whenever the recorder
   // can no longer finish: the panel loses focus, hides, reloads, crashes or closes. The manager
@@ -505,9 +514,13 @@ function togglePanel(anchor, tab) {
   if (a) placePanel(a, { beside: fromPet });
   if (tab) panelWin.webContents.send("panel-tab", tab);
   refreshShortcutConflicts();
-  panelWin.show();
-  app.focus({ steal: true });
-  panelWin.focus();
+  if (HEADLESS) {
+    panelWin.showInactive();
+  } else {
+    panelWin.show();
+    app.focus({ steal: true });
+    panelWin.focus();
+  }
   broadcast();
 }
 

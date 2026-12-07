@@ -113,7 +113,7 @@ async function smokeTest() {
   try {
     const child = spawn(path.join(APP, "Contents/MacOS", APP_NAME), ["--remote-debugging-port=0"], {
       // No T3 variables and an empty T3 home: the smoke test can't reach the real T3 Code.
-      env: { ...Object.fromEntries(Object.entries(env).filter(([k]) => !/^T3(CODE)?_/.test(k))), HOME: tmp, T3CODE_HOME: path.join(tmp, ".t3"), POKEPETS_DATA_DIR: dataDir },
+      env: { ...Object.fromEntries(Object.entries(env).filter(([k]) => !/^T3(CODE)?_/.test(k))), HOME: tmp, T3CODE_HOME: path.join(tmp, ".t3"), POKEPETS_DATA_DIR: dataDir, POKEPETS_HEADLESS: "1" },
       stdio: "ignore",
     });
     procs.add(child);
