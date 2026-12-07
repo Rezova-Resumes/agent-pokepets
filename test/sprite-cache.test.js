@@ -65,6 +65,19 @@ test("PMD rechecks old missing markers and recovers from DNS and sheet failures 
   assert.equal(JSON.parse(fs.readFileSync(meta)).missing, undefined);
 });
 
+test("PMD rebuilds corrupt metadata from valid cached assets", async (t) => {
+  const { dir, cache } = fixture(t);
+  const fetch = t.mock.method(globalThis, "fetch", async (url) => new Response(url.endsWith(".xml") ? XML : "fixture sheet"));
+  const expected = await cache().getAnim(1, "Idle");
+  const meta = path.join(dir, "pmd-v2", "1-Idle.json");
+  for (const broken of ['{"durations":', '{}']) {
+    fs.writeFileSync(meta, broken);
+    assert.deepEqual(await cache().getAnim(1, "Idle"), expected);
+    assert.deepEqual(JSON.parse(fs.readFileSync(meta)).durations, expected.durations);
+  }
+  assert.equal(fetch.mock.callCount(), 2, "valid XML and sheet are reused");
+});
+
 test("PMD caches confirmed misses and distinguishes a retryable shiny fallback from an absent shiny", async (t) => {
   const { cache } = fixture(t);
   let shinyRequests = 0;

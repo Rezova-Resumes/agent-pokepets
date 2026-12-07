@@ -237,11 +237,12 @@ function uninstall({ antigravity = false } = {}) {
     if (before !== after) writeJsonWithBackup(ANTIGRAVITY_FILE, after);
     return status();
   }
-  for (const t of Object.values(TARGETS)) {
-    if (!fs.existsSync(t.file)) continue;
-    const before = readHookConfig(t);
-    const after = withoutOurHooks(before);
-    if (JSON.stringify(before) !== JSON.stringify(after)) writeJsonWithBackup(t.file, after);
+  const changes = Object.values(TARGETS).filter(({ file }) => fs.existsSync(file)).map((target) => {
+    const before = readHookConfig(target);
+    return { file: target.file, before, after: withoutOurHooks(before) };
+  });
+  for (const { file, before, after } of changes) {
+    if (JSON.stringify(before) !== JSON.stringify(after)) writeJsonWithBackup(file, after);
   }
   return status();
 }

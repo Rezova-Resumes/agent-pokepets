@@ -275,6 +275,10 @@ await check("a failed handoff keeps the finished row visible until dismissed", a
   eq(await panel.eval(`${row}?.dataset.status`), "ready", "finished row retained");
   await panel.eval(`${row}.querySelector(".dismiss").click()`);
   await until(() => panel.eval(`!${row} && document.getElementById("session-open-error").hidden`), "dismiss clears row and error");
+  const missing = await panel.eval(`window.pokepets.openSession(${JSON.stringify(id)})
+    .then(() => null, (err) => err.message)`);
+  if (!missing?.includes("no longer available")) throw new Error(`open missing session: ${missing}`);
+  eq((await panel.eval("window.pokepets.state()")).sessionOpenError, null, "missing session has no stale banner");
 });
 
 await check("the collapsed tray shows the waiting card and flags hidden attention in amber", async () => {
@@ -307,6 +311,37 @@ await check("the collapsed tray shows the waiting card and flags hidden attentio
       }
     })()`);
     eq(result, { single: ["first"], workingOverflow: "+1 more", contested: ["first"], attentionOverflow: "+2 more · Needs you", amber: true }, "one-card tray");
+  } finally {
+    pet.close();
+  }
+});
+
+await check("a successful sprite retry releases an interrupted one-shot animation", async () => {
+  const pet = new Renderer(await devtoolsPort());
+  await pet.connect("pet");
+  try {
+    const result = await pet.eval(`(async () => {
+      const previous = { setSpecies: actor.setSpecies, retryAt: actor.retryAt, spriteLoad, oneShot, wasSleeping };
+      let attempts = 0;
+      try {
+        actor.setSpecies = async () => ++attempts === 1 ? null : { w: 10, h: 10 };
+        actor.retryAt = 0;
+        spriteLoad = null;
+        oneShot = true;
+        wasSleeping = false;
+        await loadPetSprite(1, false);
+        const preservedOnFailure = oneShot;
+        await loadPetSprite(1, false);
+        return { preservedOnFailure, releasedOnSuccess: !oneShot, attempts };
+      } finally {
+        actor.setSpecies = previous.setSpecies;
+        actor.retryAt = previous.retryAt;
+        spriteLoad = previous.spriteLoad;
+        oneShot = previous.oneShot;
+        wasSleeping = previous.wasSleeping;
+      }
+    })()`);
+    eq(result, { preservedOnFailure: true, releasedOnSuccess: true, attempts: 2 }, "sprite retry");
   } finally {
     pet.close();
   }

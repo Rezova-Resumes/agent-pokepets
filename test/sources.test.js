@@ -59,12 +59,13 @@ function hookConfigFixture(t) {
     fs.mkdirSync(path.dirname(file));
     fs.writeFileSync(file, original);
   }
-  const install = (...flags) => execFileSync(process.execPath, [path.join(__dirname, "../src/main/hooks-install.js"), "install", ...flags], {
+  const runHooks = (command, ...flags) => execFileSync(process.execPath, [path.join(__dirname, "../src/main/hooks-install.js"), command, ...flags], {
     encoding: "utf8",
     env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: path.dirname(claude) },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  return { home, claude, codex, other, agentPet, original, install };
+  const install = (...flags) => runHooks("install", ...flags);
+  return { home, claude, codex, other, agentPet, original, install, runHooks };
 }
 
 test("hook CLI preserves AgentPet in both configs by default and replaces it only with the explicit flag", (t) => {
@@ -97,6 +98,22 @@ test("hook install reports an invalid Codex config before editing Claude or crea
     assert.deepEqual(fs.readdirSync(path.dirname(codex)), ["hooks.json"]);
     assert.equal(fs.existsSync(path.join(home, ".agent-pokepets")), false);
   }
+});
+
+test("hook uninstall preflights both configs before changing either file", (t) => {
+  const { claude, codex, original, install, runHooks } = hookConfigFixture(t);
+  install();
+  const installedClaude = fs.readFileSync(claude, "utf8");
+  const installedCodex = fs.readFileSync(codex, "utf8");
+  fs.writeFileSync(codex, "{");
+  assert.throws(() => runHooks("uninstall"), (err) => err.status === 1 && err.stderr.includes(codex));
+  assert.equal(fs.readFileSync(claude, "utf8"), installedClaude);
+  assert.equal(fs.readFileSync(codex, "utf8"), "{");
+
+  fs.writeFileSync(codex, installedCodex);
+  const status = JSON.parse(runHooks("uninstall"));
+  assert.ok(!status.claude.installed && !status.codex.installed);
+  for (const file of [claude, codex]) assert.deepEqual(JSON.parse(fs.readFileSync(file)), JSON.parse(original));
 });
 
 const LEGACY_CODEX = {

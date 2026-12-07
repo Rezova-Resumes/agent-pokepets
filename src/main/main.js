@@ -231,6 +231,7 @@ function refreshSessions() {
   });
   // Notify on transitions into "waiting" (needs you) if the user opted in.
   const next = new Map(sessions.map((s) => [s.id, s.status]));
+  if (sessionOpenError && !next.has(sessionOpenError.id)) sessionOpenError = null;
   if (settings().notifications && Notification.isSupported()) {
     for (const s of sessions) {
       if (s.status === "waiting" && lastStatuses.get(s.id) !== "waiting") {
@@ -291,7 +292,7 @@ async function openSession(id) {
   try {
     await openSessionDestination(s, { shell });
   } catch (err) {
-    if (attempt === sessionOpenAttempt) {
+    if (attempt === sessionOpenAttempt && sessions.some((session) => session.id === id)) {
       sessionOpenError = { id, message: err.message };
       broadcast();
     }
@@ -312,7 +313,6 @@ async function openSession(id) {
 
 function dismissSession(id) {
   const s = sessions.find((x) => x.id === id);
-  if (sessionOpenError?.id === id) sessionOpenError = null;
   if (s?.reviewKey) uiStore.data.reviewed[s.reviewKey] = Date.now();
   uiStore.saveSoon();
   refreshSessions();
@@ -322,7 +322,6 @@ function clearFinished() {
   for (const s of sessions) {
     if ((s.status !== "ready" && s.status !== "error") || !s.reviewKey) continue;
     uiStore.data.reviewed[s.reviewKey] = Date.now();
-    if (sessionOpenError?.id === s.id) sessionOpenError = null;
   }
   uiStore.saveSoon();
   refreshSessions();

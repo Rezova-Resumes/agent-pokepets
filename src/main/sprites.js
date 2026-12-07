@@ -125,14 +125,24 @@ class SpriteCache {
     const tag = `${id}${shiny ? "s" : ""}`;
     const metaFile = path.join(dir, `${tag}-${anim}.json`);
     const pngFile = path.join(dir, `${tag}-${anim}.png`);
-    if (fs.existsSync(metaFile)) {
-      const meta = JSON.parse(await fsp.readFile(metaFile, "utf8"));
-      // Older missing:true entries also recorded network failures, so recheck those.
-      if (meta.missing === "confirmed") return null;
-      if (!meta.missing && fs.existsSync(pngFile)) return { ...meta, url: pathToFileURL(pngFile).href };
+    let cached;
+    try {
+      cached = JSON.parse(await fsp.readFile(metaFile, "utf8"));
+    } catch (err) {
+      if (err.code !== "ENOENT" && !(err instanceof SyntaxError)) throw err;
     }
+    // Older missing:true entries also recorded network failures, so recheck those.
+    if (cached?.missing === "confirmed") return null;
+    if (Array.isArray(cached?.rows) && Array.isArray(cached.durations) && fs.existsSync(pngFile)) {
+      return { ...cached, url: pathToFileURL(pngFile).href };
+    }
+    const saveMeta = async (meta) => {
+      const tmp = `${metaFile}.tmp`;
+      await fsp.writeFile(tmp, JSON.stringify(meta));
+      await fsp.rename(tmp, metaFile);
+    };
     const markMissing = async () => {
-      await fsp.writeFile(metaFile, JSON.stringify({ missing: "confirmed" }));
+      await saveMeta({ missing: "confirmed" });
       return null;
     };
     const base = `${PMD}/${String(id).padStart(4, "0")}${shiny ? "/0000/0001" : ""}`;
@@ -155,7 +165,7 @@ class SpriteCache {
     }
     const { name: _name, ...frames } = spec;
     const meta = { ...frames, sheetW: width, sheetH: height, rows: measureRows(img.toBitmap(), width, height, spec.fw, spec.fh) };
-    await fsp.writeFile(metaFile, JSON.stringify(meta));
+    await saveMeta(meta);
     return { ...meta, url: pathToFileURL(pngFile).href };
   }
 

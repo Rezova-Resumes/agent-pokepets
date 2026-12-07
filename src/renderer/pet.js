@@ -94,6 +94,8 @@ async function loadPetSprite(id, shiny) {
   if (spriteLoad !== load) return;
   load.pending = false;
   if (!box) return;
+  // Loading a sprite replaces the current animation and its onDone callback.
+  oneShot = false;
   root.style.setProperty("--sprite-w", `${box.w}px`);
   root.style.setProperty("--sprite-h", `${box.h}px`);
   updateAnim();
