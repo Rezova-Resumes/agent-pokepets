@@ -17,6 +17,7 @@ const moreEl = $("more");
 const WIN_W = 340;
 const TRAY_W = 296;
 const EXPANDED_MAX = 6;
+const TRAY_COLLAPSE_MS = 5000;
 // PMD sprites are small pixel art; whole-number scales keep them crisp.
 const SCALE = { small: 4, medium: 5, large: 6 };
 const STAGE = { small: 150, medium: 196, large: 240 };
@@ -28,6 +29,9 @@ let lastStatus = new Map();
 let initialized = false;
 let busy = false; // encounter/evolution animation playing
 const queue = [];
+let playingEncounter = false;
+let openingEncounter = false;
+let encounterError = null;
 let eventCards = []; // transient game cards
 let eventSeq = 0;
 let expanded = false;
@@ -263,21 +267,61 @@ function groupItem(running) {
   };
 }
 
+function pendingEncounterItem() {
+  if (playingEncounter || queue.some((event) => event.type === "encounter")) return null;
+  const pending = state.game.pendingEncounters;
+  const first = pending[0];
+  if (!first) return null;
+  return {
+    id: `pending:${first.id}`,
+    kind: "encounter",
+    status: "event",
+    encounterId: first.id,
+    speciesId: first.options.length === 1 ? first.options[0].speciesId : null,
+    title: pending.length === 1 ? "Wild Pokémon is waiting" : `${pending.length} encounters waiting`,
+    line: encounterError === first.id ? "Couldn’t open the encounter. Try again." : "",
+  };
+}
+
 function visibleItems() {
-  const mode = state?.settings.tray ?? "always";
-  const sessions = state?.sessions ?? [];
+  const mode = state.settings.tray ?? "always";
+  const sessions = state.sessions;
+  const encounter = pendingEncounterItem();
   // Encounter/evolution cards share the space, so the stack never outgrows the window.
-  const room = Math.max(1, EXPANDED_MAX - eventCards.length - ((state?.game.pendingEncounters ?? []).length ? 1 : 0));
+  const room = Math.max(1, EXPANDED_MAX - eventCards.length - (encounter ? 1 : 0));
   let res = { entries: [], hidden: sessions.length };
   if (mode === "always") res = trayEntries(sessions, { max: Math.min(room, state.settings.trayMax ?? 3), room, expanded });
   else if (mode === "hover" && expanded) res = trayEntries(sessions, { room, expanded: true });
-  const pending = state?.game.pendingEncounters ?? [];
-  const choiceCard = pending.length
-    ? [{ id: "pending:encounter", kind: "event", status: "event", action: "party", dismissable: false, title: `${pending[0].options.length} wild Pokémon appeared!`, line: pending.length > 1 ? `Pick one to catch · ${pending.length - 1} more waiting` : "Pick one to catch" }]
-    : [];
-  const items = [...choiceCard, ...eventCards, ...res.entries.map((e) => (e.type === "group" ? groupItem(e.sessions) : sessionItem(e.session)))];
+  const items = [...eventCards, ...(encounter ? [encounter] : []), ...res.entries.map((e) => (e.type === "group" ? groupItem(e.sessions) : sessionItem(e.session)))];
   const shownSessions = res.entries.reduce((n, e) => n + (e.type === "group" ? e.sessions.length : 1), 0);
-  return { items, hidden: res.hidden, shownSessions };
+  return { items, hidden: res.hidden, hiddenAttention: res.hiddenAttention, shownSessions };
+}
+
+function buildEncounterCard() {
+  const el = PP.el(
+    "button",
+    { class: "card encounter-card", type: "button" },
+    PP.el("span", { class: "glyph", "aria-hidden": "true" }),
+    PP.el("span", { class: "text" }, PP.el("span", { class: "title" }), PP.el("span", { class: "line" })),
+    PP.el("span", { class: "encounter-action" }),
+  );
+  el.addEventListener("click", async () => {
+    const item = itemsById.get(el.dataset.id);
+    if (!item || openingEncounter) return;
+    openingEncounter = true;
+    encounterError = null;
+    renderCards();
+    try {
+      if (item.speciesId === null) await api.togglePanel("party");
+      else await api.chooseEncounter(item.encounterId, item.speciesId);
+    } catch {
+      encounterError = item.encounterId;
+    } finally {
+      openingEncounter = false;
+      renderCards();
+    }
+  });
+  return el;
 }
 
 function buildCard() {
@@ -305,23 +349,14 @@ function buildCard() {
       return;
     }
     if (item.kind === "event") {
-      if (item.id === "pending:encounter") {
-        api.togglePanel("party");
-        return;
-      }
       removeEventCard(item.id);
       api.togglePanel(item.action === "party" ? "party" : "agents");
     } else if (item.kind === "group") {
       // Unfold the running threads in place, like ChatGPT's activity tray.
-      clearTimeout(collapseTimer);
-      expanded = true;
-      renderCards();
+      setExpanded(true);
     } else {
       api.openSession(item.id).catch(() => {}); // the error is in state
     }
-  });
-  el.addEventListener("animationend", (e) => {
-    if (e.animationName.startsWith("card-in")) el.classList.remove("enter");
   });
   return el;
 }
@@ -330,6 +365,15 @@ function updateCard(el, item, isNew) {
   const prevStatus = el.dataset.status;
   el.dataset.id = item.id;
   el.dataset.status = item.status;
+  if (item.kind === "encounter") {
+    el.querySelector(".title").textContent = item.title;
+    const line = el.querySelector(".line");
+    line.textContent = item.line;
+    line.hidden = !item.line;
+    el.querySelector(".encounter-action").textContent = item.speciesId === null ? "Choose" : "Catch";
+    el.disabled = openingEncounter;
+    return;
+  }
   el.style.setProperty("--tone", TONE[item.status] ?? TONE.working);
   el.title = item.openError ?? (item.kind === "event" ? "" : item.kind === "group" ? "Show each thread" : "Open thread");
   const title = el.querySelector(".title");
@@ -367,7 +411,7 @@ function updateCard(el, item, isNew) {
 /** Keyed render with enter/leave animations and FLIP for cards that move. */
 function renderCards() {
   if (!state) return;
-  const { items, hidden, shownSessions } = visibleItems();
+  const { items, hidden, hiddenAttention, shownSessions } = visibleItems();
   const flip = !skipFlip;
   skipFlip = false;
   const first = new Map();
@@ -393,7 +437,10 @@ function renderCards() {
     let el = cardEls.get(item.id);
     const isNew = !el;
     if (isNew) {
-      el = buildCard();
+      el = item.kind === "encounter" ? buildEncounterCard() : buildCard();
+      el.addEventListener("animationend", (e) => {
+        if (e.animationName.startsWith("card-in")) el.classList.remove("enter");
+      });
       el.classList.add("enter");
       el.style.setProperty("--delay", `${entering++ * 45}ms`);
       cardEls.set(item.id, el);
@@ -416,7 +463,9 @@ function renderCards() {
   }
 
   if (hidden > 0 && (shownSessions > 0 || expanded)) {
-    moreEl.textContent = expanded ? `View all ${state.sessions.length} agents` : `+${hidden} more`;
+    const label = expanded ? `View all ${state.sessions.length} agents` : `+${hidden} more`;
+    moreEl.textContent = hiddenAttention ? `${label} · ${PP.STATUS[hiddenAttention].label}` : label;
+    moreEl.style.setProperty("--tone", TONE[hiddenAttention] ?? "");
     moreEl.title = "Open the agent list";
     moreEl.classList.remove("hidden");
   } else {
@@ -459,17 +508,20 @@ function removeEventCard(id) {
 }
 
 function setExpanded(v) {
-  clearTimeout(collapseTimer);
   if (v) {
+    clearTimeout(collapseTimer);
+    collapseTimer = null;
     if (!expanded) {
       expanded = true;
       renderCards();
     }
-  } else if (expanded) {
+  } else if (expanded && (collapseTimer === null || dragging)) {
+    clearTimeout(collapseTimer);
     collapseTimer = setTimeout(() => {
+      collapseTimer = null;
       expanded = false;
       renderCards();
-    }, 450);
+    }, dragging ? 450 : TRAY_COLLAPSE_MS);
   }
 }
 
@@ -613,12 +665,19 @@ async function drain() {
   try {
     while (queue.length) {
       const e = queue.shift();
-      if (e.type === "encounter") await playEncounter(e);
-      else if (e.type === "evolved") await playEvolution(e);
-      else if (e.type === "level-up") playLevelUp(e);
-      else if (e.type === "encounter-choice") {
-        hop();
+      if (e.type === "encounter") {
+        playingEncounter = true;
         renderCards();
+        try {
+          await playEncounter(e);
+        } finally {
+          playingEncounter = false;
+          renderCards();
+        }
+      } else if (e.type === "evolved") await playEvolution(e);
+      else if (e.type === "level-up") playLevelUp(e);
+      else if (e.type === "encounter-ready") {
+        hop();
       } else if (e.type === "stars") {
         const unlocked = e.unlocked.length ? `Unlocked: ${e.unlocked.join(", ")}` : `${e.to - e.from === 1 ? "A new star" : `${e.to - e.from} new stars`} for raising your Pokémon`;
         pushEventCard({ title: `★ ${e.to} Trainer stars`, line: unlocked, action: "party" }, e.unlocked.length ? 12000 : 6000);
@@ -640,6 +699,7 @@ api.onGameEvent((e) => {
     if (i >= 0) queue.splice(i, 1);
   }
   queue.push(e);
+  if (busy && e.type === "encounter") renderCards();
   drain();
 });
 
