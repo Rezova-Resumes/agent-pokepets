@@ -65,7 +65,13 @@ async function fetchJson(fetchImpl, origin, url, init = {}, { timeoutMs = METADA
   } catch (err) {
     throw new T3Unavailable(err?.name === "TimeoutError" ? "T3 Code didn't answer in time." : "T3 Code isn't running.");
   }
-  const text = await readCapped(res, maxBytes);
+  let text;
+  try {
+    text = await readCapped(res, maxBytes);
+  } catch (err) {
+    if (err instanceof T3Untrusted) throw err;
+    throw new T3Unavailable("T3 Code's answer was cut off.");
+  }
   let body = null;
   try {
     body = text ? JSON.parse(text) : null;
@@ -73,12 +79,29 @@ async function fetchJson(fetchImpl, origin, url, init = {}, { timeoutMs = METADA
   return { status: res.status, headers: res.headers, body, text };
 }
 
+/** Reads the body, stopping as soon as it passes `maxBytes`, so an oversized answer is never buffered. */
 async function readCapped(res, maxBytes) {
+  const tooBig = () => new T3Untrusted("T3 Code sent an unexpectedly large response.");
   const declared = Number(res.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > maxBytes) throw new T3Untrusted("T3 Code sent an unexpectedly large response.");
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.length > maxBytes) throw new T3Untrusted("T3 Code sent an unexpectedly large response.");
-  return buf.toString("utf8");
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel().catch(() => {});
+    throw tooBig();
+  }
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw tooBig();
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 /**

@@ -307,7 +307,7 @@ test("an unknown MCP session is re-initialized once; SSE answers are read", asyn
     await s.done();
   }
   assert.deepEqual(pickResponse("text/event-stream", ': ping\n\ndata: {"jsonrpc":"2.0","id":7,"result":{}}\n\n', 7), { jsonrpc: "2.0", id: 7, result: {} });
-  assert.equal(pickResponse("text/event-stream", 'data: {"id":6}\n\n', 7), null);
+  assert.throws(() => pickResponse("text/event-stream", 'data: {"jsonrpc":"2.0","id":6,"result":{}}\n\n', 7), /expected 7/);
 });
 
 test("a token T3 rejects ends the sign-in", async () => {
@@ -373,4 +373,300 @@ test("startSignIn never contacts another origin", async () => {
   const flow = startSignIn(srv, { clientName: "x", openExternal: async () => assert.fail("must not open"), fetch: async (u) => (seen.push(u), assert.fail("must not fetch")) });
   await assert.rejects(flow.done, /Refusing to contact http:\/\/evil\.example/);
   assert.deepEqual(seen, []);
+});
+
+// ---------- cancellation and revocation ----------
+
+const { McpClient, McpNotExecutedError, McpProtocolError } = require("../src/main/t3/mcp");
+const { fetchJson } = require("../src/main/t3/server");
+const http = require("node:http");
+
+/** A promise plus its resolver, to hold a fake T3 step until the test lets it go. */
+const gate = () => {
+  let open;
+  const p = new Promise((r) => (open = r));
+  return { p, open };
+};
+
+test("cancel or disconnect while T3 exchanges the code: nothing is stored and the token is revoked", async () => {
+  for (const how of ["cancel", "disconnect"]) {
+    const s = await setup();
+    try {
+      const reached = gate();
+      const release = gate();
+      s.t3.state.hooks.beforeToken = async () => (reached.open(), release.p);
+      const p = s.conn.connect().catch((e) => e);
+      await reached.p;
+      const ending = how === "cancel" ? (s.conn.cancelConnect(), null) : s.conn.disconnect();
+      release.open();
+      await p;
+      await ending;
+      assert.equal(s.conn.view().status, "signed-out", how);
+      assert.equal(fs.existsSync(s.file), false, how);
+      const issued = [...s.t3.state.tokens.keys()];
+      assert.equal(issued.length, 1, how);
+      assert.ok(s.t3.state.revoked.has(issued[0]), `${how}: the issued token is revoked`);
+    } finally {
+      await s.done();
+    }
+  }
+});
+
+test("cancel or disconnect during capability checks: nothing is stored and the token is revoked", async () => {
+  for (const tool of ["t3_environment_read", "orchestrator_capabilities"]) {
+    for (const how of ["cancel", "disconnect"]) {
+      const s = await setup();
+      try {
+        const reached = gate();
+        const release = gate();
+        s.t3.state.hooks.beforeTool = async (name) => name === tool && (reached.open(), release.p);
+        const p = s.conn.connect().catch((e) => e);
+        await reached.p;
+        const ending = how === "cancel" ? (s.conn.cancelConnect(), null) : s.conn.disconnect();
+        release.open();
+        await p;
+        await ending;
+        const label = `${how} during ${tool}`;
+        assert.equal(s.conn.view().status, "signed-out", label);
+        assert.equal(fs.existsSync(s.file), false, label);
+        assert.ok(s.t3.state.revoked.has([...s.t3.state.tokens.keys()][0]), label);
+      } finally {
+        await s.done();
+      }
+    }
+  }
+});
+
+test("disconnect during a re-sign-in signs out fully and revokes both tokens", async () => {
+  const s = await setup();
+  try {
+    await s.conn.connect();
+    const first = [...s.t3.state.tokens.keys()][0];
+    const reached = gate();
+    const release = gate();
+    s.t3.state.hooks.beforeTool = async () => (reached.open(), release.p);
+    const p = s.conn.connect().catch((e) => e);
+    await reached.p;
+    const ending = s.conn.disconnect();
+    release.open();
+    await p;
+    await ending;
+    assert.equal(s.conn.view().status, "signed-out");
+    assert.equal(fs.existsSync(s.file), false);
+    for (const t of s.t3.state.tokens.keys()) assert.ok(s.t3.state.revoked.has(t), t === first ? "old token" : "new token");
+  } finally {
+    await s.done();
+  }
+});
+
+test("a token is revoked if storing it fails or a check fails", async () => {
+  const lockedKeychain = { ...testCipher(), encryptString: () => {
+    throw new Error("Keychain locked");
+  } };
+  let s = await setup({ cipher: lockedKeychain });
+  try {
+    await assert.rejects(s.conn.connect(), /Keychain locked/);
+    assert.ok(s.t3.state.revoked.has([...s.t3.state.tokens.keys()][0]));
+    assert.equal(fs.existsSync(s.file), false);
+  } finally {
+    await s.done();
+  }
+  s = await setup();
+  try {
+    s.t3.state.tools.orchestrator_capabilities = () => {
+      throw Object.assign(new Error("internal"), { rpc: true });
+    };
+    const realTools = s.t3.state.tools;
+    s.t3.state.rawToolReply = (msg) => {
+      try {
+        return { body: { jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: JSON.stringify(realTools[msg.params.name](msg.params.arguments, { access: "approval-required" })) }] } } };
+      } catch (err) {
+        return { body: { jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: err.message } } };
+      }
+    };
+    await assert.rejects(s.conn.connect(), /internal/);
+    assert.ok(s.t3.state.revoked.has([...s.t3.state.tokens.keys()][0]));
+    assert.equal(fs.existsSync(s.file), false);
+  } finally {
+    await s.done();
+  }
+});
+
+test("if T3 can't revoke a rejected token, the error says how to remove it", async () => {
+  const s = await setup();
+  try {
+    fs.writeFileSync(path.join(s.t3.home, "userdata", "environment-id"), "99999999-0000-0000-0000-000000000000\n");
+    const realFetch = global.fetch;
+    s.conn.fetchImpl = (url, init) => (String(url).endsWith("/oauth/mcp/revoke") ? Promise.reject(new Error("down")) : realFetch(url, init));
+    await assert.rejects(s.conn.connect(), /Sharing & access/);
+  } finally {
+    await s.done();
+  }
+});
+
+// ---------- MCP resend policy ----------
+
+async function mcpClient(t3, opts = {}) {
+  const token = "tok_test";
+  t3.state.tokens.set(token, { access: "approval-required" });
+  return new McpClient({ server: { origin: t3.origin, resource: `${t3.origin}/mcp` }, token, clientInfo: { name: "t", version: "0" }, ...opts });
+}
+
+test("a write is never resent automatically, even when T3 confirms it didn't run", async () => {
+  const t3 = await startFakeT3();
+  try {
+    t3.state.tools.t3_thread_launch = () => ({ threadId: "new" });
+    const c = await mcpClient(t3);
+    await c.callTool("t3_project_list", {});
+    t3.dropSessions();
+    await assert.rejects(c.callTool("t3_thread_launch", { title: "x" }), McpNotExecutedError);
+    assert.equal(t3.state.toolCalls.filter((x) => x.name === "t3_thread_launch").length, 0, "not run");
+    // Resending a write requires an idempotency key.
+    await assert.rejects(c.callTool("t3_thread_launch", { title: "x" }, { resendIfNotExecuted: true }), /clientRequestId/);
+    t3.dropSessions();
+    const r = await c.callTool("t3_thread_launch", { title: "x", clientRequestId: "req-1" }, { resendIfNotExecuted: true });
+    assert.equal(r.threadId, "new");
+    assert.equal(t3.state.toolCalls.filter((x) => x.name === "t3_thread_launch").length, 1, "run exactly once");
+  } finally {
+    await t3.close();
+  }
+});
+
+test("reads are resent once after a confirmed session loss, and only once", async () => {
+  const t3 = await startFakeT3();
+  try {
+    const c = await mcpClient(t3);
+    await c.callTool("t3_project_list", {});
+    t3.dropSessions();
+    await c.callTool("t3_project_list", {});
+    assert.equal(t3.state.initializeCount, 2);
+    // A server that keeps losing the session gets one resend, then an error.
+    t3.state.toolCalls.length = 0;
+    t3.state.rawToolReply = () => ({ status: 404, body: "" });
+    await assert.rejects(c.callTool("t3_project_list", {}), McpNotExecutedError);
+    assert.equal(t3.state.toolCalls.length, 2, "the original and one resend");
+  } finally {
+    await t3.close();
+  }
+});
+
+test("a timed-out or cut-off write is reported, not resent", async () => {
+  const t3 = await startFakeT3();
+  try {
+    let launches = 0;
+    t3.state.tools.t3_thread_launch = () => ({ threadId: `t${++launches}` });
+    const c = await mcpClient(t3, { timeoutMs: 300 });
+    await c.callTool("t3_project_list", {});
+    t3.state.hooks.beforeTool = (name) => name === "t3_thread_launch" && new Promise((r) => setTimeout(r, 800));
+    await assert.rejects(c.callTool("t3_thread_launch", { clientRequestId: "r" }, { resendIfNotExecuted: true }), /didn't answer in time/);
+    await new Promise((r) => setTimeout(r, 900));
+    assert.equal(launches, 1, "launched once, by the original request only");
+  } finally {
+    await t3.close();
+  }
+});
+
+// ---------- protocol validation ----------
+
+test("malformed JSON-RPC answers are rejected and never resent", async () => {
+  const cases = {
+    "wrong id": (m) => ({ body: { jsonrpc: "2.0", id: m.id + 100, result: { content: [] } } }),
+    "string id for a number": (m) => ({ body: { jsonrpc: "2.0", id: String(m.id), result: { content: [] } } }),
+    "no jsonrpc": (m) => ({ body: { id: m.id, result: { content: [] } } }),
+    "both result and error": (m) => ({ body: { jsonrpc: "2.0", id: m.id, result: {}, error: { code: 1, message: "x" } } }),
+    "neither result nor error": (m) => ({ body: { jsonrpc: "2.0", id: m.id } }),
+    "malformed error": (m) => ({ body: { jsonrpc: "2.0", id: m.id, error: "bad" } }),
+    "result not an object": (m) => ({ body: { jsonrpc: "2.0", id: m.id, result: [1] } }),
+    "content not a list": (m) => ({ body: { jsonrpc: "2.0", id: m.id, result: { content: "x" } } }),
+    batch: (m) => ({ body: [{ jsonrpc: "2.0", id: m.id, result: { content: [] } }] }),
+    "unreadable JSON": () => ({ body: "{nope" }),
+    "wrong content type": (m) => ({ contentType: "text/html", body: { jsonrpc: "2.0", id: m.id, result: { content: [] } } }),
+    "SSE with the wrong id": (m) => ({ contentType: "text/event-stream", body: `data: ${JSON.stringify({ jsonrpc: "2.0", id: m.id + 1, result: {} })}\n\n` }),
+    "SSE without an answer": () => ({ contentType: "text/event-stream", body: ": ping\n\n" }),
+    "HTTP 500": (m) => ({ status: 500, body: { jsonrpc: "2.0", id: m.id, result: {} } }),
+  };
+  const t3 = await startFakeT3();
+  try {
+    const c = await mcpClient(t3);
+    await c.callTool("t3_project_list", {});
+    for (const [name, reply] of Object.entries(cases)) {
+      t3.state.toolCalls.length = 0;
+      t3.state.rawToolReply = reply;
+      await assert.rejects(c.callTool("t3_project_list", {}), McpProtocolError, name);
+      assert.equal(t3.state.toolCalls.length, 1, `${name}: sent once`);
+    }
+    t3.state.rawToolReply = null;
+    // SSE answers after server notifications are still read.
+    t3.state.rawToolReply = (m) => ({ contentType: "text/event-stream", body: `data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}\n\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: "{\"ok\":1}" }] } })}\n\n` });
+    assert.deepEqual(await c.callTool("t3_project_list", {}), { ok: 1 });
+  } finally {
+    await t3.close();
+  }
+});
+
+test("initialize must negotiate a supported MCP version and a valid session id", async () => {
+  const t3 = await startFakeT3();
+  try {
+    assert.throws(() => pickResponse("application/json", JSON.stringify({ jsonrpc: "2.0", id: 2, result: {} }), 1), McpProtocolError);
+    const c = await mcpClient(t3);
+    const realFetch = global.fetch;
+    c.fetch = async (url, init) => {
+      const res = await realFetch(url, init);
+      const body = JSON.parse(init.body);
+      if (body.method !== "initialize") return res;
+      const msg = await res.json();
+      msg.result.protocolVersion = "1999-01-01";
+      return new Response(JSON.stringify(msg), { status: 200, headers: { "content-type": "application/json", "mcp-session-id": res.headers.get("mcp-session-id") } });
+    };
+    await assert.rejects(c.callTool("t3_project_list", {}), /unsupported MCP version/);
+    c.fetch = async (url, init) => {
+      const res = await realFetch(url, init);
+      if (JSON.parse(init.body).method !== "initialize") return res;
+      return new Response(await res.text(), { status: 200, headers: { "content-type": "application/json", "mcp-session-id": "bad id\u00e9" } });
+    };
+    await assert.rejects(c.callTool("t3_project_list", {}), /invalid session id/);
+  } finally {
+    await t3.close();
+  }
+});
+
+// ---------- response size ----------
+
+test("oversized answers are cut off while streaming, before they're buffered", async () => {
+  let sent = 0;
+  let aborted = false;
+  const srv = http.createServer((req, res) => {
+    res.writeHead(200, { "content-type": "application/json" }); // no content-length: chunked
+    const chunk = Buffer.alloc(16 * 1024, 0x61);
+    const pump = () => {
+      while (!aborted && sent < 64 * 1024 * 1024) {
+        sent += chunk.length;
+        if (!res.write(chunk)) return res.once("drain", pump);
+      }
+      res.end();
+    };
+    res.on("close", () => (aborted = true));
+    pump();
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    await assert.rejects(fetchJson(fetch, origin, `${origin}/x`, {}, { maxBytes: 64 * 1024 }), /unexpectedly large/);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.ok(aborted, "the connection was dropped");
+    assert.ok(sent < 8 * 1024 * 1024, `stopped early (server sent ${sent} bytes of 64 MB)`);
+    // A declared length over the cap is refused without reading the body.
+    const big = http.createServer((req, res) => {
+      res.writeHead(200, { "content-type": "application/json", "content-length": String(10 * 1024 * 1024) });
+      res.write("{");
+    });
+    await new Promise((r) => big.listen(0, "127.0.0.1", r));
+    const o2 = `http://127.0.0.1:${big.address().port}`;
+    await assert.rejects(fetchJson(fetch, o2, `${o2}/x`, {}, { maxBytes: 64 * 1024 }), /unexpectedly large/);
+    big.closeAllConnections();
+    big.close();
+  } finally {
+    srv.closeAllConnections();
+    srv.close();
+  }
 });

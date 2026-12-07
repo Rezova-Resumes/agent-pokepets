@@ -632,6 +632,20 @@ function registerIpc() {
     await t3Connection.connect();
   });
   handle("t3-cancel-connect", () => t3Connection.cancelConnect());
+  // POKEPETS_DEBUG only, never in the installed profile: lets scripts/verify-keychain.mjs check
+  // that profiles can't decrypt each other's data with the real Keychain.
+  handle("debug-safe-storage", (op, value) => {
+    if (!DEBUG || PROFILE.kind === "prod") throw new Error("debug only");
+    if (op === "encrypt") return safeStorage.encryptString(String(value)).toString("base64");
+    if (op === "decrypt") {
+      try {
+        return { ok: true, value: safeStorage.decryptString(Buffer.from(String(value), "base64")) };
+      } catch {
+        return { ok: false };
+      }
+    }
+    throw new Error("bad op");
+  });
   handle("t3-disconnect", () => t3Connection.disconnect());
   handle("toggle-panel", (tab) => togglePanel(undefined, tab));
   handle("hide-panel", () => panelWin?.hide());

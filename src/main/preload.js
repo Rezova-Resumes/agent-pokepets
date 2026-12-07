@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld("pokepets", {
   debugShortcuts: () => call("debug-shortcuts"),
   debugLoginItemCalls: () => call("debug-login-item-calls"),
   debugCursor: (pt) => call("debug-cursor", pt),
+  debugSafeStorage: (op, value) => call("debug-safe-storage", op, value),
   petHover: (over) => ipcRenderer.send("pet-hover", over),
   petDragStart: () => ipcRenderer.send("pet-drag-start"),
   petDragEnd: (what) => ipcRenderer.send("pet-drag-end", what),

@@ -74,48 +74,78 @@ class T3Connection extends EventEmitter {
     };
   }
 
-  /** Starts a sign-in, or returns the one in progress. Resolves when it ends. */
+  /**
+   * Starts a sign-in, or returns the one in progress. Resolves when it ends.
+   *
+   * Cancel or Disconnect can arrive at any point, including while T3 is exchanging the code or
+   * while the new token is being checked. Every step re-checks, and a token issued for a
+   * sign-in that was cancelled, failed a check or couldn't be stored is revoked on T3 at once,
+   * so no usable session is left behind.
+   */
   connect() {
     if (this.signIn) return this.signIn.promise;
+    const attempt = { cancelled: false, cancelFlow: () => {} };
+    const cancelledError = () => Object.assign(new Error("Sign-in cancelled."), { code: "cancelled" });
     const run = async () => {
       this.#set({ status: "connecting", error: null });
       const srv = await server.discover({ home: this.home, fetch: this.fetchImpl });
-      if (this.signIn.cancelled) throw Object.assign(new Error("Sign-in cancelled."), { code: "cancelled" });
+      if (attempt.cancelled) throw cancelledError();
       const flow = oauth.startSignIn(srv, { clientName: this.clientName, openExternal: this.openExternal, fetch: this.fetchImpl, now: this.now, ...(this.signInTimeoutMs ? { timeoutMs: this.signInTimeoutMs } : {}) });
-      this.signIn.cancel = flow.cancel;
+      attempt.cancelFlow = flow.cancel;
+      if (attempt.cancelled) flow.cancel();
       const issued = await flow.done;
-      // Check the token works and learn what it allows before storing it.
+
+      // From here a token exists. Anything short of storing it means revoking it.
       const client = new McpClient({ server: srv, token: issued.token, clientInfo: { name: this.clientName, version: this.clientVersion }, fetch: this.fetchImpl });
-      let env, caps;
       try {
-        env = await client.callTool("t3_environment_read", {});
-        caps = await client.callTool("orchestrator_capabilities", {});
+        if (attempt.cancelled) throw cancelledError();
+        // Check the token works and learn what it allows before storing it.
+        const env = await client.callTool("t3_environment_read", {});
+        if (attempt.cancelled) throw cancelledError();
+        const expectedEnv = server.environmentId({ home: this.home });
+        if (!env || typeof env.environmentId !== "string" || (expectedEnv && env.environmentId !== expectedEnv)) {
+          throw new server.T3Untrusted("The server that answered isn't the T3 Code install on this Mac.");
+        }
+        const caps = await client.callTool("orchestrator_capabilities", {});
+        if (attempt.cancelled) throw cancelledError();
+        const cred = { token: issued.token, expiresAt: issued.expiresAt, scope: issued.scope, access: accessFrom(issued.scope, caps?.runtimeMode), origin: srv.origin, environmentId: env.environmentId, label: typeof env.label === "string" ? env.label : null };
+        // No await between the last check, storing and switching over, so a cancel can't slip in.
+        this.store.save(cred);
+        const old = this.client;
+        this.cache.clear();
+        this.#set({ status: "connected", error: null, cred, server: srv, client });
+        if (old && old !== client) old.close();
       } catch (err) {
-        await oauth.revoke(srv, issued.token, { fetch: this.fetchImpl }).catch(() => {});
+        await client.close();
+        const ended = await oauth.revoke(srv, issued.token, { fetch: this.fetchImpl }).then(
+          () => true,
+          () => false,
+        );
+        if (!ended) err.message += ` T3 Code couldn't be told to end the new session; remove "${this.clientName}" in T3's Settings → Sharing & access.`;
         throw err;
       }
-      const expectedEnv = server.environmentId({ home: this.home });
-      if (expectedEnv && env?.environmentId !== expectedEnv) {
-        await oauth.revoke(srv, issued.token, { fetch: this.fetchImpl }).catch(() => {});
-        throw new server.T3Untrusted("The server that answered isn't the T3 Code install on this Mac.");
-      }
-      const cred = { token: issued.token, expiresAt: issued.expiresAt, scope: issued.scope, access: accessFrom(issued.scope, caps?.runtimeMode), origin: srv.origin, environmentId: env?.environmentId ?? null, label: env?.label ?? null };
-      this.store.save(cred);
-      await this.client?.close();
-      this.cache.clear();
-      this.#set({ status: "connected", error: null, cred, server: srv, client });
     };
     const promise = run()
       .catch((err) => {
-        // A failed or cancelled sign-in leaves an existing, valid one in place.
-        const keep = Boolean(this.cred && this.cred.expiresAt > this.now());
+        // A failed or cancelled sign-in leaves an existing, valid one in place, unless
+        // Disconnect cancelled it, which has already signed out.
+        const keep = !attempt.disconnected && Boolean(this.cred && this.cred.expiresAt > this.now());
         const cancelled = err.code === "cancelled";
-        this.#set({ status: keep ? "connected" : cancelled ? "signed-out" : "error", error: cancelled ? null : err.message });
+        if (!attempt.disconnected) this.#set({ status: keep ? "connected" : cancelled ? "signed-out" : "error", error: cancelled ? null : err.message });
         if (!cancelled) throw err;
       })
-      .finally(() => (this.signIn = null));
-    this.signIn = { promise, cancelled: false };
-    this.signIn.cancel = () => (this.signIn.cancelled = true);
+      .finally(() => {
+        if (this.signIn?.attempt === attempt) this.signIn = null;
+      });
+    this.signIn = {
+      promise,
+      attempt,
+      cancel: ({ disconnected = false } = {}) => {
+        attempt.cancelled = true;
+        attempt.disconnected ||= disconnected;
+        attempt.cancelFlow();
+      },
+    };
     return promise;
   }
 
@@ -125,7 +155,9 @@ class T3Connection extends EventEmitter {
 
   /** Signs out: revokes the session on T3 (best effort) and deletes the stored sign-in. */
   async disconnect() {
-    this.cancelConnect();
+    // A sign-in in progress is cancelled first; if it already got a token, it revokes it.
+    const pending = this.signIn;
+    pending?.cancel({ disconnected: true });
     const { cred } = this;
     let revoked = !cred;
     if (cred) {
@@ -140,6 +172,7 @@ class T3Connection extends EventEmitter {
     this.store.clear();
     this.cache.clear();
     this.#set({ status: "signed-out", cred: null, client: null, error: revoked ? null : "Signed out here. T3 Code wasn't reachable, so the session ends when it expires, or remove it in T3's Settings → Sharing & access." });
+    await pending?.promise.catch(() => {});
     return { revoked };
   }
 

@@ -28,6 +28,10 @@ async function startFakeT3({ environmentId = "11111111-2222-3333-4444-5555555555
       t3_project_list: () => ({ projects: [{ projectId: "p1", title: "Demo" }], nextCursor: null }),
       t3_thread_list: (a) => ({ threads: [{ threadId: "t1", projectId: a.projectId ?? "p1", title: "Hello" }] }),
     },
+    // Async hooks tests use to pause or fail a step: beforeToken(), beforeTool(name).
+    hooks: {},
+    // Replaces the JSON-RPC answer to a tools/call: (msg) => ({ status, contentType, body }).
+    rawToolReply: null,
     // What the "browser" does on the approval page: "approve", "deny", or a function(url) → redirect URL.
     approval: "approve",
   };
@@ -79,6 +83,7 @@ async function startFakeT3({ environmentId = "11111111-2222-3333-4444-5555555555
       return res.end();
     }
     if (req.method === "POST" && url.pathname === "/oauth/mcp/token") {
+      await state.hooks.beforeToken?.();
       const f = Object.fromEntries(new URLSearchParams(body));
       state.tokenRequests.push(f);
       const pending = state.codes.get(f.code);
@@ -124,6 +129,13 @@ async function startFakeT3({ environmentId = "11111111-2222-3333-4444-5555555555
         return res.end();
       }
       if (msg.method === "tools/call") {
+        if (state.rawToolReply) {
+          const r = state.rawToolReply(msg);
+          state.toolCalls.push({ name: msg.params.name, arguments: msg.params.arguments });
+          res.writeHead(r.status ?? 200, { "content-type": r.contentType ?? "application/json" });
+          return res.end(typeof r.body === "string" ? r.body : JSON.stringify(r.body));
+        }
+        await state.hooks.beforeTool?.(msg.params.name);
         state.toolCalls.push({ name: msg.params.name, arguments: msg.params.arguments });
         const fn = state.tools[msg.params.name];
         if (!fn) return reply({ jsonrpc: "2.0", id: msg.id, result: { isError: true, content: [{ type: "text", text: JSON.stringify({ code: "unknown_tool", message: "No such tool" }) }] } });
