@@ -136,10 +136,23 @@ try {
   // Pet near the bottom with cards above: the composer goes under the pet.
   await panel.evaluate(`window.pokepets.debugQuickChat('place-pet', { x: ${wa.x + wa.width / 2}, y: ${wa.y + wa.height * 0.8} })`);
 
+  const paste = (hue, w, h) => qc.evaluate(`(async () => { const c = new OffscreenCanvas(${w}, ${h}); const g = c.getContext("2d"); const gr = g.createLinearGradient(0, 0, ${w}, ${h}); gr.addColorStop(0, "hsl(${hue},70%,60%)"); gr.addColorStop(1, "hsl(${hue + 60},70%,40%)"); g.fillStyle = gr; g.fillRect(0, 0, ${w}, ${h}); const f = new File([await c.convertToBlob({ type: "image/png" })], "Screenshot ${hue}.png", { type: "image/png" }); const dt = new DataTransfer(); dt.items.add(f); document.querySelector("#prompt").dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true })); return true; })()`);
+  const thumbs = (n) => until(() => qc.evaluate(`document.querySelectorAll('.thumb').length === ${n}`), `${n} thumbnails`);
   for (const scheme of ["light", "dark"]) {
     await qc.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
     await setText("");
     await capture(`${scheme}-1-collapsed-empty`);
+    await paste(200, 1600, 1000);
+    await thumbs(1);
+    await setText("What's wrong with this layout?");
+    await capture(`${scheme}-1b-one-image`);
+    for (const [i, hue] of [20, 90, 150, 260, 320, 0, 45].entries()) {
+      await paste(hue, 400 + i * 40, 300);
+      await thumbs(i + 2);
+    }
+    await capture(`${scheme}-1c-eight-images`);
+    await qc.evaluate("[...document.querySelectorAll('.thumb')].forEach((b) => b.click())");
+    await thumbs(0);
     await setText("Please look into why the nightly export job sometimes writes duplicate rows, and propose a fix with tests. Keep the change small.");
     await capture(`${scheme}-2-collapsed-long-text`);
     await openMenu("Digit3");

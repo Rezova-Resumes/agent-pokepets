@@ -18,6 +18,11 @@ let sending = false;
 let menu = null; // { kind, items, active, query }
 let flash = null; // a short confirmation after sending
 let advanced = false;
+// Images in this Quick Chat. Kept only in this page until you send; dropped when it closes.
+let images = []; // { key, name, type, size, bytes: Uint8Array, url }
+let generation = 0; // bumped when Quick Chat closes or opens; older sends' results are ignored
+let confirmState = null; // { token, text } while images to a thread wait for your yes
+let imageKey = 0;
 const sel = { projectId: null, threadId: null, providerInstanceId: null, model: null, options: {}, runtimeMode: null };
 
 function el(tag, attrs = {}, ...children) {
@@ -235,7 +240,9 @@ function render() {
   mb.setAttribute("aria-expanded", String(menu?.kind === "model"));
   $("more").classList.toggle("hidden", !ready);
   const text = prompt.value.trim();
-  sendBtn.disabled = !ready || sending || !text || !p || (!t && (!m || !sel.runtimeMode)) || Boolean(t?.blocked);
+  renderThumbs();
+  renderConfirm();
+  sendBtn.disabled = !ready || sending || (!text && !images.length) || !p || (!t && (!m || !sel.runtimeMode)) || Boolean(t?.blocked) || Boolean(confirmState) || images.some((i) => i.busy);
   sendBtn.classList.toggle("busy", sending);
   sendBtn.title = t?.blocked ? `${t.blocked}.` : t ? `${t.busy ? "Queue in" : "Send to"} “${t.title}” (↩)` : p ? `New thread in ${p.title} (↩)` : "Send (↩)";
   prompt.readOnly = sending;
@@ -476,20 +483,183 @@ function toggleAdvanced(on = !advanced) {
 }
 $("more").addEventListener("click", () => toggleAdvanced());
 
+// ---------- images ----------
+
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const MAX_IMAGES = 8;
+const MAX_BYTES = 10 * 1024 * 1024;
+
+function sniff(b) {
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38) return "image/gif";
+  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return "image/webp";
+  return null;
+}
+
+/** Re-encodes a large still image as JPEG, at most 4096 points on its longest side, under 10 MB. */
+async function shrink(bytes, type) {
+  const bitmap = await createImageBitmap(new Blob([bytes], { type }));
+  for (const [side, quality] of [[4096, 0.9], [3072, 0.85], [2048, 0.8]]) {
+    const k = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
+    const canvas = new OffscreenCanvas(Math.round(bitmap.width * k), Math.round(bitmap.height * k));
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await canvas.convertToBlob({ type: "image/jpeg", quality });
+    if (blob.size <= MAX_BYTES) {
+      bitmap.close();
+      return new Uint8Array(await blob.arrayBuffer());
+    }
+  }
+  bitmap.close();
+  return null;
+}
+
+/** Adds images from paste, drop or the file picker. `files` are [{ name, bytes, error? }]. */
+async function addImages(files) {
+  const problems = [];
+  for (const f of files) {
+    if (images.length >= MAX_IMAGES) {
+      problems.push(`Up to ${MAX_IMAGES} images per message.`);
+      break;
+    }
+    if (f.error || !f.bytes) {
+      problems.push(`${f.name} is too large to attach.`);
+      continue;
+    }
+    let bytes = f.bytes;
+    let type = sniff(bytes);
+    let name = f.name || "Pasted image.png";
+    if (!IMAGE_TYPES.includes(type)) {
+      problems.push(`${name} isn't a PNG, JPEG, GIF or WebP image.`);
+      continue;
+    }
+    if (bytes.length > MAX_BYTES) {
+      const small = type === "image/gif" ? null : await shrink(bytes, type).catch(() => null);
+      if (!small) {
+        problems.push(`${name} is over 10 MB.`);
+        continue;
+      }
+      bytes = small;
+      type = "image/jpeg";
+      name = name.replace(/\.[A-Za-z0-9]+$/, "") + ".jpg";
+    }
+    const url = URL.createObjectURL(new Blob([bytes], { type }));
+    images.push({ key: ++imageKey, name, type, size: bytes.length, bytes, url });
+  }
+  showError(problems.length ? problems.join(" ") : null);
+  render();
+}
+
+function removeImage(key) {
+  if (sending) return;
+  const i = images.findIndex((x) => x.key === key);
+  if (i === -1) return;
+  URL.revokeObjectURL(images[i].url);
+  images.splice(i, 1);
+  confirmState = null;
+  render();
+  const next = document.querySelectorAll(".thumb")[Math.min(i, images.length - 1)];
+  (next ?? prompt).focus();
+}
+
+function clearImages() {
+  for (const i of images) URL.revokeObjectURL(i.url);
+  images = [];
+}
+
+function renderThumbs() {
+  const box = $("thumbs");
+  box.classList.toggle("hidden", !images.length);
+  const have = new Map([...box.children].map((n) => [Number(n.dataset.key), n]));
+  const nodes = images.map((img) => {
+    const kept = have.get(img.key);
+    if (kept) return kept;
+    const x = el("span", { class: "x", "aria-hidden": "true" }, "×");
+    const b = el("button", { class: "thumb", type: "button", "data-key": img.key, title: `${img.name} · ${(img.size / 1048576).toFixed(1)} MB. Click or press Delete to remove.`, "aria-label": `Remove ${img.name}` }, el("img", { src: img.url, alt: "" }), x);
+    b.addEventListener("click", () => removeImage(img.key));
+    b.addEventListener("keydown", (e) => {
+      if (e.key === "Backspace" || e.key === "Delete") {
+        e.preventDefault();
+        removeImage(img.key);
+      }
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        e.preventDefault();
+        const all = [...document.querySelectorAll(".thumb")];
+        all[(all.indexOf(b) + (e.key === "ArrowRight" ? 1 : all.length - 1)) % all.length]?.focus();
+      }
+    });
+    return b;
+  });
+  box.replaceChildren(...nodes);
+  for (const b of nodes) b.disabled = sending;
+  $("attach").disabled = images.length >= MAX_IMAGES || !data?.ready;
+}
+
+async function filesFrom(list) {
+  const out = [];
+  for (const f of list) out.push({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) });
+  return out;
+}
+
+async function pickImages() {
+  if ($("attach").disabled) return;
+  try {
+    const files = await qc.pickImages();
+    if (files.length) await addImages(files);
+  } catch (err) {
+    showError(err.message);
+  }
+  prompt.focus();
+}
+$("attach").addEventListener("click", pickImages);
+
+document.addEventListener("paste", (e) => {
+  const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith("image/"));
+  if (!files.length || !data?.ready) return; // text pastes as usual
+  e.preventDefault();
+  filesFrom(files).then(addImages);
+});
+
+// Drag and drop. Every drop is handled here, so a file can never replace the page.
+let dragDepth = 0;
+const dropzone = (on) => $("dropzone").classList.toggle("hidden", !on);
+window.addEventListener("dragenter", (e) => {
+  e.preventDefault();
+  if (data?.ready && [...(e.dataTransfer?.types ?? [])].includes("Files")) dropzone(++dragDepth > 0);
+});
+window.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = data?.ready ? "copy" : "none";
+});
+window.addEventListener("dragleave", () => dropzone(--dragDepth > 0));
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  dropzone(false);
+  if (!data?.ready) return;
+  const files = [...(e.dataTransfer?.files ?? [])];
+  if (files.length) filesFrom(files).then(addImages);
+});
+
 // ---------- sending ----------
 
-async function submit() {
-  if (sendBtn.disabled || sending) return;
+async function submit(confirmed) {
+  if (sending) return;
+  if (!confirmed && sendBtn.disabled) return;
   // Never send a thread's message as a new thread because its list hasn't loaded.
   if (sel.threadId && !thread()) return showError("Still loading that thread. Try again in a moment.");
   sending = true;
+  confirmState = null;
   showError(null);
   render();
   const t = thread();
   const m = model();
+  const pics = images.map((i) => ({ name: i.name, bytes: i.bytes }));
+  const gen = generation;
+  const sentText = prompt.value;
   const choice = t
-    ? { prompt: prompt.value, projectId: sel.projectId, threadId: t.id }
-    : { prompt: prompt.value, projectId: sel.projectId, providerInstanceId: sel.providerInstanceId, model: sel.model, options: Object.fromEntries(Object.entries(sel.options).filter(([id]) => [m?.effort, ...(m?.others ?? [])].some((o) => o?.id === id))), runtimeMode: sel.runtimeMode };
+    ? { prompt: prompt.value, projectId: sel.projectId, threadId: t.id, images: pics, ...(confirmed ? { confirmed } : {}) }
+    : { prompt: prompt.value, projectId: sel.projectId, providerInstanceId: sel.providerInstanceId, model: sel.model, options: Object.fromEntries(Object.entries(sel.options).filter(([id]) => [m?.effort, ...(m?.others ?? [])].some((o) => o?.id === id))), runtimeMode: sel.runtimeMode, images: pics };
   let res;
   try {
     res = await qc.submit(choice);
@@ -497,6 +667,29 @@ async function submit() {
     res = { ok: false, error: err.message };
   }
   sending = false;
+  if (gen !== generation) {
+    // Quick Chat closed (and maybe reopened) meanwhile. Its images are gone, so a question or
+    // error from then no longer applies; a message that went through clears its text.
+    if (res.ok && prompt.value === sentText) {
+      prompt.value = "";
+      qc.setDraft("");
+    }
+    render();
+    return;
+  }
+  if (res.confirm) {
+    const c = res.confirm;
+    const what = c.images === 1 ? "this image" : `these ${c.images} images`;
+    const lines = [
+      ...(c.changed ? [c.steers ? `“${c.thread}” started running since you confirmed. Nothing has been sent yet.` : `“${c.thread}” changed since you confirmed. Nothing has been sent yet.`] : []),
+      c.steers ? `“${c.thread}” is running. T3 sends ${what} to it right away, which steers the agent mid-turn.` : `T3 sends ${what} to “${c.thread}” right away. If it starts running before then, the agent is steered.`,
+      c.maybeSent ? "The last try may already have arrived, and this can't be checked first, so it may appear twice." : "This can't be retried safely if the connection drops.",
+    ];
+    confirmState = { token: c.token, lines, steers: c.steers };
+    render();
+    $("confirm").querySelector("button.go")?.focus();
+    return;
+  }
   if (!res.ok) {
     showError(res.error);
     render();
@@ -504,9 +697,11 @@ async function submit() {
     return;
   }
   prompt.value = "";
+  clearImages();
   threads.delete(sel.projectId);
   const sum = res.summary;
-  flash = sum.kind === "launch" ? `Started in ${sum.project}` : sum.queued ? `Queued in “${sum.thread}”` : `Sent to “${sum.thread}”`;
+  const pic = sum.images ? ` with ${sum.images === 1 ? "an image" : `${sum.images} images`}` : "";
+  flash = sum.kind === "launch" ? `Started in ${sum.project}${pic}` : sum.queued ? `Queued in “${sum.thread}”` : `Sent to “${sum.thread}”${pic}`;
   render();
   setTimeout(() => {
     flash = null;
@@ -514,13 +709,36 @@ async function submit() {
     render();
   }, 700);
 }
-sendBtn.addEventListener("click", submit);
+
+function renderConfirm() {
+  const c = $("confirm");
+  c.classList.toggle("hidden", !confirmState);
+  if (!confirmState) return c.replaceChildren();
+  c.replaceChildren(
+    ...confirmState.lines.map((l) => el("span", {}, l)),
+    el(
+      "div",
+      { class: "actions" },
+      el("button", { type: "button", onclick: () => cancelConfirm() }, "Cancel"),
+      el("button", { type: "button", class: "go", onclick: () => submit(confirmState.token) }, confirmState.steers ? "Send and steer" : "Send"),
+    ),
+  );
+}
+
+function cancelConfirm() {
+  confirmState = null;
+  render();
+  prompt.focus();
+}
+
+sendBtn.addEventListener("click", () => submit());
 
 // ---------- keyboard ----------
 
 // The main process keeps the draft in memory; it's sent on every change, so it's never behind.
 prompt.addEventListener("input", () => {
   qc.setDraft(prompt.value);
+  confirmState = null; // a different message needs its own yes
   showError(null);
   render();
 });
@@ -528,6 +746,10 @@ prompt.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.isComposing) {
     e.preventDefault();
     submit();
+  }
+  if ((e.key === "Backspace" || e.key === "Delete") && !prompt.value && images.length && prompt.selectionStart === 0) {
+    e.preventDefault();
+    removeImage(images[images.length - 1].key);
   }
 });
 
@@ -537,6 +759,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     e.preventDefault();
     if (menu) return closeMenu();
+    if (confirmState) return cancelConfirm();
     qc.setDraft(prompt.value);
     qc.dismiss().catch(() => {});
     return;
@@ -546,12 +769,17 @@ document.addEventListener("keydown", (e) => {
     openMenu(PICKERS[e.key]);
     return;
   }
+  if (e.metaKey && (e.key === "o" || e.key === "O")) {
+    e.preventDefault();
+    pickImages();
+    return;
+  }
   if (e.metaKey && e.key === ",") {
     e.preventDefault();
     toggleAdvanced();
     return;
   }
-  if (e.metaKey && e.key === "Enter") {
+  if (e.metaKey && e.key === "Enter" && !confirmState) {
     e.preventDefault();
     submit();
   }
@@ -563,8 +791,18 @@ qc.onPlace(({ side, pointer }) => {
   $("root").dataset.side = side;
   if (pointer != null) $("card").style.setProperty("--pointer", `${pointer}px`);
 });
+qc.onHidden(() => {
+  generation++;
+  // Images never outlive a closed Quick Chat. The draft text stays.
+  clearImages();
+  confirmState = null;
+  render();
+});
 qc.onOpen(() => {
+  generation++;
   showError(null);
+  clearImages();
+  confirmState = null;
   if (menu) closeMenu({ refocus: false });
   advanced = false;
   load({ fresh: true }).then(() => {

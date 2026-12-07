@@ -10,6 +10,8 @@ const oauth = require("./oauth");
 const { McpClient, McpAuthError } = require("./mcp");
 
 const CACHE_MS = 10 * 60 * 1000;
+const crypto = require("node:crypto");
+const sessionKeys = new WeakMap(); // sign-in → random id, never derived from the token
 const ACCESS_LEVELS = ["read-only", "approval-required", "auto-accept-edits", "auto", "full-access"];
 
 /** The access level T3 granted, from the token's scope and T3's runtime-mode ceiling. */
@@ -18,6 +20,14 @@ function accessFrom(scope, runtimeMode) {
   if (!scopes.has("orchestration:operate")) return "read-only";
   if (ACCESS_LEVELS.includes(runtimeMode)) return runtimeMode;
   return scopes.has("settings:write") ? "full-access" : null;
+}
+
+/** The sign-in a call was meant for isn't the current one. Thrown before anything is sent. */
+class SessionChanged extends Error {
+  constructor() {
+    super("The T3 Code sign-in changed.");
+    this.code = "session_changed";
+  }
 }
 
 class T3Connection extends EventEmitter {
@@ -182,6 +192,17 @@ class T3Connection extends EventEmitter {
     this.#set({ status: "expired", cred: null, client: null, error: message });
   }
 
+  /**
+   * A random id for the current sign-in and T3 address, or null when signed out. It changes
+   * whenever the sign-in does (a new connect, expiry, disconnect), so anything tied to one
+   * sign-in, like uploaded attachment ids, can't be used with another. Not derived from the token.
+   */
+  sessionKey() {
+    if (this.status !== "connected" || !this.cred) return null;
+    if (!sessionKeys.has(this.cred)) sessionKeys.set(this.cred, crypto.randomUUID());
+    return `${this.cred.origin}|${this.cred.environmentId}|${sessionKeys.get(this.cred)}`;
+  }
+
   async #client() {
     if (this.status !== "connected" || !this.cred) throw new McpAuthError("Connect T3 Code in Settings first.");
     if (this.cred.expiresAt <= this.now()) {
@@ -197,15 +218,43 @@ class T3Connection extends EventEmitter {
     return this.client;
   }
 
-  /** Calls a T3 tool. A rejected token ends the sign-in. */
-  async call(name, args = {}, opts) {
+  /**
+   * Calls a T3 tool. A rejected token ends the sign-in.
+   * With `opts.sessionKey`, the call is made only on that sign-in (checked once a client is ready,
+   * with no await before the request), for arguments that belong to it, like uploaded attachments.
+   */
+  async call(name, args = {}, { sessionKey, ...opts } = {}) {
+    if (sessionKey !== undefined && this.sessionKey() !== sessionKey) throw new SessionChanged();
     const client = await this.#client();
+    if (sessionKey !== undefined && (this.sessionKey() !== sessionKey || client !== this.client)) throw new SessionChanged();
     try {
       return await client.callTool(name, args, opts);
     } catch (err) {
       if (err instanceof McpAuthError) this.#expire("T3 Code ended this sign-in. Connect again.");
       throw err;
     }
+  }
+
+  /**
+   * Uploads one image for a pending attachment: prepares it with T3, then sends the exact bytes
+   * to the signed upload path T3 returned, on T3's own address. Returns T3's attachment reference.
+   * Nothing is resent: a failed upload is reported, and the composer can try again.
+   */
+  async uploadImage({ name, mimeType, bytes }) {
+    const session = this.sessionKey();
+    const prepared = await this.call("t3_attachment_prepare_upload", { upload: { type: "image", name, mimeType, sizeBytes: bytes.length } }, { resendIfNotExecuted: false, sessionKey: session });
+    // The bytes go to the server that prepared the upload, on the same sign-in.
+    const srv = this.server;
+    if (this.sessionKey() !== session || !srv) throw new SessionChanged();
+    const id = prepared?.attachmentId;
+    const rel = prepared?.relativeUrl;
+    // The upload goes to T3's own origin, never to a host T3's answer names.
+    if (typeof id !== "string" || !/^[\w.:-]{1,256}$/.test(id) || typeof rel !== "string" || !/^\/api\/attachments\/upload\/(?!\.{1,2}$)[\w.-]+$/.test(rel)) {
+      throw new server.T3Untrusted("T3 Code returned an unexpected upload address.");
+    }
+    const { status, text } = await server.fetchJson(this.fetchImpl, srv.origin, `${srv.origin}${rel}`, { method: "POST", headers: { "content-type": mimeType }, body: bytes }, { timeoutMs: 60_000, maxBytes: 64 * 1024 });
+    if (status !== 204 && status !== 200) throw new server.T3Unavailable(`T3 Code didn't accept ${name} (${status}${text ? `: ${text.slice(0, 120)}` : ""}).`);
+    return { type: "image", id, name, mimeType, sizeBytes: bytes.length };
   }
 
   async #cached(key, fn, { refresh = false } = {}) {
@@ -229,4 +278,4 @@ class T3Connection extends EventEmitter {
   }
 }
 
-module.exports = { T3Connection, accessFrom, ACCESS_LEVELS, CACHE_MS };
+module.exports = { T3Connection, SessionChanged, accessFrom, ACCESS_LEVELS, CACHE_MS };

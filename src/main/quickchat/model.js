@@ -118,12 +118,14 @@ const newRequestId = () => `pokepets-qc-${crypto.randomUUID()}`;
  * @param {object[]} input.projects    t3_project_list projects.
  * @param {object} [input.threads]     t3_thread_list for the project, for existing threads.
  * @param {string} input.clientRequestId  Reused for a retry of the same submission, so T3 runs it once.
+ * @param {object[]} [input.attachments]   T3 attachment references (uploaded images), up to 8.
  * @returns {{ tool: string, args: object, summary: object }}
  */
-function buildSubmission({ choice, access, caps, projects, threads, clientRequestId }) {
+function buildSubmission({ choice, access, caps, projects, threads, clientRequestId, attachments = [] }) {
   if (!choice || typeof choice !== "object") invalid("Nothing to send.");
   const prompt = typeof choice.prompt === "string" ? choice.prompt.trim() : "";
-  if (!prompt) invalid("Type a message first.");
+  if (!prompt && !attachments.length) invalid("Type a message first.");
+  if (attachments.length > 8) invalid("Up to 8 images per message.");
   if (prompt.length > MAX_PROMPT_CHARS) invalid(`That's ${prompt.length.toLocaleString()} characters; T3 accepts up to ${MAX_PROMPT_CHARS.toLocaleString()}.`);
   if (!RUNTIME_MODES.includes(access)) invalid(access === "read-only" ? "This T3 sign-in is read only, so it can't send messages. Connect again with Approval required." : "Connect T3 Code in Settings first.");
   if (typeof clientRequestId !== "string" || !/^[\w.:-]{8,256}$/.test(clientRequestId)) invalid("Missing request id.");
@@ -136,12 +138,24 @@ function buildSubmission({ choice, access, caps, projects, threads, clientReques
     const thread = threadChoices(threads, access).find((t) => t.id === choice.threadId);
     if (!thread) invalid("That thread isn't in this project anymore. Pick it again.");
     if (thread.blocked) invalid(`${thread.blocked}.`);
+    const summary = { kind: "send", projectId: project.id, project: project.title, providerInstanceId: thread.providerInstanceId, threadId: thread.id, thread: thread.title, queued: thread.busy };
+    if (attachments.length) {
+      // T3 sends images to an existing thread only with mode "auto", which steers a running
+      // agent, and takes no request id. The controller asks before using it (see controller.js).
+      return {
+        tool: "t3_thread_send_attachments",
+        args: { threadId: thread.id, ...(prompt ? { message: prompt } : {}), attachments },
+        summary: { ...summary, kind: "send-attachments", queued: false, steers: thread.busy, images: attachments.length },
+        retryable: false,
+      };
+    }
     // Always "queue": a running agent is never steered or interrupted. It gets the message
     // as its next turn.
     return {
       tool: "t3_thread_send",
       args: { threadId: thread.id, message: prompt, mode: "queue", clientRequestId },
-      summary: { kind: "send", projectId: project.id, project: project.title, providerInstanceId: thread.providerInstanceId, threadId: thread.id, thread: thread.title, queued: thread.busy },
+      summary,
+      retryable: true,
     };
   }
 
@@ -168,8 +182,9 @@ function buildSubmission({ choice, access, caps, projects, threads, clientReques
   const modelSelection = { instanceId: provider.providerInstanceId, model: model.id, ...(options.length ? { options } : {}) };
   return {
     tool: "t3_thread_launch",
-    args: { ...where, title: titleFrom(prompt), message: prompt, modelSelection, runtimeMode, interactionMode: "default", clientRequestId },
-    summary: { kind: "launch", projectId: project.id, project: project.title, providerInstanceId: provider.providerInstanceId, title: titleFrom(prompt), provider: provider.displayName ?? provider.providerInstanceId, model: model.label ?? model.id, runtimeMode, options },
+    args: { ...where, title: titleFrom(prompt || "Image"), ...(prompt ? { message: prompt } : {}), ...(attachments.length ? { attachments } : {}), modelSelection, runtimeMode, interactionMode: "default", clientRequestId },
+    retryable: true,
+    summary: { kind: "launch", images: attachments.length, projectId: project.id, project: project.title, providerInstanceId: provider.providerInstanceId, title: titleFrom(prompt || "Image"), provider: provider.displayName ?? provider.providerInstanceId, model: model.label ?? model.id, runtimeMode, options },
   };
 }
 
