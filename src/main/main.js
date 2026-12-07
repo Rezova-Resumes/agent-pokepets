@@ -20,7 +20,11 @@ const { resolveProfile, publicProfile } = require("./profile");
 // keys Electron's Keychain item, so future credentials stay separate too). See profile.js.
 const PROFILE = (() => {
   try {
-    return resolveProfile({ packaged: app.isPackaged, env: process.env, home: require("node:os").homedir(), appData: app.getPath("appData") });
+    // On macOS, derive Application Support from the same home as the hook dir. Electron's
+    // "appData" ignores HOME, which would let a test with a temporary HOME write real data.
+    const home = require("node:os").homedir();
+    const appData = process.platform === "darwin" ? path.join(home, "Library", "Application Support") : app.getPath("appData");
+    return resolveProfile({ packaged: app.isPackaged, env: process.env, home, appData });
   } catch (err) {
     console.error(err.message);
     process.exit(1);

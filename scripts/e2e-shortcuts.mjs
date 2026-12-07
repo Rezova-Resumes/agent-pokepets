@@ -5,10 +5,13 @@
 // Isolation: a temporary HOME and data directory, so it never touches ~/.agent-pokepets, the
 // installed app's settings or its single-instance lock. The DevTools port is chosen by Electron
 // (port 0) and read from the data directory.
-// Reliability: every DevTools call has a timeout, the whole run has a deadline, and Electron runs
-// in its own process group that is killed on exit, error, timeout or Ctrl-C.
+// Reliability: every DevTools call has a timeout and the whole run has a deadline.
+// Cleanup only signals processes this script started: the Electron PIDs it spawned and their
+// direct children, each re-checked (parent PID and executable path) right before it is
+// signalled. It never signals a process group and never matches processes by name, so it
+// can't reach the shell or agent that runs it, T3 Code or the installed app.
 
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -24,17 +27,64 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-e2e-"));
 const dataDir = path.join(tmp, "data");
 let child = null;
 let failed = 0;
+const spawned = new Set(); // every Electron main process this run started
+const ELECTRON_BUNDLE = path.join(ROOT, "node_modules/electron/dist/Electron.app/");
 
-function cleanup() {
-  if (child && child.exitCode === null) {
+/** { pid, ppid, exe } for live processes; read-only. */
+function processTable() {
+  const out = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,comm="], { encoding: "utf8" });
+  return out
+    .split("\n")
+    .map((l) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l))
+    .filter(Boolean)
+    .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), exe: m[3] }));
+}
+
+/** The spawned main process plus its direct children, if they are still ours. */
+function ownedTree(mainPid) {
+  const table = processTable();
+  const main = table.find((p) => p.pid === mainPid);
+  if (!main || !main.exe.startsWith(ELECTRON_BUNDLE)) return [];
+  return [main, ...table.filter((p) => p.ppid === mainPid && p.exe.startsWith(ELECTRON_BUNDLE))];
+}
+
+function signalOwned(mainPid, sig) {
+  for (const p of ownedTree(mainPid)) {
     try {
-      process.kill(-child.pid, "SIGKILL"); // the whole group: main, GPU, network and renderer helpers
+      process.kill(p.pid, sig);
     } catch {}
   }
+}
+
+/** Ends one launched app: SIGTERM, then SIGKILL after `graceMs`. Children are captured first. */
+async function stopOwned(c, graceMs = 3000) {
+  if (!c) return;
+  const helpers = ownedTree(c.pid).slice(1);
+  signalOwned(c.pid, "SIGTERM");
+  const end = Date.now() + graceMs;
+  while (Date.now() < end && c.exitCode === null && c.signalCode === null) await sleep(100);
+  if (c.exitCode === null && c.signalCode === null) signalOwned(c.pid, "SIGKILL");
+  // Helpers normally exit with their parent; any left were reparented, so check them by PID.
+  await sleep(300);
+  const live = processTable();
+  for (const h of helpers) {
+    const now = live.find((p) => p.pid === h.pid);
+    if (now && now.exe === h.exe && (now.ppid === c.pid || now.ppid === 1)) {
+      try {
+        process.kill(h.pid, "SIGKILL");
+      } catch {}
+    }
+  }
+  spawned.delete(c);
+}
+
+/** Synchronous last resort for the "exit" event: kill whatever this run still owns. */
+function cleanup() {
+  for (const c of spawned) if (c.exitCode === null && c.signalCode === null) signalOwned(c.pid, "SIGKILL");
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 process.on("exit", cleanup);
-for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => process.exit(130));
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP", "SIGALRM"]) process.on(sig, () => process.exit(130));
 const deadline = setTimeout(() => {
   console.error(`✖ deadline: run exceeded ${DEADLINE_MS / 1000}s`);
   process.exit(2);
@@ -69,8 +119,8 @@ const GUARDED = [
   ".agent-pokepets/wake",
   ".claude/settings.json",
   ".codex/hooks.json",
-  "Library/Application Support/Agent PokePets/settings.json",
-  "Library/Application Support/Agent PokePets/game.json",
+  // The installed app's settings.json and game.json aren't listed: while it runs it rewrites
+  // them itself (dragging the pet, earning tokens), so a byte check would be unreliable.
 ].map((f) => path.join(REAL_HOME, f));
 const fingerprint = () => Object.fromEntries(GUARDED.map((f) => [f, fs.existsSync(f) ? crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex") : null]));
 const before = fingerprint();
@@ -82,9 +132,9 @@ function launch({ customData = true } = {}) {
   delete env.ELECTRON_RUN_AS_NODE; // set inside T3 Code's terminals; it would make Electron run as plain Node
   child = spawn(ELECTRON, [ROOT, "--remote-debugging-port=0", `--user-data-dir=${customData ? dataDir : path.join(tmp, "Library/Application Support/Agent PokePets Dev")}`], {
     env,
-    detached: true,
     stdio: ["ignore", "ignore", "pipe"],
   });
+  spawned.add(child);
   child.stderr.on("data", () => {}); // drain
   child.on("exit", (code, sig) => child && console.log(`  (electron exited: ${code ?? sig})`));
 }
@@ -259,17 +309,8 @@ await check("a throwaway run keeps its hook dir inside its data dir and refuses 
   if (!/installed app/.test(err)) throw new Error(`install-hooks: ${err}`);
 });
 
-async function stopApp() {
-  panel.close();
-  const c = child;
-  child = null;
-  try {
-    process.kill(-c.pid, "SIGTERM");
-  } catch {}
-  await until(() => c.exitCode !== null || c.signalCode !== null, "electron exit");
-}
-
-await stopApp();
+panel.close();
+await stopOwned(child);
 const devData = path.join(tmp, "Library/Application Support/Agent PokePets Dev");
 launch({ customData: false });
 const devPanel = new Panel(await devtoolsPort(devData));
@@ -284,6 +325,7 @@ await check("npm start defaults: separate name, data dir, hook dir and port", as
   eq(login, false, "launchAtLogin");
 });
 devPanel.close();
+await stopOwned(child);
 
 await check("the installed app's files and the agents' hook files are unchanged", async () => {
   const after = fingerprint();

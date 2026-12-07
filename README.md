@@ -38,10 +38,20 @@ Handing this to someone else's coding agent? Point it at [INSTALL-FOR-AGENTS.md]
 npm install
 npm test
 npm run e2e                                # launches a throwaway dev build; needs a desktop session
-npm start                                  # uses ~/Library/Application Support/Agent PokePets
+npm start                                  # "Agent PokePets Dev": its own data, hook dir and port
 POKEPETS_DATA_DIR=/tmp/pp POKEPETS_DEBUG=1 npm start   # throwaway data, adds "Add tokens" buttons
 npm run package && cp -R "dist/Agent PokePets-darwin-arm64/Agent PokePets.app" ~/Applications/
 ```
+
+Development builds never share state with the installed app:
+
+| | Installed app | `npm start` | `POKEPETS_DATA_DIR=<dir>` |
+| --- | --- | --- | --- |
+| Saves, settings, usage | `Application Support/Agent PokePets` | `Application Support/Agent PokePets Dev` | `<dir>` |
+| Hook dir, port | `~/.agent-pokepets`, 47621 | `~/.agent-pokepets-dev`, 47622 | `<dir>/app-dir`, random |
+| Claude/Codex hooks, login item | Managed | Never touched | Never touched |
+
+The app name also keys Electron's Keychain storage, so credentials added later stay separate. The hook script always reports to the installed app, so only it installs hooks; terminal sessions show up in dev builds only through T3. A dev build refuses to start if `POKEPETS_DATA_DIR` points at the installed app's data.
 
 Global shortcuts start off in `npm start` builds and are saved separately from the installed app's. If you turn one on while the installed app uses the same combo, both respond to it; Settings warns about this, so pick a different combo for the dev build.
 
