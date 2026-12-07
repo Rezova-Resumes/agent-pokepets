@@ -94,12 +94,12 @@ function syncWakeFlag(on = settings().wakeWithAgents) {
   } catch {}
 }
 
+let loginItemCalls = 0; // POKEPETS_DEBUG exposes this so tests can prove other profiles never call it
 /**
  * The only place that touches the macOS login item. Other profiles never call the API, not even
  * to turn it off: an unpackaged build would edit Electron.app's entry, and a throwaway packaged
  * run would edit the installed app's.
  */
-let loginItemCalls = 0; // POKEPETS_DEBUG exposes this so tests can prove other profiles never call it
 function setLoginItem(on) {
   if (!PROFILE.manageLoginItem) return false;
   loginItemCalls++;
