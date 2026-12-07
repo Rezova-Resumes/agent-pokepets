@@ -14,14 +14,29 @@ const { SpriteCache } = require("./sprites");
 const hooksInstall = require("./hooks-install");
 const { trayImage } = require("./icons");
 const shortcuts = require("./shortcuts");
+const { resolveProfile, publicProfile } = require("./profile");
 
-app.setName("Agent PokePets");
-if (process.env.POKEPETS_DATA_DIR) app.setPath("userData", process.env.POKEPETS_DATA_DIR);
+// Development and production keep separate data, hook dirs, ports and app names (the name also
+// keys Electron's Keychain item, so future credentials stay separate too). See profile.js.
+const PROFILE = (() => {
+  try {
+    // On macOS, derive Application Support from the same home as the hook dir. Electron's
+    // "appData" ignores HOME, which would let a test with a temporary HOME write real data.
+    const home = require("node:os").homedir();
+    const appData = process.platform === "darwin" ? path.join(home, "Library", "Application Support") : app.getPath("appData");
+    return resolveProfile({ packaged: app.isPackaged, env: process.env, home, appData });
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
+})();
+app.setName(PROFILE.appName);
+app.setPath("userData", PROFILE.dataDir);
 const DEBUG = process.env.POKEPETS_DEBUG === "1";
-// Unpackaged (npm start) builds start with global shortcuts off. Turned on with the same combo as
-// the installed app, both respond; Settings warns about that.
-const DEV = !app.isPackaged;
-// `npm start` may share the installed app's settings file, so dev shortcuts live under their own key.
+// Development builds start with global shortcuts off. Turned on with the same combo as the
+// installed app, both respond; Settings warns about that.
+const DEV = PROFILE.dev;
+// Older dev builds shared the installed app's settings file, so dev shortcuts keep their own key.
 const SHORTCUTS_KEY = DEV ? "devShortcuts" : "shortcuts";
 
 if (!app.requestSingleInstanceLock()) {
@@ -69,7 +84,7 @@ let drag = null;
 let petLayout = null; // { placement, petX, stage, bounds }
 
 const settings = () => settingsStore.data;
-const WAKE_FILE = path.join(hooksInstall.APP_DIR, "wake");
+const WAKE_FILE = path.join(PROFILE.appDir, "wake");
 
 /** The hook script opens the app on a new agent prompt while this file exists. */
 function syncWakeFlag(on = settings().wakeWithAgents) {
@@ -77,6 +92,19 @@ function syncWakeFlag(on = settings().wakeWithAgents) {
     if (on) fs.writeFileSync(WAKE_FILE, "");
     else fs.rmSync(WAKE_FILE, { force: true });
   } catch {}
+}
+
+let loginItemCalls = 0; // POKEPETS_DEBUG exposes this so tests can prove other profiles never call it
+/**
+ * The only place that touches the macOS login item. Other profiles never call the API, not even
+ * to turn it off: an unpackaged build would edit Electron.app's entry, and a throwaway packaged
+ * run would edit the installed app's.
+ */
+function setLoginItem(on) {
+  if (!PROFILE.manageLoginItem) return false;
+  loginItemCalls++;
+  app.setLoginItemSettings({ openAtLogin: Boolean(on) });
+  return true;
 }
 
 function quitUntilReopened() {
@@ -154,6 +182,7 @@ function view() {
     },
     debug: DEBUG,
     dev: DEV,
+    profile: publicProfile(PROFILE),
     shortcuts: shortcutManager?.view() ?? [],
     shortcutsSuspended: Boolean(shortcutManager?.suspended),
     layout: petLayout,
@@ -471,7 +500,7 @@ function updateTray(v) {
   if (counts.waiting) parts.push(`${counts.waiting}!`);
   if (counts.working) parts.push(String(counts.working));
   tray.setTitle(parts.join(" "), { fontType: "monospacedDigit" });
-  tray.setToolTip(`${counts.working} working · ${counts.waiting} need you · ${counts.ready} ready`);
+  tray.setToolTip(`${DEV ? "Agent PokePets Dev · " : ""}${counts.working} working · ${counts.waiting} need you · ${counts.ready} ready`);
 }
 
 function trayMenu() {
@@ -486,7 +515,7 @@ function trayMenu() {
 }
 
 function quitItems() {
-  return settings().wakeWithAgents
+  return settings().wakeWithAgents && PROFILE.manageHooks
     ? [
         { label: "Quit (wakes when an agent starts)", click: () => app.quit() },
         { label: "Quit until I reopen it", click: () => quitUntilReopened() },
@@ -575,14 +604,22 @@ function registerIpc() {
     shortcutManager.suspend(Boolean(on));
     broadcast();
   });
-  handle("install-hooks", (opts) => hooksInstall.install({ removeAgentPet: Boolean(opts?.removeAgentPet) }));
-  handle("uninstall-hooks", () => hooksInstall.uninstall());
+  // The hook script reports to the installed app only, so other profiles leave hooks alone.
+  const hooksGuard = () => {
+    if (!PROFILE.manageHooks) throw new Error("Only the installed app with its normal data changes Claude Code and Codex hooks.");
+  };
+  handle("install-hooks", (opts) => (hooksGuard(), hooksInstall.install({ removeAgentPet: Boolean(opts?.removeAgentPet) })));
+  handle("uninstall-hooks", () => (hooksGuard(), hooksInstall.uninstall()));
   handle("toggle-panel", (tab) => togglePanel(undefined, tab));
   handle("hide-panel", () => panelWin?.hide());
   handle("set-pet-visible", (v) => setPetVisible(Boolean(v)));
   handle("debug-cursor", (pt) => {
     if (!DEBUG) throw new Error("debug only");
     debugCursor = pt && Number.isFinite(pt.x) && Number.isFinite(pt.y) ? { x: pt.x, y: pt.y } : null;
+  });
+  handle("debug-login-item-calls", () => {
+    if (!DEBUG) throw new Error("debug only");
+    return loginItemCalls;
   });
   handle("debug-shortcuts", () => {
     if (!DEBUG) throw new Error("debug only");
@@ -693,7 +730,8 @@ function applySettings(patch) {
   settingsStore.data = next;
   settingsStore.save();
   if (next.petSize !== s.petSize && petWin) applyPetLayout();
-  if (next.launchAtLogin !== s.launchAtLogin) app.setLoginItemSettings({ openAtLogin: Boolean(next.launchAtLogin) });
+  if (!PROFILE.manageLoginItem) next.launchAtLogin = false;
+  if (next.launchAtLogin !== s.launchAtLogin) setLoginItem(next.launchAtLogin);
   next.wakeWithAgents = next.wakeWithAgents !== false;
   if (next.wakeWithAgents !== s.wakeWithAgents) syncWakeFlag(next.wakeWithAgents);
   if (next.petVisible !== s.petVisible) setPetVisible(next.petVisible);
@@ -770,6 +808,10 @@ app.whenReady().then(async () => {
     settingsStore.data.settingsVersion = 3;
     settingsStore.save();
   }
+  if (!PROFILE.manageLoginItem && settingsStore.data.launchAtLogin) {
+    settingsStore.data.launchAtLogin = false;
+    settingsStore.save();
+  }
   gameStore = new JsonStore(path.join(dir, "game.json"), game.initialState());
   usageStore = new JsonStore(path.join(dir, "usage.json"), {});
   uiStore = new JsonStore(path.join(dir, "ui.json"), { reviewed: {} });
@@ -777,14 +819,15 @@ app.whenReady().then(async () => {
   pruneReviewed();
   sprites = new SpriteCache(path.join(dir, "sprites"));
 
-  const { token, port } = hooksInstall.ensureAppDir();
+  const { token, port } = hooksInstall.ensureAppDir({ dir: PROFILE.appDir, port: PROFILE.port, writeScript: PROFILE.writeHookScript });
   // Re-arm on every launch: a "Quit until I reopen it" ends once you reopen the app.
   syncWakeFlag();
   // Keep the login item pointing at wherever the app lives now.
-  if (settings().launchAtLogin) app.setLoginItemSettings({ openAtLogin: true });
+  if (settings().launchAtLogin) setLoginItem(true);
   hooks = new HookSource({ port, token, isT3Hosted: defaultIsT3Hosted });
   hooks.on("change", refreshSessions);
   hooks.on("error", (err) => console.error("[hooks]", err.message));
+  hooks.on("listening", (p) => p !== port && hooksInstall.writePort(PROFILE.appDir, p));
   hooks.start();
 
   t3 = new T3Source({ recentMinutes: settings().readyRetentionMin });

@@ -503,7 +503,7 @@ function renderSettings() {
         "div",
         { class: "field" },
         el("span", { class: "label" }, "Hooks show terminal sessions. T3 threads don't need them."),
-        needsInstall ? el("button", { class: "btn primary", onclick: () => api.installHooks({ removeAgentPet: true }) }, "Install") : el("button", { class: "btn", onclick: () => api.uninstallHooks() }, "Remove"),
+        !state.profile?.manageHooks ? el("small", { class: "muted-note" }, "Installed app only") : needsInstall ? el("button", { class: "btn primary", onclick: () => api.installHooks({ removeAgentPet: true }) }, "Install") : el("button", { class: "btn", onclick: () => api.uninstallHooks() }, "Remove"),
       ),
     ),
     el("div", { class: "settings-title" }, "Keyboard shortcuts"),
@@ -511,14 +511,15 @@ function renderSettings() {
       "div",
       { class: "settings-group" },
       (state.shortcuts ?? []).map(shortcutRow),
-      state.dev ? el("div", { class: "field" }, el("span", { class: "label" }, el("small", {}, "Development build: shortcuts start off and are saved apart from the installed app's. If both use the same combo, both respond."))) : null,
+      state.dev ? el("div", { class: "field" }, el("span", { class: "label" }, el("small", {}, "Development build: shortcuts start off. If you give one the same combo as the installed app, both respond."))) : null,
     ),
     el("div", { class: "settings-title" }, "App"),
     el(
       "div",
       { class: "settings-group" },
-      field("Open at login", null, toggle(s.launchAtLogin, (v) => set({ launchAtLogin: v }))),
-      field("Wake with agents", "If it's closed, a new Claude Code or Codex prompt opens it", toggle(s.wakeWithAgents !== false, (v) => set({ wakeWithAgents: v }))),
+      state.profile?.manageLoginItem ? field("Open at login", null, toggle(s.launchAtLogin, (v) => set({ launchAtLogin: v }))) : null,
+      !state.profile?.manageHooks ? field(state.profile?.dev ? "Development data" : "Custom data", state.profile?.dataDir, el("small", { class: "muted-note" }, "Separate from the installed app")) : null,
+      state.profile?.manageHooks ? field("Wake with agents", "If it's closed, a new Claude Code or Codex prompt opens it", toggle(s.wakeWithAgents !== false, (v) => set({ wakeWithAgents: v }))) : null,
     ),
   ];
   if (state.debug) {

@@ -678,3 +678,8 @@ a.link {
 a.link:hover {
   text-decoration: underline;
 }
+.muted-note {
+  color: var(--fg-2);
+  font-size: 12px;
+  white-space: nowrap;
+}

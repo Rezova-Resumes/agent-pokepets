@@ -31,17 +31,27 @@ const TARGETS = {
 const quote = (p) => `'${p.replace(/'/g, `'\\''`)}'`;
 const commandFor = (agent) => `${quote(HOOK_PATH)} ${agent}`;
 
-/** Creates ~/.agent-pokepets with the hook script, port and a random token. */
-function ensureAppDir({ port = DEFAULT_PORT, source = path.join(__dirname, "..", "..", "assets", "hook.sh") } = {}) {
-  fs.mkdirSync(APP_DIR, { recursive: true, mode: 0o700 });
-  const tokenFile = path.join(APP_DIR, "token");
+/**
+ * Creates the app's hook directory (~/.agent-pokepets for the installed app) with a random
+ * token, the port and, for production, the hook script. Other profiles pass their own `dir`
+ * and `writeScript: false`, so they never replace the script the installed hooks run.
+ */
+function ensureAppDir({ dir = APP_DIR, port = DEFAULT_PORT, writeScript = true, source = path.join(__dirname, "..", "..", "assets", "hook.sh") } = {}) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tokenFile = path.join(dir, "token");
   if (!fs.existsSync(tokenFile)) fs.writeFileSync(tokenFile, crypto.randomBytes(24).toString("hex"), { mode: 0o600 });
-  fs.writeFileSync(path.join(APP_DIR, "port"), String(port));
-  const script = fs.readFileSync(source, "utf8");
-  if (!fs.existsSync(HOOK_PATH) || fs.readFileSync(HOOK_PATH, "utf8") !== script) {
-    fs.writeFileSync(HOOK_PATH, script, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, "port"), String(port));
+  if (writeScript) {
+    const target = path.join(dir, "hook.sh");
+    const script = fs.readFileSync(source, "utf8");
+    if (!fs.existsSync(target) || fs.readFileSync(target, "utf8") !== script) fs.writeFileSync(target, script, { mode: 0o755 });
   }
   return { token: fs.readFileSync(tokenFile, "utf8").trim(), port };
+}
+
+/** Records the port the hook server actually got (it may be random). */
+function writePort(dir, port) {
+  fs.writeFileSync(path.join(dir, "port"), String(port));
 }
 
 function readJson(file) {
@@ -136,7 +146,7 @@ function uninstall() {
   return status();
 }
 
-module.exports = { ensureAppDir, install, uninstall, status, stripHandlers, withOurHooks, withoutOurHooks, APP_DIR, DEFAULT_PORT, TARGETS };
+module.exports = { ensureAppDir, writePort, install, uninstall, status, stripHandlers, withOurHooks, withoutOurHooks, APP_DIR, DEFAULT_PORT, TARGETS };
 
 if (require.main === module) {
   const [cmd, ...flags] = process.argv.slice(2);

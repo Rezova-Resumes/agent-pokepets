@@ -339,7 +339,41 @@ await check("a suspend the panel never ends times out after 15 s", async () => {
   await until(() => registered(panel), "restored by timeout", 17_000);
 });
 
+await check("a throwaway run keeps its hook dir inside its data dir and refuses hook changes", async () => {
+  const p = await panel.eval("window.pokepets.state().then((s) => s.profile)");
+  eq([p.dataDir, p.appDir, p.manageHooks, p.manageLoginItem], [dataDir, path.join(dataDir, "app-dir"), false, false], "profile");
+  const port = Number(fs.readFileSync(path.join(dataDir, "app-dir/port"), "utf8"));
+  if (!(port > 0) || port === 47621) throw new Error(`port ${port}`);
+  const err = await panel.eval("window.pokepets.installHooks({}).then(() => 'installed', (e) => e.message)");
+  if (!/installed app/.test(err)) throw new Error(`install-hooks: ${err}`);
+});
+
 panel.close();
+await stopOwned(child);
+const devData = path.join(tmp, "Library/Application Support/Agent PokePets Dev");
+// A stored launchAtLogin=true (from an older build) must not lead to any login-item call.
+fs.mkdirSync(devData, { recursive: true });
+fs.writeFileSync(path.join(devData, "settings.json"), JSON.stringify({ launchAtLogin: true, settingsVersion: 3 }));
+launch({ customData: false });
+const devPanel = new Panel(await devtoolsPort(devData));
+await devPanel.connect();
+
+await check("npm start defaults: separate name, data dir, hook dir and port", async () => {
+  const p = await devPanel.eval("window.pokepets.state().then((s) => s.profile)");
+  eq([p.appName, p.dataDir, p.appDir, p.port], ["Agent PokePets Dev", devData, path.join(tmp, ".agent-pokepets-dev"), 47622], "profile");
+  eq(fs.readdirSync(path.join(tmp, ".agent-pokepets-dev")).sort(), ["port", "token", "wake"], "dev hook dir (no hook.sh)");
+  eq(fs.existsSync(path.join(tmp, ".agent-pokepets")), false, "production hook dir under the test HOME");
+  const login = await devPanel.eval("window.pokepets.setSettings({ launchAtLogin: true }).then((s) => s.launchAtLogin)");
+  eq(login, false, "launchAtLogin");
+});
+
+await check("a stored launchAtLogin=true never reaches the macOS login-item API in development", async () => {
+  eq(await devPanel.eval("window.pokepets.debugLoginItemCalls()"), 0, "calls after start and setSettings");
+  await devPanel.eval("window.pokepets.setSettings({ launchAtLogin: false })");
+  eq(await devPanel.eval("window.pokepets.debugLoginItemCalls()"), 0, "calls after turning it off");
+  eq(JSON.parse(fs.readFileSync(path.join(devData, "settings.json"), "utf8")).launchAtLogin, false, "stored value");
+});
+devPanel.close();
 await stopOwned(child);
 
 await check("the installed app's files and the agents' hook files are unchanged", async () => {
