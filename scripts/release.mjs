@@ -1,37 +1,35 @@
 #!/usr/bin/env node
-// Local releases. No CI: everything runs on this Mac.
+// Local releases. No CI: everything runs on this Mac. The steps and their safety checks are in
+// lib/release-core.mjs; this file supplies the real build, GitHub (through gh) and prompts.
 //
-//   npm run release -- prepare <patch|minor|major|x.y.z> [--beta]
-//       On a clean, up-to-date main: bump the version, run unit and e2e tests, package, sign
-//       ad hoc, validate the app, smoke-test it in a throwaway profile, build the .zip and .dmg,
-//       write SHA256SUMS and notes, then commit "Release vX" and tag it locally. Nothing leaves
-//       this Mac.
-//   npm run release -- prepare <bump> --dry-run
-//       The same build and checks from any clean branch, then restores the version files.
-//       No commit, tag or publish; the artifacts land in dist/release/<x.y.z>-dry-run.
+//   npm run release -- prepare <patch|minor|major|x.y.z> [--beta] [--dry-run]
+//       On a clean, up-to-date main: bump the version, run unit and e2e tests, package with only
+//       allowlisted files, sign ad hoc, validate the app, smoke-test it in a throwaway profile,
+//       build the .zip and .dmg, write SHA256SUMS and notes, then commit "Release vX" and tag it
+//       locally. Nothing leaves this Mac. --dry-run does the same from any clean branch and
+//       restores the version files, with no commit or tag.
 //   npm run release -- publish <x.y.z> [--confirm <x.y.z>]
-//       Re-checks the prepared artifacts against their checksums, asks you to type the version
-//       (or takes --confirm with the same version), then pushes main and the tag and creates the
-//       GitHub release on the private repo, prerelease for betas. Downloads the uploaded assets
-//       and compares checksums.
+//       Asks you to type the version (or takes --confirm), then pushes the release commit and
+//       tag in one atomic push, creates a draft GitHub release on the private repo, uploads the
+//       files, downloads them to compare checksums, and only then publishes it (a prerelease
+//       for betas). Re-run it after any failure; it picks up where it stopped.
 //   npm run release -- abort <x.y.z>
-//       Drops an unpublished prepared release: its local tag and release commit (only if it's
-//       still the latest, unpushed commit) and its dist/release folder.
+//       Drops an unpublished prepared release after checking every piece is the one prepare made.
 //
 // The app stays ad-hoc signed: no Developer ID, notarization or Gatekeeper changes. Releases
 // never touch user data: the bundle id and app name, which locate saves and settings, are
 // checked on every build.
 
-import { spawnSync, spawn } from "node:child_process";
-import crypto from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
-import { next as nextVersion, parse as parseVersion } from "./lib/semver.mjs";
-import { createOwnership } from "./lib/owned-processes.mjs";
 import * as asar from "@electron/asar";
+import { createOwnership } from "./lib/owned-processes.mjs";
+import { auditPackage, secretsIn } from "./lib/package-policy.mjs";
+import { abort, prepare, publish, ReleaseError, run as runIn, sha256 } from "./lib/release-core.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const APP_NAME = "Agent PokePets";
@@ -39,45 +37,15 @@ const BUNDLE_ID = "com.osirispatience.agent-pokepets";
 const APP = path.join(ROOT, `dist/${APP_NAME}-darwin-arm64/${APP_NAME}.app`);
 const REPO = "Rezova-Resumes/agent-pokepets";
 
-// ---------- helpers ----------
-
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE; // set in T3 Code terminals; it breaks Electron and packaging
 
-function run(cmd, args, { cwd = ROOT, capture = false, allowFail = false, input } = {}) {
-  const r = spawnSync(cmd, args, { cwd, env, encoding: "utf8", input, stdio: capture || input !== undefined ? ["pipe", "pipe", "pipe"] : "inherit", maxBuffer: 64 * 1024 * 1024 });
-  if (r.status !== 0 && !allowFail) {
-    const detail = capture ? `\n${(r.stderr || r.stdout || "").trim()}` : "";
-    throw new Error(`${cmd} ${args.join(" ")} failed (${r.status ?? r.signal})${detail}`);
-  }
-  return capture ? r.stdout.trim() : r.status;
-}
-const git = (...args) => run("git", args, { capture: true });
-const step = (msg) => console.log(`\n▸ ${msg}`);
+let interrupted = false;
+const ctxBase = { root: ROOT, env, interrupted: () => interrupted };
+const run = (cmd, args, { capture = false, allowFail = false } = {}) => runIn(ctxBase, cmd, args, { capture, allowFail });
 const fail = (msg) => {
-  throw new Error(msg);
+  throw new ReleaseError(msg);
 };
-const sha256 = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
-const releaseDir = (v) => path.join(ROOT, "dist/release", v);
-const artifactNames = (v) => ({ zip: `Agent-PokePets-${v}-arm64.zip`, dmg: `Agent-PokePets-${v}-arm64.dmg` });
-
-function readPkg() {
-  return JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
-}
-
-function requireCleanMain({ upToDate = true, anyBranch = false } = {}) {
-  if (!anyBranch && git("rev-parse", "--abbrev-ref", "HEAD") !== "main") fail("Run releases from main.");
-  if (git("status", "--porcelain")) fail("The working tree has uncommitted changes.");
-  if (upToDate) {
-    run("git", ["fetch", "--quiet", "origin", "main", "--tags"]);
-    if (!anyBranch && git("rev-parse", "HEAD") !== git("rev-parse", "origin/main")) fail("main isn't the same as origin/main. Pull or push first.");
-  }
-}
-
-function requirePrivateRepo() {
-  const vis = run("gh", ["repo", "view", REPO, "--json", "visibility", "-q", ".visibility"], { capture: true });
-  if (vis !== "PRIVATE") fail(`${REPO} is ${vis}, not private. Releases are only published to a private repo.`);
-}
 
 // ---------- validation ----------
 
@@ -97,17 +65,27 @@ function validateApp(version) {
   if (facts.agent !== "true") fail("LSUIElement isn't set; the app would show in the Dock");
   run("codesign", ["--verify", "--deep", "--strict", APP], { capture: true });
 
-  // The archive must hold the app and nothing that shouldn't ship.
-  const archive = path.join(APP, "Contents/Resources/app.asar");
-  const files = asar.listPackage(archive, { isPack: false });
-  for (const need of ["/package.json", "/src/main/main.js", "/src/main/profile.js", "/src/renderer/panel.html", "/data/pokedex.json", "/assets/hook.sh"]) {
-    if (!files.includes(need)) fail(`app.asar is missing ${need}`);
+  // Outside app.asar, Resources holds only what Electron and packager put there.
+  const resources = path.join(APP, "Contents/Resources");
+  const stray = fs.readdirSync(resources).filter((f) => !/^(app\.asar|electron\.icns|[A-Za-z_]+\.lproj)$/.test(f));
+  if (stray.length) fail(`Contents/Resources has unexpected files: ${stray.join(", ")}`);
+
+  // app.asar must be exactly the tracked, allowlisted files, unchanged, with no credentials.
+  const archive = path.join(resources, "app.asar");
+  const entries = asar.listPackage(archive, { isPack: false });
+  const packaged = entries.filter((f) => asar.statFile(archive, f.slice(1)).files === undefined);
+  const tracked = run("git", ["ls-files"], { capture: true }).split("\n").filter(Boolean).map((f) => `/${f}`);
+  const problems = auditPackage(packaged, tracked);
+  for (const f of packaged) {
+    const data = asar.extractFile(archive, f.slice(1));
+    if (f !== "/package.json" && !data.equals(fs.readFileSync(path.join(ROOT, f)))) problems.push(`${f} differs from the working tree`);
+    const found = secretsIn(data.toString("latin1"));
+    if (found.length) problems.push(`${f} looks like it contains a credential (${found.join(", ")})`);
   }
-  const leaked = files.filter((f) => /^\/(test|scripts|dist|\.git)(\/|$)|\.env$|\.pem$|\.p12$/.test(f));
-  if (leaked.length) fail(`app.asar contains files that shouldn't ship: ${leaked.slice(0, 5).join(", ")}`);
+  if (problems.length) fail(`The packaged app doesn't match what should ship:\n  ${problems.slice(0, 10).join("\n  ")}`);
   const asarPkg = JSON.parse(asar.extractFile(archive, "package.json").toString("utf8"));
   if (asarPkg.version !== version) fail(`app.asar package.json is ${asarPkg.version}, expected ${version}`);
-  return { ...facts, files: files.length };
+  return { ...facts, files: packaged.length };
 }
 
 // Files the installed app and the user's agents own; a smoke test must leave them unchanged.
@@ -187,160 +165,94 @@ function evalIn(wsUrl, expression) {
   });
 }
 
-// ---------- commands ----------
+// ---------- the real pieces ----------
 
-async function prepare(bump, { beta, dryRun }) {
-  if (!bump) fail("Usage: npm run release -- prepare <patch|minor|major|x.y.z> [--beta] [--dry-run]");
-  step(`Checking the repository${dryRun ? " (dry run)" : ""}`);
-  requireCleanMain({ anyBranch: dryRun });
-  run("gh", ["auth", "status"], { capture: true });
-  requirePrivateRepo();
-  const current = readPkg().version;
-  const version = nextVersion(current, bump, { beta });
-  const tag = `v${version}`;
-  if (git("tag", "--list", tag)) fail(`Tag ${tag} already exists.`);
-  if (run("git", ["ls-remote", "--tags", "origin", tag], { capture: true })) fail(`Tag ${tag} already exists on GitHub.`);
-  const out = releaseDir(dryRun ? `${version}-dry-run` : version);
-  if (dryRun) fs.rmSync(out, { recursive: true, force: true });
-  if (fs.existsSync(out)) fail(`${path.relative(ROOT, out)} exists. Run: npm run release -- abort ${version}`);
-  console.log(`  ${current} → ${version}${beta ? " (beta)" : ""}`);
-
-  step("Installing exact dependencies (npm ci)");
+async function install() {
   run("npm", ["ci", "--no-audit", "--no-fund"]);
   // Electron 45 fetches its binary on first use rather than at install; get it now, through its
   // own installer, which checks the download against the package's checksums.
   run("node", ["node_modules/electron/install.js"]);
+}
 
-  step("Setting the version");
-  run("npm", ["version", version, "--no-git-tag-version", "--allow-same-version"], { capture: true });
+async function build({ version, out }) {
+  const log = (m) => console.log(`\n▸ ${m}`);
+  log("Unit tests");
+  run("npm", ["test"]);
+  log("End-to-end tests");
+  run("node", ["scripts/e2e-shortcuts.mjs"]);
 
+  log("Packaging");
+  run("npm", ["run", "package"]);
+  // electron-packager leaves a linker signature that fails strict verification; re-sign ad hoc.
+  run("codesign", ["--force", "--deep", "--sign", "-", APP], { capture: true });
+
+  log("Validating the app");
+  const facts = validateApp(version);
+  console.log(`  ${facts.name} ${facts.version}, ${facts.bundleId}, ${facts.files} files in app.asar (all tracked and allowlisted), signature valid`);
+  log("Smoke test in a throwaway profile");
+  const smoke = await smokeTest();
+  console.log(`  started as "${smoke.appName}" with its own data; production files unchanged`);
+
+  log("Building artifacts");
+  const zip = `Agent-PokePets-${version}-arm64.zip`;
+  const dmg = `Agent-PokePets-${version}-arm64.dmg`;
+  run("ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", APP, path.join(out, zip)]);
+  run("sh", ["scripts/make-dmg.sh"]);
+  fs.renameSync(path.join(ROOT, `dist/${APP_NAME}.dmg`), path.join(out, dmg));
+  run("hdiutil", ["verify", path.join(out, dmg)], { capture: true });
+  // The zip must unpack to an app with the same valid signature.
+  const check = fs.mkdtempSync(path.join(os.tmpdir(), "pp-unzip-"));
   try {
-    step("Unit tests");
-    run("npm", ["test"]);
-    step("End-to-end tests");
-    run("node", ["scripts/e2e-shortcuts.mjs"]);
-
-    step("Packaging");
-    run("npm", ["run", "package"]);
-    // electron-packager leaves a linker signature that fails strict verification; re-sign ad hoc.
-    run("codesign", ["--force", "--deep", "--sign", "-", APP], { capture: true });
-
-    step("Validating the app");
-    const facts = validateApp(version);
-    console.log(`  ${facts.name} ${facts.version}, ${facts.bundleId}, ${facts.files} files in app.asar, signature valid`);
-    step("Smoke test in a throwaway profile");
-    const smoke = await smokeTest();
-    console.log(`  started as "${smoke.appName}" with its own data; production files unchanged`);
-
-    step("Building artifacts");
-    fs.mkdirSync(out, { recursive: true });
-    const names = artifactNames(version);
-    run("ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", APP, path.join(out, names.zip)]);
-    run("sh", ["scripts/make-dmg.sh"]);
-    fs.renameSync(path.join(ROOT, `dist/${APP_NAME}.dmg`), path.join(out, names.dmg));
-    run("hdiutil", ["verify", path.join(out, names.dmg)], { capture: true });
-    // The zip must unpack to an app with the same valid signature.
-    const check = fs.mkdtempSync(path.join(os.tmpdir(), "pp-unzip-"));
-    run("ditto", ["-x", "-k", path.join(out, names.zip), check]);
+    run("ditto", ["-x", "-k", path.join(out, zip), check]);
     run("codesign", ["--verify", "--deep", "--strict", path.join(check, `${APP_NAME}.app`)], { capture: true });
+  } finally {
     fs.rmSync(check, { recursive: true, force: true });
+  }
+  return { facts, artifacts: [zip, dmg] };
+}
 
-    const sums = Object.values(names).map((n) => `${sha256(path.join(out, n))}  ${n}`);
-    fs.writeFileSync(path.join(out, "SHA256SUMS"), `${sums.join("\n")}\n`);
-    const prev = lastTag();
-    const log = git("log", "--format=- %s", prev ? `${prev}..HEAD` : "HEAD");
-    const notes = [
-      `Agent PokePets ${version}${beta ? " (beta)" : ""}`,
-      "",
-      log || "- Maintenance release",
-      "",
-      "Install: open the .dmg and drag the app to Applications, replacing the old one. Saves and settings stay where they are.",
-      "This build is ad-hoc signed, not notarized. macOS may ask you to confirm the first launch in System Settings → Privacy & Security.",
-    ].join("\n");
-    fs.writeFileSync(path.join(out, "NOTES.md"), `${notes}\n`);
-
-    if (dryRun) {
-      run("git", ["checkout", "--", "package.json", "package-lock.json"]);
-      console.log(`\n✔ Dry run of ${tag} passed. Artifacts in ${path.relative(ROOT, out)}/; nothing committed, tagged or published.`);
-      for (const l of sums) console.log(`  ${l}`);
-      return;
+/** GitHub through the gh CLI. Releases are looked up by listing, which includes drafts, so a re-run finds the draft it made. */
+const github = {
+  name: `${REPO} (private)`,
+  async requireAccess() {
+    run("gh", ["auth", "status"], { capture: true });
+    const vis = run("gh", ["repo", "view", REPO, "--json", "visibility", "-q", ".visibility"], { capture: true });
+    if (vis !== "PRIVATE") fail(`${REPO} is ${vis}, not private. Releases are only published to a private repo.`);
+  },
+  async findRelease(tag) {
+    const jq = `.[] | select(.tag_name == ${JSON.stringify(tag)}) | {id, tag: .tag_name, draft, url: .html_url, assets: [.assets[] | {id, name, size, state}]}`;
+    const found = run("gh", ["api", "--paginate", `repos/${REPO}/releases?per_page=100`, "--jq", jq], { capture: true })
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
+    if (found.length > 1) fail(`GitHub has ${found.length} releases for ${tag}. Delete the extra drafts, then publish again.`);
+    return found[0] ?? null;
+  },
+  async createDraft({ tag, title, notesFile, prerelease }) {
+    const r = run("gh", ["api", "-X", "POST", `repos/${REPO}/releases`, "-f", `tag_name=${tag}`, "-f", `name=${title}`, "-F", `body=@${notesFile}`, "-F", "draft=true", "-F", `prerelease=${prerelease}`, "-F", "generate_release_notes=false"], { capture: true });
+    const j = JSON.parse(r);
+    return { id: j.id, tag, draft: j.draft, url: j.html_url, assets: [] };
+  },
+  async deleteAsset(_release, asset) {
+    run("gh", ["api", "-X", "DELETE", `repos/${REPO}/releases/assets/${asset.id}`], { capture: true });
+  },
+  async upload(release, file) {
+    // gh finds drafts by tag; findRelease already made sure there's only one.
+    run("gh", ["release", "upload", release.tag, file, "--repo", REPO], { capture: true });
+  },
+  async download(_release, asset, dest) {
+    const fd = fs.openSync(dest, "w");
+    try {
+      const r = spawnSync("gh", ["api", "-H", "Accept: application/octet-stream", `repos/${REPO}/releases/assets/${asset.id}`], { env, stdio: ["ignore", fd, "pipe"] });
+      if (r.status !== 0) fail(`downloading ${asset.name} failed: ${String(r.stderr).trim()}`);
+    } finally {
+      fs.closeSync(fd);
     }
-    step("Committing and tagging locally");
-    run("git", ["add", "package.json", "package-lock.json"]);
-    run("git", ["commit", "--quiet", "-m", `Release ${tag}`]);
-    run("git", ["tag", "-a", tag, "-m", `Agent PokePets ${version}`]);
-    const manifest = { version, tag, beta, commit: git("rev-parse", "HEAD"), app: facts, artifacts: Object.fromEntries(Object.values(names).map((n) => [n, sha256(path.join(out, n))])) };
-    fs.writeFileSync(path.join(out, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-
-    console.log(`\n✔ Prepared ${tag} in ${path.relative(ROOT, out)}/`);
-    for (const l of sums) console.log(`  ${l}`);
-    console.log(`\nNothing was published. Try the app from the .dmg, then:\n  npm run release -- publish ${version}\nor drop it:\n  npm run release -- abort ${version}`);
-  } catch (err) {
-    // Leave no half-made release: restore the version files; keep dist for inspection.
-    if (dryRun || git("rev-parse", "HEAD") === git("rev-parse", "origin/main")) run("git", ["checkout", "--", "package.json", "package-lock.json"], { allowFail: true });
-    throw err;
-  }
-}
-
-function lastTag() {
-  return run("git", ["describe", "--tags", "--abbrev=0", "--match", "v*"], { capture: true, allowFail: true }) || null;
-}
-
-async function publish(version, { confirm }) {
-  if (!parseVersion(version)) fail("Usage: npm run release -- publish <x.y.z> [--confirm <x.y.z>]");
-  const out = releaseDir(version);
-  const tag = `v${version}`;
-  step("Checking the prepared release");
-  const manifest = JSON.parse(fs.readFileSync(path.join(out, "manifest.json"), "utf8"));
-  if (manifest.version !== version) fail("manifest.json doesn't match the version");
-  requireCleanMain({ upToDate: false });
-  if (git("rev-parse", "HEAD") !== manifest.commit) fail(`HEAD isn't the release commit ${manifest.commit.slice(0, 7)}.`);
-  if (git("rev-list", "-n", "1", tag) !== manifest.commit) fail(`${tag} doesn't point at the release commit.`);
-  run("git", ["fetch", "--quiet", "origin", "main"]);
-  if (git("rev-parse", "HEAD~1") !== git("rev-parse", "origin/main")) fail("origin/main moved since this release was prepared. Abort and prepare again.");
-  if (run("git", ["ls-remote", "--tags", "origin", tag], { capture: true })) fail(`${tag} is already on GitHub.`);
-  for (const [name, sum] of Object.entries(manifest.artifacts)) if (sha256(path.join(out, name)) !== sum) fail(`${name} changed since it was prepared.`);
-  requirePrivateRepo();
-
-  console.log(`\n  ${tag}${manifest.beta ? " (beta, published as a prerelease)" : ""} → ${REPO} (private)`);
-  for (const [name, sum] of Object.entries(manifest.artifacts)) console.log(`  ${sum.slice(0, 16)}…  ${name}`);
-  let answer = confirm;
-  if (answer === undefined) {
-    if (!process.stdin.isTTY) fail("Publishing needs approval: run it in a terminal, or pass --confirm <version>.");
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    answer = (await rl.question(`\nType ${version} to publish: `)).trim();
-    rl.close();
-  }
-  if (answer !== version) fail("Not confirmed; nothing was published.");
-
-  step("Pushing main and the tag");
-  run("git", ["push", "--quiet", "origin", "main", tag]);
-  step("Creating the GitHub release");
-  const files = [...Object.keys(manifest.artifacts), "SHA256SUMS"].map((n) => path.join(out, n));
-  run("gh", ["release", "create", tag, ...files, "--repo", REPO, "--verify-tag", "--title", `Agent PokePets ${version}`, "--notes-file", path.join(out, "NOTES.md"), ...(manifest.beta ? ["--prerelease"] : ["--latest"])]);
-
-  step("Verifying the uploaded files");
-  const dl = fs.mkdtempSync(path.join(os.tmpdir(), "pp-release-"));
-  run("gh", ["release", "download", tag, "--repo", REPO, "--dir", dl]);
-  for (const [name, sum] of Object.entries(manifest.artifacts)) if (sha256(path.join(dl, name)) !== sum) fail(`uploaded ${name} doesn't match its checksum`);
-  fs.rmSync(dl, { recursive: true, force: true });
-  console.log(`\n✔ Published ${tag}: ${run("gh", ["release", "view", tag, "--repo", REPO, "--json", "url", "-q", ".url"], { capture: true })}`);
-}
-
-function abort(version) {
-  if (!parseVersion(version)) fail("Usage: npm run release -- abort <x.y.z>");
-  const tag = `v${version}`;
-  if (run("git", ["ls-remote", "--tags", "origin", tag], { capture: true })) fail(`${tag} is on GitHub already; it can't be aborted locally.`);
-  const head = git("log", "-1", "--format=%s");
-  if (git("tag", "--list", tag)) run("git", ["tag", "-d", tag], { capture: true });
-  if (head === `Release ${tag}`) {
-    run("git", ["fetch", "--quiet", "origin", "main"]);
-    if (git("rev-parse", "HEAD~1") !== git("rev-parse", "origin/main")) fail("The release commit isn't directly on top of origin/main; remove it by hand.");
-    run("git", ["reset", "--keep", "HEAD~1"]); // refuses if it would lose local changes
-  }
-  fs.rmSync(releaseDir(version), { recursive: true, force: true });
-  console.log(`✔ Dropped the unpublished ${tag}.`);
-}
+  },
+  async publishDraft(release, { prerelease }) {
+    run("gh", ["api", "-X", "PATCH", `repos/${REPO}/releases/${release.id}`, "-F", "draft=false", "-F", `prerelease=${prerelease}`, "-f", `make_latest=${prerelease ? "false" : "true"}`], { capture: true });
+  },
+};
 
 // ---------- main ----------
 
@@ -349,12 +261,34 @@ const flag = (name) => {
   const i = rest.indexOf(name);
   return i === -1 ? undefined : rest[i + 1];
 };
+const confirmFlag = flag("--confirm");
+
+async function confirm(question, expected) {
+  if (confirmFlag !== undefined) return confirmFlag === expected;
+  if (!process.stdin.isTTY) fail("Publishing needs approval: run it in a terminal, or pass --confirm <version>.");
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return (await rl.question(question)).trim() === expected;
+  } finally {
+    rl.close();
+  }
+}
+
+// Ctrl-C reaches the running child too; the step then fails and prepare undoes its changes.
+// A second Ctrl-C quits at once, and the next prepare says to run abort.
+process.on("SIGINT", () => {
+  if (interrupted) process.exit(130);
+  interrupted = true;
+  console.error("\nStopping after the current step. Press Ctrl-C again to quit now.");
+});
+
+const ctx = { ...ctxBase, github, install, build, confirm };
 try {
   if (process.platform !== "darwin") fail("Releases are built on macOS.");
-  if (cmd === "prepare") await prepare(arg, { beta: rest.includes("--beta"), dryRun: rest.includes("--dry-run") });
-  else if (cmd === "publish") await publish(arg, { confirm: flag("--confirm") });
-  else if (cmd === "abort") abort(arg);
-  else fail("Usage: npm run release -- prepare <patch|minor|major|x.y.z> [--beta] | publish <x.y.z> | abort <x.y.z>");
+  if (cmd === "prepare") await prepare(ctx, arg, { beta: rest.includes("--beta"), dryRun: rest.includes("--dry-run") });
+  else if (cmd === "publish") await publish(ctx, arg);
+  else if (cmd === "abort") await abort(ctx, arg);
+  else fail("Usage: npm run release -- prepare <patch|minor|major|x.y.z> [--beta] [--dry-run] | publish <x.y.z> [--confirm <x.y.z>] | abort <x.y.z>");
 } catch (err) {
   console.error(`\n✖ ${err.message}`);
   process.exit(1);
