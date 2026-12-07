@@ -22,4 +22,5 @@ contextBridge.exposeInMainWorld("quickChat", {
   onOpen: (fn) => ipcRenderer.on("qc-open", () => fn()),
   onFocus: (fn) => ipcRenderer.on("qc-focus", () => fn()),
   onConnection: (fn) => ipcRenderer.on("qc-connection", (_e, v) => fn(v)),
+  onPlace: (fn) => ipcRenderer.on("qc-place", (_e, v) => fn(v)),
 });

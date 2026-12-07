@@ -59,16 +59,26 @@ function modelOptions(model, { access } = {}) {
   return { effort: effort && describe(effort), others: visible.filter((o) => o !== effort).map(describe) };
 }
 
-/** Projects for the picker: pinned in T3, then recently used here, then the rest by last update. */
+/** T3's "No project" folder: scratch work outside any repository. */
+const isScratch = (p) => p.title === "No project" || /\/\.t3\/scratch\/?$/.test(p.workspaceRoot ?? "");
+/** Stands in for the scratch project when T3 hasn't made one yet; launches with `scratch: true`. */
+const SCRATCH_ID = "scratch";
+
+/**
+ * Projects for the picker: scratch first (Quick Chat's default), then pinned in T3, then
+ * recently used here, then the rest by last update.
+ */
 function sortProjects(projects, recentIds = []) {
   const live = (projects ?? []).filter((p) => p && typeof p.id === "string" && !p.archivedAt && !p.deletedAt);
   const recent = new Map(recentIds.map((id, i) => [id, i]));
-  const group = (p) => (p.pinnedAt ? 0 : recent.has(p.id) ? 1 : 2);
+  const group = (p) => (isScratch(p) ? -1 : p.pinnedAt ? 0 : recent.has(p.id) ? 1 : 2);
   const order = (p) => (p.pinnedAt ? -Date.parse(p.pinnedAt) : recent.has(p.id) ? recent.get(p.id) : -Date.parse(p.updatedAt ?? 0)) || 0;
-  return live
+  const out = live
     .map((p) => ({ p, g: group(p), o: order(p) }))
     .sort((a, b) => a.g - b.g || a.o - b.o || String(a.p.title).localeCompare(String(b.p.title)))
-    .map(({ p }) => ({ id: p.id, title: p.title === "No project" ? "No project (scratch)" : p.title, path: p.workspaceRoot ?? null, pinned: Boolean(p.pinnedAt), recent: recent.has(p.id), defaultModel: p.defaultModelSelection ?? null }));
+    .map(({ p }) => ({ id: p.id, title: isScratch(p) ? "No project" : p.title, path: p.workspaceRoot ?? null, scratch: isScratch(p), pinned: Boolean(p.pinnedAt), recent: recent.has(p.id), defaultModel: p.defaultModelSelection ?? null }));
+  if (!out.some((p) => p.scratch)) out.unshift({ id: SCRATCH_ID, title: "No project", path: null, scratch: true, pinned: false, recent: false, defaultModel: null });
+  return out;
 }
 
 const ACTIVE = new Set(["queued", "preparing", "starting", "running", "waiting"]);
@@ -117,10 +127,12 @@ function buildSubmission({ choice, access, caps, projects, threads, clientReques
   if (prompt.length > MAX_PROMPT_CHARS) invalid(`That's ${prompt.length.toLocaleString()} characters; T3 accepts up to ${MAX_PROMPT_CHARS.toLocaleString()}.`);
   if (!RUNTIME_MODES.includes(access)) invalid(access === "read-only" ? "This T3 sign-in is read only, so it can't send messages. Connect again with Approval required." : "Connect T3 Code in Settings first.");
   if (typeof clientRequestId !== "string" || !/^[\w.:-]{8,256}$/.test(clientRequestId)) invalid("Missing request id.");
-  const project = (projects ?? []).find((p) => p.id === choice.projectId && !p.archivedAt && !p.deletedAt);
+  const project = choice.projectId === SCRATCH_ID ? { id: SCRATCH_ID, title: "No project" } : (projects ?? []).find((p) => p.id === choice.projectId && !p.archivedAt && !p.deletedAt);
   if (!project) invalid("Pick a project.");
+  const where = project.id === SCRATCH_ID ? { scratch: true } : { projectId: project.id };
 
   if (choice.threadId) {
+    if (project.id === SCRATCH_ID) invalid("That thread isn't in this project anymore. Pick it again.");
     const thread = threadChoices(threads, access).find((t) => t.id === choice.threadId);
     if (!thread) invalid("That thread isn't in this project anymore. Pick it again.");
     if (thread.blocked) invalid(`${thread.blocked}.`);
@@ -156,7 +168,7 @@ function buildSubmission({ choice, access, caps, projects, threads, clientReques
   const modelSelection = { instanceId: provider.providerInstanceId, model: model.id, ...(options.length ? { options } : {}) };
   return {
     tool: "t3_thread_launch",
-    args: { projectId: project.id, title: titleFrom(prompt), message: prompt, modelSelection, runtimeMode, interactionMode: "default", clientRequestId },
+    args: { ...where, title: titleFrom(prompt), message: prompt, modelSelection, runtimeMode, interactionMode: "default", clientRequestId },
     summary: { kind: "launch", projectId: project.id, project: project.title, providerInstanceId: provider.providerInstanceId, title: titleFrom(prompt), provider: provider.displayName ?? provider.providerInstanceId, model: model.label ?? model.id, runtimeMode, options },
   };
 }
@@ -172,6 +184,8 @@ module.exports = {
   valueLabel,
   newRequestId,
   QuickChatError,
+  SCRATCH_ID,
+  isScratch,
   RUNTIME_MODES,
   RUNTIME_LABELS,
   MAX_PROMPT_CHARS,

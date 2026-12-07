@@ -80,22 +80,14 @@ const LAYOUT_CHECK = `(() => {
   const win = { w: window.innerWidth, h: window.innerHeight };
   const card = document.querySelector("#card").getBoundingClientRect();
   if (card.right > win.w + 0.5 || card.bottom > win.h + 0.5 || card.left < -0.5 || card.top < -0.5) problems.push("card outside the window");
-  for (const el of document.querySelectorAll(".chip-btn, #send, #summary, .keys, #prompt, #notice:not(.hidden), #error:not(.hidden)")) {
+  for (const el of document.querySelectorAll("#card button, #prompt, .pill, .row, .menu-item, #notice:not(.hidden), #error:not(.hidden)")) {
     const r = el.getBoundingClientRect();
-    if (r.width === 0) continue;
-    if (r.right > card.right + 0.5 || r.left < card.left - 0.5) problems.push((el.id || el.className) + " sticks out of the card");
+    if (r.width === 0 || el.closest(".hidden")) continue;
+    if (r.right > card.right + 0.5 || r.left < card.left - 0.5 || r.bottom > card.bottom + 0.5) problems.push((el.id || el.className) + " sticks out of the card");
   }
-  const s = document.querySelector("#summary");
-  if (s.scrollWidth > s.clientWidth + 1) problems.push("summary clipped");
-  const k = document.querySelector(".keys").getBoundingClientRect();
-  if (s.getBoundingClientRect().right > k.left + 1) problems.push("summary runs under the key hints");
-  const menu = document.querySelector("#menu:not(.hidden)");
-  if (menu) {
-    const m = menu.getBoundingClientRect();
-    if (m.right > win.w + 0.5 || m.top < -0.5) problems.push("menu outside the window");
-    for (const row of menu.querySelectorAll(".menu-item")) if (row.getBoundingClientRect().right > m.right + 0.5) problems.push("menu row sticks out");
-  }
-  return { problems, summary: s.innerText, chips: [...document.querySelectorAll(".chip-btn")].map((b) => b.innerText.replace(/\\s+/g, " ").replace(/ ▾$/, "")) };
+  const bar = document.querySelector(".bar").getBoundingClientRect();
+  if (bar.height > 30) problems.push("the bottom bar wrapped");
+  return { problems, model: document.querySelector("#model .v").textContent, pills: [...document.querySelectorAll("#dest .pill .t")].map((e) => e.textContent), rows: [...document.querySelectorAll("#advanced .row")].map((r) => r.innerText.replace(/\\s+/g, " ")), side: document.querySelector("#root").dataset.side, card: Math.round(card.width) + "×" + Math.round(card.height) };
 })()`;
 
 let failed = 0;
@@ -107,65 +99,84 @@ try {
   await panel.evaluate("window.pokepets.t3Connect()");
   await panel.evaluate("window.pokepets.debugQuickChat('open')");
   const qc = await page(port, "quickchat.html");
-  await until(() => qc.evaluate("document.querySelectorAll('.chip-btn').length >= 5"), "composer ready");
+  await until(() => qc.evaluate("document.querySelector('#model .v').textContent.length > 0 && !document.querySelector('#model').classList.contains('hidden')"), "composer ready");
   fs.mkdirSync(OUT, { recursive: true });
 
   const keyDown = async (code, meta = false) => {
-    const k = { Digit1: ["1", 49], Digit2: ["2", 50], Digit3: ["3", 51], Escape: ["Escape", 27], ArrowDown: ["ArrowDown", 40] }[code];
+    const k = { Digit1: ["1", 49], Digit2: ["2", 50], Digit3: ["3", 51], Digit5: ["5", 53], Comma: [",", 188], Escape: ["Escape", 27], ArrowDown: ["ArrowDown", 40], Enter: ["Enter", 13] }[code];
     for (const type of ["rawKeyDown", "keyUp"]) await qc.send("Input.dispatchKeyEvent", { type, key: k[0], code, windowsVirtualKeyCode: k[1], modifiers: meta ? 4 : 0 });
   };
+  const menuReady = () => until(() => qc.evaluate("Boolean(document.querySelector('.menu-item.active'))"), "menu");
   const openMenu = async (digit) => {
     await keyDown(digit, true);
-    await until(() => qc.evaluate("Boolean(document.querySelector('.menu-item.active'))"), `menu ${digit}`);
+    await menuReady();
     await sleep(150);
   };
   const closeMenu = async () => {
     await keyDown("Escape");
     await until(() => qc.evaluate("document.querySelector('#menu').classList.contains('hidden')"), "menu closed");
   };
+  const pickRow = async (digit, text) => {
+    await openMenu(digit);
+    await qc.evaluate(`[...document.querySelectorAll('.menu-item')].find((r) => r.innerText.includes(${JSON.stringify(text)}))?.click()`);
+    await until(() => qc.evaluate("document.querySelector('#menu').classList.contains('hidden')"), "picked");
+  };
+  const setText = (t) => qc.evaluate(`(() => { const p = document.querySelector('#prompt'); p.value = ${JSON.stringify(t)}; p.dispatchEvent(new Event('input')); return true; })()`);
   const capture = async (name) => {
-    await sleep(200); // let the window resize settle
+    await sleep(250); // let the window resize and placement settle
     const layout = await qc.evaluate(LAYOUT_CHECK);
     const { result } = await qc.send("Page.captureScreenshot", { format: "png" });
     fs.writeFileSync(path.join(OUT, `${name}.png`), Buffer.from(result.data, "base64"));
     const ok = layout.problems.length === 0;
     if (!ok) failed++;
-    console.log(`${ok ? "✔" : "✖"} ${name}${ok ? "" : `: ${layout.problems.join("; ")}`}\n    chips: ${layout.chips.join(" | ")}\n    summary: ${layout.summary}`);
+    console.log(`${ok ? "✔" : "✖"} ${name} (${layout.card}, ${layout.side})${ok ? "" : `: ${layout.problems.join("; ")}`}\n    model: ${layout.model} | pills: ${layout.pills.join(" | ") || "none"}${layout.rows.length ? ` | rows: ${layout.rows.join(" | ")}` : ""}`);
   };
+  const geo = () => panel.evaluate("window.pokepets.debugQuickChat('geometry')");
+  const wa = (await geo()).workArea;
+  // Pet near the bottom with cards above: the composer goes under the pet.
+  await panel.evaluate(`window.pokepets.debugQuickChat('place-pet', { x: ${wa.x + wa.width / 2}, y: ${wa.y + wa.height * 0.8} })`);
 
   for (const scheme of ["light", "dark"]) {
     await qc.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
-    // Auto-accept edits: the longest mode label this sign-in allows.
-    await qc.evaluate("(async () => { document.querySelector('.chip-btn[data-kind=mode]').click(); })()");
-    await until(() => qc.evaluate("Boolean(document.querySelector('.menu-item.active'))"), "mode menu");
-    await qc.evaluate("[...document.querySelectorAll('.menu-item')].find((r) => r.innerText.includes('Auto-accept'))?.click()");
-    await until(() => qc.evaluate("document.querySelector('.chip-btn[data-kind=mode]').innerText.includes('Auto-accept')"), "mode set");
-    await qc.send("Input.insertText", { text: "" });
-    await qc.evaluate(`(() => { const p = document.querySelector('#prompt'); p.value = ${JSON.stringify("Please look into why the nightly export job sometimes writes duplicate rows, and propose a fix with tests.\nKeep the change small.")}; p.dispatchEvent(new Event('input')); return true; })()`);
-    await capture(`${scheme}-1-new-thread-long-names`);
-    await openMenu("Digit1");
-    await capture(`${scheme}-2-project-menu`);
-    await closeMenu();
+    await setText("");
+    await capture(`${scheme}-1-collapsed-empty`);
+    await setText("Please look into why the nightly export job sometimes writes duplicate rows, and propose a fix with tests. Keep the change small.");
+    await capture(`${scheme}-2-collapsed-long-text`);
     await openMenu("Digit3");
     await capture(`${scheme}-3-model-menu`);
     await closeMenu();
-    await openMenu("Digit2");
-    await keyDown("ArrowDown");
-    await sleep(100);
-    await capture(`${scheme}-4-thread-menu`);
-    await qc.evaluate("[...document.querySelectorAll('.menu-item')].find((r) => r.innerText.includes('Investigate'))?.click()");
-    await until(() => qc.evaluate("document.querySelector('#summary').innerText.includes('Queues')"), "thread picked");
-    await capture(`${scheme}-5-existing-thread`);
-    await openMenu("Digit2");
-    await qc.evaluate("[...document.querySelectorAll('.menu-item')][0]?.click()");
-    await until(() => qc.evaluate("document.querySelector('#summary').innerText.startsWith('New thread')"), "back to new thread");
+    await keyDown("Comma", true);
+    await until(() => qc.evaluate("!document.querySelector('#advanced').classList.contains('hidden')"), "expanded");
+    await capture(`${scheme}-4-expanded-defaults`);
+    await pickRow("Digit1", "Customer Onboarding");
+    await pickRow("Digit5", "Auto-accept");
+    await capture(`${scheme}-5-expanded-long-project-and-mode`);
+    await keyDown("Comma", true);
+    await capture(`${scheme}-6-collapsed-with-pills`);
+    await pickRow("Digit2", "Investigate");
+    await keyDown("Comma", true);
+    await capture(`${scheme}-7-existing-thread`);
+    // Back to the defaults for the next scheme.
+    await qc.evaluate("[...document.querySelectorAll('#dest .pill button')].reverse().forEach((b) => b.click())");
+    await qc.evaluate("[...document.querySelectorAll('#dest .pill button')].forEach((b) => b.click())");
+    await setText("");
   }
+
+  // Where it goes: bottom corner (beside the pet), and the top (cards below the pet).
+  await qc.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
+  await setText("Where am I?");
+  for (const [name, fx, fy] of [["bottom-right", 1, 1], ["bottom-left", 0, 1], ["top-middle", 0.5, 0.1]]) {
+    await panel.evaluate(`window.pokepets.debugQuickChat('place-pet', { x: ${wa.x + wa.width * fx}, y: ${wa.y + wa.height * fy} })`);
+    await capture(`light-8-placed-${name}`);
+  }
+  await setText("");
+
   // Signed out, for the notice layout.
   await panel.evaluate("window.pokepets.t3Disconnect()");
   await until(() => qc.evaluate("document.querySelector('#notice').innerText.includes('Connect')"), "signed-out notice");
   for (const scheme of ["light", "dark"]) {
     await qc.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
-    await capture(`${scheme}-6-signed-out`);
+    await capture(`${scheme}-9-signed-out`);
   }
   qc.close();
   panel.close();

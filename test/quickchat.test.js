@@ -60,10 +60,21 @@ const build = (choice, extra = {}) => m.buildSubmission({ choice, access: "appro
 
 // ---------- what the composer offers ----------
 
-test("projects: pinned, then recently used, then by last update; archived left out", () => {
+test("projects: scratch first, then pinned, recently used, by last update; archived left out", () => {
   const order = m.sortProjects(PROJECTS, ["p-old"]).map((p) => p.id);
-  assert.deepEqual(order, ["p-pin", "p-old", "p-new", "p-scratch"]);
-  assert.equal(m.sortProjects(PROJECTS).find((p) => p.id === "p-scratch").title, "No project (scratch)");
+  assert.deepEqual(order, ["p-scratch", "p-pin", "p-old", "p-new"]);
+  const scratch = m.sortProjects(PROJECTS)[0];
+  assert.deepEqual([scratch.title, scratch.scratch], ["No project", true]);
+  // Without a scratch project in T3 yet, a stand-in launches with scratch: true.
+  const none = m.sortProjects(PROJECTS.filter((p) => p.id !== "p-scratch"));
+  assert.deepEqual([none[0].id, none[0].scratch], [m.SCRATCH_ID, true]);
+});
+
+test("a new scratch thread launches with scratch: true and no projectId", () => {
+  const r = build({ prompt: "hi", projectId: m.SCRATCH_ID, providerInstanceId: "codex", model: "gpt-6.2-sol", runtimeMode: "approval-required" });
+  assert.equal(r.args.scratch, true);
+  assert.equal("projectId" in r.args, false);
+  assert.throws(() => build({ prompt: "hi", projectId: m.SCRATCH_ID, threadId: "t-idle" }), /isn't in this project/);
 });
 
 test("providers: only ones that can start a thread now, with models", () => {
@@ -202,7 +213,7 @@ test("load shows projects, usable providers and modes within the grant, and neve
   try {
     const v = await s.qc.load();
     assert.equal(v.ready, true);
-    assert.deepEqual(v.projects.map((p) => p.id), ["p-pin", "p-new", "p-old", "p-scratch"]);
+    assert.deepEqual(v.projects.map((p) => p.id), ["p-scratch", "p-pin", "p-new", "p-old"]);
     assert.deepEqual(v.providers.map((p) => p.id), ["claudeAgent", "codex", "kiro_cli"]);
     assert.deepEqual(v.providers[0].runtimeModes.map((x) => x.value), ["approval-required"]);
     assert.equal(JSON.stringify(v).includes("tok_"), false);

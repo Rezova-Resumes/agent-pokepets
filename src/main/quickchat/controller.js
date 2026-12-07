@@ -68,6 +68,7 @@ class QuickChat {
   /** Threads in a project, for the thread picker. */
   async threads(projectId, { refresh = false } = {}) {
     if (typeof projectId !== "string" || !projectId) throw new model.QuickChatError("Pick a project.");
+    if (projectId === model.SCRATCH_ID) return [];
     const list = await this.connection.threads({ projectId, refresh });
     return model.threadChoices(list, this.connection.view().access);
   }
@@ -120,7 +121,7 @@ class QuickChat {
       const [projects, caps, threads] = await Promise.all([
         this.connection.projects(),
         this.connection.capabilities(),
-        choice?.threadId ? this.connection.threads({ projectId: choice.projectId }) : null,
+        choice?.threadId && choice.projectId !== model.SCRATCH_ID ? this.connection.threads({ projectId: choice.projectId }) : null,
       ]);
       const clientRequestId = this.#requestIdFor(fp);
       const { tool, args, summary } = model.buildSubmission({ choice, access, caps, projects: projects?.projects, threads, clientRequestId });
@@ -138,7 +139,7 @@ class QuickChat {
       this.draft = "";
       this.remember({ ...choice, options: choice.threadId ? undefined : choice.options });
       const m = this.#memory();
-      this.memory.set({ ...m, recentProjects: [summary.projectId, ...m.recentProjects.filter((id) => id !== summary.projectId)].slice(0, RECENT_PROJECTS) });
+      if (summary.projectId !== model.SCRATCH_ID) this.memory.set({ ...m, recentProjects: [summary.projectId, ...m.recentProjects.filter((id) => id !== summary.projectId)].slice(0, RECENT_PROJECTS) });
       this.connection.cache.delete(`threads:${summary.projectId}`);
       this.onSent({ summary, result });
       return { ok: true, summary, result: { threadId: result?.threadId ?? summary.threadId, delivery: result?.delivery ?? null } };

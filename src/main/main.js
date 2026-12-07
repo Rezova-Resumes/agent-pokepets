@@ -424,6 +424,21 @@ function petRect() {
   return { x: x + petX - stage / 2, y: top, width: stage, height: stage };
 }
 
+/** The pet and the area its cards may use, for placing the Quick Chat composer. */
+function composerAnchor() {
+  const pet = petRect();
+  if (!pet) return null;
+  const [x, y] = petWin.getPosition();
+  const { bounds, placement } = petLayout;
+  const cards =
+    settings().tray === "off"
+      ? null
+      : placement === "above"
+        ? { x, y, width: bounds.width, height: pet.y - y }
+        : { x, y: pet.y + pet.height, width: bounds.width, height: y + bounds.height - (pet.y + pet.height) };
+  return { pet, cards };
+}
+
 function applyPetLayout(anchor = settings().petAnchor) {
   return swapPetLayout(computePetLayout(anchor));
 }
@@ -443,6 +458,7 @@ function swapPetLayout(layout) {
   if (same) {
     if (x !== layout.bounds.x || y !== layout.bounds.y) petWin.setBounds(layout.bounds);
     petWin.webContents.send("pet-layout", layout);
+    composer?.reposition();
     return layout;
   }
   pendingSwap = layout;
@@ -457,6 +473,7 @@ function finishSwap(layout) {
   pendingSwap = null;
   petWin.setBounds(layout.bounds);
   petWin.webContents.send("pet-layout-shown");
+  composer?.reposition();
 }
 
 const webPrefs = () => ({
@@ -588,6 +605,12 @@ function setPetVisible(visible) {
 }
 
 // ---------- Quick Chat ----------
+
+/** Option+Space: opens Quick Chat, or closes it like Escape (draft kept, focus given back). */
+function toggleQuickChat() {
+  if (composer.isVisible() && !composer.opening) return composer.hide({ restoreFocus: true });
+  return openQuickChat();
+}
 
 function openQuickChat() {
   if (!settings().petVisible) setPetVisible(true);
@@ -785,9 +808,22 @@ function registerIpc() {
   handle("t3-cancel-connect", () => t3Connection.cancelConnect());
   // POKEPETS_DEBUG only, never in the installed profile: lets scripts/verify-keychain.mjs check
   // that profiles can't decrypt each other's data with the real Keychain.
-  handle("debug-quick-chat", (op) => {
+  handle("debug-quick-chat", (op, arg) => {
     if (!DEBUG || PROFILE.kind === "prod") throw new Error("debug only");
     if (op === "open") return openQuickChat();
+    if (op === "toggle") return toggleQuickChat();
+    if (op === "place-pet") {
+      // Moves the pet (and so the composer) for placement tests: arg is { x, y, size }.
+      const { x, y, size } = arg ?? {};
+      if (size && size !== settings().petSize) applySettings({ petSize: size });
+      applyPetLayout({ x: Number(x), y: Number(y) });
+      return new Promise((r) => setTimeout(r, 150)).then(() => composer.reposition());
+    }
+    if (op === "geometry") {
+      const anchor = composerAnchor();
+      const b = composer.win?.getBounds() ?? null;
+      return { composer: b, side: composer.side, pet: anchor?.pet ?? null, cards: anchor?.cards ?? null, workArea: anchor ? screen.getDisplayMatching(anchor.pet).workArea : null };
+    }
     if (op === "open-many") return Promise.all([openQuickChat(), openQuickChat(), openQuickChat()]).then(() => BrowserWindow.getAllWindows().filter((w) => w.webContents.getURL().endsWith("/quickchat.html")).length);
     return { visible: composer.isVisible(), draft: quickChat.draft, pending: [...quickChatPending.keys()] };
   });
@@ -1084,7 +1120,7 @@ app.whenReady().then(async () => {
     app,
     preload: path.join(__dirname, "quickchat-preload.js"),
     html: path.join(RENDERER, "quickchat.html"),
-    anchor: () => (settings().petVisible ? petRect() : null),
+    anchor: () => (settings().petVisible ? composerAnchor() : null),
     ownBundleIds: ["com.osirispatience.agent-pokepets", "com.github.Electron"],
     headless: HEADLESS,
   });
@@ -1100,7 +1136,7 @@ app.whenReady().then(async () => {
     globalShortcut,
     dev: DEV,
     onChange: broadcast,
-    handlers: { togglePet: () => setPetVisible(!settings().petVisible), quickChat: openQuickChat },
+    handlers: { togglePet: () => setPetVisible(!settings().petVisible), quickChat: toggleQuickChat },
   });
   // A shortcut added by an update starts on its fallback if a running app uses its default
   // (Quick Chat: ⌃⌥Q instead of ⌥Space when ChatGPT, Codex or Raycast is running).

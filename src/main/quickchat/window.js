@@ -7,10 +7,12 @@
 // that was in front before.
 
 const focus = require("./focus");
+const { placeComposer } = require("./placement");
 
-const WIDTH = 600;
-const MIN_HEIGHT = 132;
-const MAX_HEIGHT = 560;
+// The card is 360 wide; the window adds a 12-point transparent margin for its shadow and pointer.
+const WIDTH = 384;
+const MIN_HEIGHT = 80;
+const MAX_HEIGHT = 520;
 const CLOSE_AFTER_HIDDEN_MS = 10 * 60 * 1000;
 
 class ComposerWindow {
@@ -21,7 +23,8 @@ class ComposerWindow {
    * @param {import("electron").App} o.app
    * @param {string} o.preload
    * @param {string} o.html
-   * @param {() => ({x,y,width,height}|null)} o.anchor   Where the pet is.
+   * @param {() => ({ pet: {x,y,width,height}, cards: {x,y,width,height}|null }|null)} o.anchor
+   *   Where the pet and its agent cards are, or null when the pet is hidden.
    * @param {string[]} o.ownBundleIds
    * @param {(win) => void} [o.onCreate]
    */
@@ -30,7 +33,8 @@ class ComposerWindow {
     this.win = null;
     this.previousApp = null;
     this.closeTimer = null;
-    this.height = 180;
+    this.height = 120;
+    this.side = null;
     this.opening = null; // the show() in progress, so repeated presses share it
   }
 
@@ -83,24 +87,34 @@ class ComposerWindow {
     return win;
   }
 
-  #place() {
+  /** Puts it next to the pet (see placement.js) and tells the page which side it's on. */
+  #place({ keepSide = false } = {}) {
     const anchor = this.anchor();
     const { width, height } = this.win.getBounds();
-    const display = anchor ? this.screen.getDisplayMatching(anchor) : this.screen.getDisplayNearestPoint(this.screen.getCursorScreenPoint());
-    const a = display.workArea;
     let x;
     let y;
-    if (anchor) {
-      // Beside the pet, bottom-aligned with it, so its cards stay in view.
-      x = anchor.x - width - 14 >= a.x ? anchor.x - width - 14 : anchor.x + anchor.width + 14;
-      y = anchor.y + anchor.height - height;
+    let side = "center";
+    let pointer = null;
+    if (anchor?.pet) {
+      const a = this.screen.getDisplayMatching(anchor.pet).workArea;
+      const p = placeComposer({ pet: anchor.pet, cards: anchor.cards, workArea: a, size: { width, height }, prefer: keepSide ? this.side : undefined });
+      ({ x, y, side, pointer } = p);
     } else {
-      x = a.x + (a.width - width) / 2;
-      y = a.y + a.height * 0.28;
+      const a = this.screen.getDisplayNearestPoint(this.screen.getCursorScreenPoint()).workArea;
+      x = Math.round(a.x + (a.width - width) / 2);
+      y = Math.round(a.y + a.height * 0.28);
     }
-    x = Math.round(Math.min(Math.max(x, a.x + 8), a.x + a.width - width - 8));
-    y = Math.round(Math.min(Math.max(y, a.y + 8), a.y + a.height - height - 8));
-    this.win.setPosition(x, y);
+    this.win.setBounds({ x, y, width, height });
+    if (side !== this.side || pointer !== this.pointer) {
+      this.side = side;
+      this.pointer = pointer;
+      this.win.webContents.send("qc-place", { side, pointer });
+    }
+  }
+
+  /** Follows the pet when it moves while the composer is open, choosing the best side again. */
+  reposition() {
+    if (this.isVisible()) this.#place();
   }
 
   /**
@@ -154,16 +168,15 @@ class ComposerWindow {
     this.closeTimer.unref?.();
   }
 
-  /** Fits the window to its content, keeping the bottom edge in place. */
+  /** Fits the window to its content and places it again, staying on the same side if it fits. */
   resize(height) {
     if (!this.win || this.win.isDestroyed()) return;
     const h = Math.round(Math.min(Math.max(Number(height) || MIN_HEIGHT, MIN_HEIGHT), MAX_HEIGHT));
     if (h === this.height && this.win.getBounds().height === h) return;
     this.height = h;
     const b = this.win.getBounds();
-    const a = this.screen.getDisplayMatching(b).workArea;
-    const y = Math.max(a.y + 8, b.y + b.height - h);
-    this.win.setBounds({ x: b.x, y, width: WIDTH, height: h });
+    this.win.setBounds({ ...b, width: WIDTH, height: h });
+    this.#place({ keepSide: true });
   }
 
   close() {

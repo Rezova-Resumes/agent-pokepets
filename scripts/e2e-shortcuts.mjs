@@ -480,9 +480,9 @@ const qcPanel = new Renderer(port);
 await qcPanel.connect();
 let composerPage = null;
 
-const KEYS = { Enter: 13, Escape: 27, ArrowDown: 40, ArrowUp: 38, Digit2: 50, Digit3: 51 };
+const KEYS = { Enter: 13, Escape: 27, ArrowDown: 40, ArrowUp: 38, Digit1: 49, Digit2: 50, Digit3: 51, Comma: 188 };
 async function key(page, code, { meta = false, shift = false } = {}) {
-  const k = code.startsWith("Digit") ? code.slice(5) : code;
+  const k = code.startsWith("Digit") ? code.slice(5) : code === "Comma" ? "," : code;
   const base = { key: k, code, windowsVirtualKeyCode: KEYS[code], nativeVirtualKeyCode: KEYS[code], modifiers: (meta ? 4 : 0) | (shift ? 8 : 0) };
   await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...base });
   await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
@@ -504,7 +504,10 @@ async function shot(name) {
   fs.mkdirSync(process.env.E2E_SHOTS, { recursive: true });
   fs.writeFileSync(path.join(process.env.E2E_SHOTS, `${name}.png`), Buffer.from(data, "base64"));
 }
-const chips = () => composerPage.eval("[...document.querySelectorAll('.chip-btn')].map((b) => b.innerText.replace(/\\s*▾$/, '').replace(/\\s+/g, ' '))");
+const modelText = () => composerPage.eval("document.querySelector('#model .v').textContent");
+const pills = () => composerPage.eval("[...document.querySelectorAll('#dest .pill .t')].map((e) => e.textContent)");
+const rows = () => composerPage.eval("[...document.querySelectorAll('#advanced .row')].map((r) => r.querySelector('.k').textContent + ': ' + r.querySelector('.v').textContent)");
+const menuOpen = () => until(() => composerPage.eval("Boolean(document.querySelector('.menu-item.active'))"), "menu open with its items");
 
 await check("pressing Option+Space repeatedly while it opens makes one composer", async () => {
   eq(await qcPanel.eval("window.pokepets.debugQuickChat('open-many')"), 1, "composer windows");
@@ -542,43 +545,61 @@ await check("Escape hides it and keeps the draft in memory", async () => {
   await escapeComposer();
 });
 
-await check("after connecting, it shows the project, model, thinking effort and approval mode", async () => {
+await check("after connecting, it's compact: text box, model and send; no project or thread shown by default", async () => {
   await qcPanel.eval("window.pokepets.t3Connect()");
   eq((await qcPanel.eval("window.pokepets.state()")).t3Connection.access, "approval-required", "access");
   await openComposer();
-  await until(async () => (await chips()).length >= 4, "chips");
-  eq(await chips(), ["Demo", "New thread", "Claude Opus 5.5", "Thinking Medium", "Approval required"], "chips");
-  const summary = await composerPage.eval("document.querySelector('#summary').innerText");
-  if (!/New thread in Demo · Claude Opus 5\.5 · Medium · Approval required/.test(summary)) throw new Error(`summary: ${summary}`);
-  // The whole summary, mode included, is visible: not clipped or covered.
-  const fits = await composerPage.eval("(() => { const s = document.querySelector('#summary'); const k = document.querySelector('.keys').getBoundingClientRect(); const r = s.getBoundingClientRect(); return s.scrollWidth <= s.clientWidth + 1 && r.right <= k.left + 1; })()");
-  eq(fits, true, "summary fits");
+  await until(async () => (await modelText()) === "Claude Opus 5.5", "model");
+  eq(await composerPage.eval("document.querySelector('#prompt').placeholder"), "Ask anything…", "placeholder");
+  eq(await pills(), [], "no destination pills by default");
+  eq(await composerPage.eval("document.querySelector('#advanced').classList.contains('hidden')"), true, "options collapsed");
+  eq(await composerPage.eval("document.querySelector('#attach').disabled"), true, "attachments placeholder");
+  eq(await composerPage.eval("Math.round(document.querySelector('#card').getBoundingClientRect().width)"), 360, "card width");
   await shot("2-ready");
+});
+
+await check("⌘, shows project, thread, thinking and mode; defaults are No project, New thread, Approval required", async () => {
+  await key(composerPage, "Comma", { meta: true });
+  await until(async () => (await rows()).length >= 4, "options rows");
+  eq(await rows(), ["Project: No project", "Thread: New thread", "Thinking: Medium", "Mode: Approval required"], "rows");
+  await shot("3-expanded");
+  await key(composerPage, "Comma", { meta: true });
+  await until(() => composerPage.eval("document.querySelector('#advanced').classList.contains('hidden')"), "collapsed again");
 });
 
 await check("keyboard: ⌘3 opens the model picker, arrows move, Enter picks, Escape closes only the menu", async () => {
   await key(composerPage, "Digit3", { meta: true });
-  await until(() => composerPage.eval("Boolean(document.querySelector('.menu-item.active'))"), "menu open with its items");
+  await menuOpen();
   await key(composerPage, "ArrowDown");
   await new Promise((r) => setTimeout(r, 150));
-  await shot("3-model-menu");
+  await shot("4-model-menu");
   await key(composerPage, "Enter");
-  await until(async () => (await chips())[2] === "Claude Haiku 5.5", "model changed");
-  eq((await chips()).length, 4, "no thinking chip for a model without effort");
+  await until(async () => (await modelText()) === "Claude Haiku 5.5", "model changed");
   eq(await composerPage.eval("document.activeElement?.id"), "prompt", "focus back in the text box");
   await key(composerPage, "Digit3", { meta: true });
-  await until(() => composerPage.eval("Boolean(document.querySelector('.menu-item.active'))"), "menu open again with its items");
+  await menuOpen();
   await key(composerPage, "ArrowUp");
   await key(composerPage, "Enter");
-  await until(async () => (await chips())[2] === "Claude Opus 5.5", "model back");
+  await until(async () => (await modelText()) === "Claude Opus 5.5", "model back");
   await key(composerPage, "Digit3", { meta: true });
-  await until(() => composerPage.eval("Boolean(document.querySelector('.menu-item.active'))"), "menu open a third time");
+  await menuOpen();
   await key(composerPage, "Escape");
   await until(() => composerPage.eval("document.querySelector('#menu').classList.contains('hidden')"), "menu closed");
   eq((await qcState()).visible, true, "composer still open");
 });
 
-await check("Enter sends one launch, even when pressed twice; the pet shows a working card", async () => {
+await check("Option+Space toggles: closes like Escape (draft kept), and opens again", async () => {
+  await typeText("Toggle draft");
+  await qcPanel.eval("window.pokepets.debugQuickChat('toggle')");
+  await until(async () => !(await qcState()).visible, "closed by the shortcut");
+  eq((await qcState()).draft, "Toggle draft", "draft kept");
+  await qcPanel.eval("window.pokepets.debugQuickChat('toggle')");
+  await until(async () => (await qcState()).visible, "opened by the shortcut");
+  await until(async () => (await composerPage.eval("document.querySelector('#prompt').value")) === "Toggle draft", "draft shown");
+  await clearText();
+});
+
+await check("Enter sends one launch to a new scratch thread, even when pressed twice; the pet shows a working card", async () => {
   await typeText("Write the release notes");
   await key(composerPage, "Enter");
   await key(composerPage, "Enter");
@@ -586,26 +607,61 @@ await check("Enter sends one launch, even when pressed twice; the pet shows a wo
   await until(async () => !(await qcState()).visible, "composer closed after sending");
   eq(qcCalls("t3_thread_launch").length, 1, "launch calls");
   const a = qcCalls("t3_thread_launch")[0].arguments;
-  eq([a.projectId, a.message, a.modelSelection.instanceId, a.modelSelection.model, a.runtimeMode, a.interactionMode], ["p1", "Write the release notes", "claudeAgent", "claude-opus-5-5", "approval-required", "default"], "launch arguments");
+  eq([a.scratch, a.projectId, a.message, a.modelSelection.instanceId, a.modelSelection.model, a.runtimeMode, a.interactionMode], [true, undefined, "Write the release notes", "claudeAgent", "claude-opus-5-5", "approval-required", "default"], "launch arguments");
   if (!/^pokepets-qc-/.test(a.clientRequestId)) throw new Error(`request id ${a.clientRequestId}`);
   const card = (await qcPanel.eval("window.pokepets.state()")).sessions.find((x) => x.id === "t3:launched-1");
   eq([card?.status, card?.detail], ["working", "Sending…"], "card");
 });
 
-await check("an existing running thread gets the message queued, never steered", async () => {
+await check("another project and a running thread show as pills; the message is queued, never steered", async () => {
   await openComposer();
+  await key(composerPage, "Digit1", { meta: true });
+  await menuOpen();
+  await key(composerPage, "ArrowDown");
+  await key(composerPage, "Enter");
+  await until(async () => (await pills()).includes("Demo"), "project pill");
   await key(composerPage, "Digit2", { meta: true });
   await until(() => composerPage.eval("document.querySelectorAll('.menu-item').length >= 2 && Boolean(document.querySelector('.menu-item.active'))"), "thread list");
   await key(composerPage, "ArrowDown");
   await key(composerPage, "Enter");
-  await until(async () => (await chips())[1] === "Busy thread", "thread picked");
-  const summary = await composerPage.eval("document.querySelector('#summary').innerText");
-  if (!/Queues after its current turn in Busy thread/.test(summary)) throw new Error(`summary: ${summary}`);
+  await until(async () => (await pills()).length === 2, "thread pill");
+  eq(await pills(), ["Demo", "Queue in “Busy thread”"], "pills");
+  eq(await composerPage.eval("!document.querySelector('#more-dot').classList.contains('hidden')"), true, "options button marked");
   await typeText("Also update the changelog");
-  await shot("4-existing-thread");
+  await shot("5-existing-thread");
   await key(composerPage, "Enter");
   await until(() => qcCalls("t3_thread_send").length === 1, "send");
   eq(qcCalls("t3_thread_send")[0].arguments.mode, "queue", "mode");
+});
+
+await check("a fresh Quick Chat goes back to No project and a new thread", async () => {
+  await until(async () => !(await qcState()).visible, "closed after sending");
+  await openComposer();
+  await until(async () => (await modelText()) === "Claude Opus 5.5", "loaded");
+  eq(await pills(), [], "no pills");
+});
+
+await check("placement: next to the pet at every edge and pet size, inside the screen, never over the cards", async () => {
+  const geo = await qcPanel.eval("window.pokepets.debugQuickChat('geometry')");
+  const a = geo.workArea;
+  const overlap = (r, b) => b && r.x < b.x + b.width && b.x < r.x + r.width && r.y < b.y + b.height && b.y < r.y + r.height;
+  const spots = [];
+  for (const fx of [0, 0.5, 1]) for (const fy of [0.05, 0.5, 0.8, 1]) spots.push({ x: a.x + a.width * fx, y: a.y + a.height * fy });
+  const sides = new Set();
+  for (const size of ["small", "medium", "large"]) {
+    for (const spot of spots) {
+      await qcPanel.eval(`window.pokepets.debugQuickChat('place-pet', ${JSON.stringify({ ...spot, size })})`);
+      const g = await qcPanel.eval("window.pokepets.debugQuickChat('geometry')");
+      const c = g.composer;
+      const where = `${size} pet at (${Math.round(spot.x)},${Math.round(spot.y)}) → ${g.side}`;
+      if (c.x < a.x || c.y < a.y || c.x + c.width > a.x + a.width || c.y + c.height > a.y + a.height) throw new Error(`${where}: outside the screen ${JSON.stringify(c)}`);
+      if (overlap(c, g.cards)) throw new Error(`${where}: covers the cards`);
+      if (overlap(c, g.pet)) throw new Error(`${where}: covers the pet`);
+      sides.add(g.side);
+    }
+  }
+  if (!sides.has("below") || sides.size < 2) throw new Error(`sides used: ${[...sides]}`);
+  await qcPanel.eval("window.pokepets.setSettings({ petSize: 'medium' })");
 });
 
 await check("Quick Chat is listed in Settings with ⌥Space, off in development builds", async () => {
