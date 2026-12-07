@@ -47,6 +47,58 @@ test("hook install keeps other hooks, adds ours once, optionally removes AgentPe
   assert.deepEqual(stripHandlers(undefined, () => true), {});
 });
 
+function hookConfigFixture(t) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-hook-config-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const claude = path.join(home, ".claude", "settings.json");
+  const codex = path.join(home, ".codex", "hooks.json");
+  const other = { type: "command", command: "./other-hook.sh" };
+  const agentPet = { type: "command", command: '"/Applications/AgentPet.app/Contents/MacOS/agentpet" hook' };
+  const original = JSON.stringify({ hooks: { Stop: [{ hooks: [agentPet, other] }] } });
+  for (const file of [claude, codex]) {
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, original);
+  }
+  const install = (...flags) => execFileSync(process.execPath, [path.join(__dirname, "../src/main/hooks-install.js"), "install", ...flags], {
+    encoding: "utf8",
+    env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: path.dirname(claude) },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  return { home, claude, codex, other, agentPet, original, install };
+}
+
+test("hook CLI preserves AgentPet in both configs by default and replaces it only with the explicit flag", (t) => {
+  const { claude, codex, other, agentPet, original, install } = hookConfigFixture(t);
+  const status = JSON.parse(install());
+  assert.ok(status.claude.installed && status.claude.agentPet);
+  assert.ok(status.codex.installed && status.codex.agentPet);
+  for (const file of [claude, codex]) {
+    const config = JSON.parse(fs.readFileSync(file));
+    assert.deepEqual(config.hooks.Stop[0].hooks, [agentPet, other]);
+    const backup = fs.readdirSync(path.dirname(file)).find((name) => name.startsWith(`${path.basename(file)}.pokepets-backup-`));
+    assert.equal(fs.readFileSync(path.join(path.dirname(file), backup), "utf8"), original);
+  }
+  const replaced = JSON.parse(install("--remove-agentpet"));
+  assert.ok(replaced.claude.installed && !replaced.claude.agentPet);
+  assert.ok(replaced.codex.installed && !replaced.codex.agentPet);
+  for (const file of [claude, codex]) {
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)).hooks.Stop[0].hooks, [other]);
+  }
+});
+
+test("hook install reports an invalid Codex config before editing Claude or creating hook files", (t) => {
+  const { home, claude, codex, original, install } = hookConfigFixture(t);
+  for (const invalid of ["{", "[]", '{"hooks":{"Stop":"invalid"}}']) {
+    fs.writeFileSync(codex, invalid);
+    assert.throws(() => install(), (err) => err.status === 1 && err.stderr.includes(codex));
+    assert.equal(fs.readFileSync(codex, "utf8"), invalid);
+    assert.equal(fs.readFileSync(claude, "utf8"), original);
+    assert.deepEqual(fs.readdirSync(path.dirname(claude)), ["settings.json"]);
+    assert.deepEqual(fs.readdirSync(path.dirname(codex)), ["hooks.json"]);
+    assert.equal(fs.existsSync(path.join(home, ".agent-pokepets")), false);
+  }
+});
+
 const LEGACY_CODEX = {
   hooks: {
     SessionEnd: [{ hooks: [{ type: "command", command: "'/Users/test/.agent-pokepets/hook.sh' codex", async: true, timeout: 5 }] }],

@@ -185,6 +185,10 @@ footer {
 .session:hover {
   background: var(--card-hover);
 }
+#session-open-error:not(:empty) {
+  margin-bottom: 6px;
+  padding: 4px 10px;
+}
 .session .status-dot {
   margin-top: 5px;
   width: 8px;

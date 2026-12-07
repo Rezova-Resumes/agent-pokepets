@@ -38,7 +38,7 @@ let dragging = false;
 let pressing = false;
 let faceTimer = null;
 let skipFlip = false;
-let loadedKey = null;
+let spriteLoad = null;
 let oneShot = false; // a Hop/Hurt is playing; base animation resumes after it
 let lastActiveAt = Date.now();
 // The idle cycle is a little hop in place; play it brisk so it reads as a hop, not a slow bob.
@@ -83,10 +83,13 @@ const fallbackUrl = (id, shiny) => () => PP.sprite(id, { animated: false, shiny 
 
 async function loadPetSprite(id, shiny) {
   const key = `${id}:${shiny ? 1 : 0}:${state?.settings.petSize}`;
-  if (key === loadedKey) return;
-  loadedKey = key;
+  if (key === spriteLoad?.key && (spriteLoad.pending || Date.now() < actor.retryAt)) return;
+  const load = { key, pending: true };
+  spriteLoad = load;
   const box = await actor.setSpecies(id, shiny, scaleFor, fallbackUrl(id, shiny));
-  if (loadedKey !== key || !box) return;
+  if (spriteLoad !== load) return;
+  load.pending = false;
+  if (!box) return;
   root.style.setProperty("--sprite-w", `${box.w}px`);
   root.style.setProperty("--sprite-h", `${box.h}px`);
   updateAnim();
@@ -215,7 +218,7 @@ function frameLoop(t) {
   requestAnimationFrame(frameLoop);
 }
 requestAnimationFrame(frameLoop);
-setInterval(() => updateAnim(), 5000); // fall asleep on time
+setInterval(renderSprite, 5000); // fall asleep on time and retry unavailable sprites
 
 // ---------- cards ----------
 
@@ -228,12 +231,14 @@ function sessionItem(s) {
   else if (s.status === "working") line = detail || `${PP.agentInfo(s.agent).label} is working…`;
   else if (s.status === "error") line = detail ? `Failed · ${detail}` : "Run failed";
   else line = detail ? `Ready · ${detail}` : "Ready for review";
+  const openError = state.sessionOpenError?.id === s.id ? state.sessionOpenError.message : null;
   return {
     id: s.id,
     kind: "session",
     status: s.status === "idle" ? "ready" : s.status,
     title: s.title,
-    line,
+    line: openError ?? line,
+    openError,
     agent: s.agent,
     when: PP.ago(s.status === "working" ? s.startedAt : s.updatedAt),
     subagentCount: s.subagentCount,
@@ -312,7 +317,7 @@ function buildCard() {
       expanded = true;
       renderCards();
     } else {
-      api.openSession(item.id);
+      api.openSession(item.id).catch(() => {}); // the error is in state
     }
   });
   el.addEventListener("animationend", (e) => {
@@ -326,9 +331,10 @@ function updateCard(el, item, isNew) {
   el.dataset.id = item.id;
   el.dataset.status = item.status;
   el.style.setProperty("--tone", TONE[item.status] ?? TONE.working);
-  el.title = item.kind === "event" ? "" : item.kind === "group" ? "Show each thread" : "Open thread";
+  el.title = item.openError ?? (item.kind === "event" ? "" : item.kind === "group" ? "Show each thread" : "Open thread");
   const title = el.querySelector(".title");
   const line = el.querySelector(".line");
+  line.classList.toggle("open-error", Boolean(item.openError));
   if (title.textContent !== item.title) title.textContent = item.title;
   if (line.textContent !== item.line) {
     line.textContent = item.line;

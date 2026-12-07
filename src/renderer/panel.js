@@ -93,6 +93,7 @@ function sessionRow(s, isChild) {
   const a = agentInfo(s.agent);
   const host = s.source === "t3" ? "T3" : s.host || "Terminal";
   const finished = s.status === "ready" || s.status === "error";
+  const open = () => api.openSession(s.id).catch(() => {}); // the error is in state
   return el(
     "div",
     {
@@ -101,9 +102,9 @@ function sessionRow(s, isChild) {
       tabindex: "0",
       dataset: { status: s.status },
       style: `--dot:${st.color}`,
-      title: s.open?.kind === "url" ? "Open this thread in T3 Code" : `Open ${host}`,
-      onclick: () => api.openSession(s.id),
-      onkeydown: (e) => e.key === "Enter" && api.openSession(s.id),
+      title: s.open?.kind === "url" ? `Open this thread in ${s.source === "t3" ? "T3 Code" : host}` : `Open ${host}`,
+      onclick: open,
+      onkeydown: (e) => e.key === "Enter" && e.target === e.currentTarget && open(),
     },
     el("span", { class: "status-dot" }),
     el(
@@ -479,24 +480,35 @@ function t3ConnectionRows() {
   return [field("Connect T3 Code", hint, btn("Connect", () => t3Action(() => api.t3Connect()), true))];
 }
 
+const hookActions = { terminal: {}, antigravity: {} };
+
+function hookControl(installed, action, opts) {
+  const label = installed ? "Remove" : "Install";
+  const button = el("button", { class: installed ? "btn" : "btn primary", disabled: action.busy }, label);
+  button.addEventListener("click", async () => {
+    if (action.busy) return;
+    action.busy = button.disabled = true;
+    action.error = null;
+    try {
+      if (installed) await api.uninstallHooks(opts);
+      else await api.installHooks(opts);
+    } catch (err) {
+      action.error = `${label} failed. ${err.message}`;
+    } finally {
+      action.busy = false;
+      if (tab === "settings") renderSettings();
+      button.disabled = false;
+    }
+  });
+  return button;
+}
+
 function antigravityHookControl(hook, manageHooks) {
   if (!manageHooks) return el("small", { class: "muted-note" }, "Installed app only");
   if (!hook || hook.error) return el("span", { class: "warn" }, "Unreadable");
   if (hook.conflict) return el("span", { class: "warn" }, "Hook name in use");
-  const note = el("small", { class: "warn", role: "alert" }, hook.disabled ? "Disabled in Antigravity" : "");
-  const button = el("button", { class: hook.installed ? "btn" : "btn primary" }, hook.installed ? "Remove" : "Install");
-  button.addEventListener("click", async () => {
-    button.disabled = true;
-    try {
-      if (hook.installed) await api.uninstallHooks({ antigravity: true });
-      else await api.installHooks({ antigravity: true });
-    } catch (err) {
-      note.textContent = err.message;
-    } finally {
-      button.disabled = false;
-    }
-  });
-  return el("div", { class: "shortcut-controls" }, note, button);
+  const note = hook.disabled ? el("small", { class: "warn" }, "Disabled in Antigravity") : null;
+  return el("div", { class: "shortcut-controls" }, note, hookControl(hook.installed, hookActions.antigravity, { antigravity: true }));
 }
 
 function renderSettings() {
@@ -512,7 +524,7 @@ function renderSettings() {
     if (h.installed) return el("span", { class: "ok" }, h.agentPet ? "Installed · AgentPet too" : "Installed");
     return el("span", { class: "warn" }, "Not installed");
   };
-  const needsInstall = !hooks.claude?.installed || !hooks.codex?.installed || hooks.claude?.agentPet || hooks.codex?.agentPet;
+  const terminalHooksInstalled = hooks.claude?.installed && hooks.codex?.installed;
 
   const nodes = [
     el("div", { class: "settings-title" }, "Pet"),
@@ -566,12 +578,11 @@ function renderSettings() {
       field("Claude Code", hooks.claude?.file, hookLine(hooks.claude)),
       field("Codex", "New Codex hooks need approval once in Codex's hook settings", hookLine(hooks.codex)),
       field("Antigravity", "Opt in to Antigravity conversation cards", antigravityHookControl(hooks.antigravity, state.profile?.manageHooks)),
-      el(
-        "div",
-        { class: "field" },
-        el("span", { class: "label" }, "Claude Code and Codex hooks"),
-        !state.profile?.manageHooks ? el("small", { class: "muted-note" }, "Installed app only") : needsInstall ? el("button", { class: "btn primary", onclick: () => api.installHooks({ removeAgentPet: true }) }, "Install") : el("button", { class: "btn", onclick: () => api.uninstallHooks() }, "Remove"),
-      ),
+      field("Claude Code and Codex hooks", null, state.profile?.manageHooks
+        ? hookControl(terminalHooksInstalled, hookActions.terminal)
+        : el("small", { class: "muted-note" }, "Installed app only")),
+      Object.values(hookActions).filter((action) => action.error).map((action) =>
+        field(el("small", { class: "warn", role: "alert" }, action.error), null, null)),
     ),
     el("div", { class: "settings-title" }, "Keyboard shortcuts"),
     el(
@@ -670,6 +681,10 @@ function render(next) {
   if (!state) return;
   renderHeader();
   renderBanner();
+  const openError = $("session-open-error");
+  const openMessage = state.sessionOpenError?.message ?? "";
+  openError.hidden = tab !== "agents" || !openMessage;
+  if (openError.textContent !== openMessage) openError.textContent = openMessage;
   renderAgents();
   if (tab === "party") renderParty();
   if (tab === "settings") renderSettings();

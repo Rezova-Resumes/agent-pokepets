@@ -270,6 +270,9 @@ body.dragging #tray {
 .card .line.tick {
   animation: tick 260ms ease;
 }
+.card .line.open-error {
+  white-space: normal;
+}
 @keyframes tick {
   from {
     opacity: 0;
