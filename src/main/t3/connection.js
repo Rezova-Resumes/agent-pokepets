@@ -80,6 +80,7 @@ class T3Connection extends EventEmitter {
     const run = async () => {
       this.#set({ status: "connecting", error: null });
       const srv = await server.discover({ home: this.home, fetch: this.fetchImpl });
+      if (this.signIn.cancelled) throw Object.assign(new Error("Sign-in cancelled."), { code: "cancelled" });
       const flow = oauth.startSignIn(srv, { clientName: this.clientName, openExternal: this.openExternal, fetch: this.fetchImpl, now: this.now, ...(this.signInTimeoutMs ? { timeoutMs: this.signInTimeoutMs } : {}) });
       this.signIn.cancel = flow.cancel;
       const issued = await flow.done;
@@ -113,7 +114,8 @@ class T3Connection extends EventEmitter {
         if (!cancelled) throw err;
       })
       .finally(() => (this.signIn = null));
-    this.signIn = { promise, cancel: () => {} };
+    this.signIn = { promise, cancelled: false };
+    this.signIn.cancel = () => (this.signIn.cancelled = true);
     return promise;
   }
 

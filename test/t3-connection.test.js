@@ -180,6 +180,19 @@ test("sign-in can be cancelled or time out, and the listener closes", async () =
   }
 });
 
+test("cancelling before the approval page opens never opens it", async () => {
+  const s = await setup();
+  try {
+    const p = s.conn.connect();
+    s.conn.cancelConnect();
+    await p;
+    assert.equal(s.opened.length, 0);
+    assert.equal(s.conn.view().status, "signed-out");
+  } finally {
+    await s.done();
+  }
+});
+
 test("only one sign-in runs at a time", async () => {
   const s = await setup();
   try {
