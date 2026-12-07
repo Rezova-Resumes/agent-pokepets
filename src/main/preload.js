@@ -26,7 +26,7 @@ contextBridge.exposeInMainWorld("pokepets", {
   setShortcut: (id, patch) => call("set-shortcut", id, patch),
   recordShortcut: (on) => call("record-shortcut", on),
   installHooks: (opts) => call("install-hooks", opts),
-  uninstallHooks: () => call("uninstall-hooks"),
+  uninstallHooks: (opts) => call("uninstall-hooks", opts),
   togglePanel: (tab) => call("toggle-panel", tab),
   hidePanel: () => call("hide-panel"),
   setPetVisible: (v) => call("set-pet-visible", v),

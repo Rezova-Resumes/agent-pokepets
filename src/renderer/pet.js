@@ -236,6 +236,7 @@ function sessionItem(s) {
     line,
     agent: s.agent,
     when: PP.ago(s.status === "working" ? s.startedAt : s.updatedAt),
+    subagentCount: s.subagentCount,
     dismissable: s.status === "ready" || s.status === "error",
   };
 }
@@ -252,6 +253,7 @@ function groupItem(running) {
     line: latest.detail ? `${latest.title} · ${latest.detail}` : latest.title,
     agents,
     when: PP.ago(Math.min(...running.map((r) => r.startedAt))),
+    subagentCount: running.reduce((n, s) => n + (s.subagentCount ?? 0), 0),
     dismissable: false,
   };
 }
@@ -279,7 +281,13 @@ function buildCard() {
     { class: "card", role: "button", tabindex: "-1" },
     PP.el("span", { class: "glyph" }),
     PP.el("div", { class: "text" }, PP.el("div", { class: "title" }), PP.el("div", { class: "line" })),
-    PP.el("span", { class: "meta" }, PP.el("span", { class: "agents" }), PP.el("span", { class: "when" }), PP.el("span", { class: "go" }, "›")),
+    PP.el("span", { class: "meta" },
+      PP.el("span", { class: "meta-copy" },
+        PP.el("span", { class: "meta-top" }, PP.el("span", { class: "agents" }), PP.el("span", { class: "when" })),
+        PP.el("span", { class: "subagents", hidden: true }),
+      ),
+      PP.el("span", { class: "go" }, "›"),
+    ),
     PP.el("button", { class: "x", type: "button", title: "Dismiss" }, "×"),
   );
   el.addEventListener("click", (e) => {
@@ -331,6 +339,9 @@ function updateCard(el, item, isNew) {
     }
   }
   el.querySelector(".when").textContent = item.when ?? "";
+  const subagents = el.querySelector(".subagents");
+  subagents.hidden = !item.subagentCount;
+  subagents.textContent = item.subagentCount ? `${item.subagentCount} ${item.subagentCount === 1 ? "subagent" : "subagents"}` : "";
   const agents = item.agents ?? (item.agent ? [item.agent] : []);
   const dots = el.querySelector(".agents");
   const key = agents.join(",");

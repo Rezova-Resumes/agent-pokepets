@@ -436,6 +436,26 @@ function shortcutRow(sc) {
   return el("div", { class: "field" }, el("span", { class: "label" }, sc.label, shortcutHint(sc)), el("div", { class: "shortcut-controls" }, cap, onOff));
 }
 
+function antigravityHookControl(hook, manageHooks) {
+  if (!manageHooks) return el("small", { class: "muted-note" }, "Installed app only");
+  if (!hook || hook.error) return el("span", { class: "warn" }, "Unreadable");
+  if (hook.conflict) return el("span", { class: "warn" }, "Hook name in use");
+  const note = el("small", { class: "warn", role: "alert" }, hook.disabled ? "Disabled in Antigravity" : "");
+  const button = el("button", { class: hook.installed ? "btn" : "btn primary" }, hook.installed ? "Remove" : "Install");
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      if (hook.installed) await api.uninstallHooks({ antigravity: true });
+      else await api.installHooks({ antigravity: true });
+    } catch (err) {
+      note.textContent = err.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return el("div", { class: "shortcut-controls" }, note, button);
+}
+
 function renderSettings() {
   const root = $("tab-settings");
   if (recording) return;
@@ -482,7 +502,8 @@ function renderSettings() {
       field("T3 Code", state.health.t3 ? "Reading T3's thread list" : "T3 Code not found", toggle(s.sources.t3, (v) => set({ sources: { t3: v } }))),
       field("Claude Code (terminal)", null, toggle(s.sources.claude, (v) => set({ sources: { claude: v } }))),
       field("Codex (terminal & app)", null, toggle(s.sources.codex, (v) => set({ sources: { codex: v } }))),
-      field("Show subagent threads", "Delegated and helper threads, hidden by default", toggle(s.showSubagents, (v) => set({ showSubagents: v }))),
+      field("Antigravity", null, toggle(s.sources.antigravity, (v) => set({ sources: { antigravity: v } }))),
+      field("Show subagent threads", "Shows linked workers as separate threads. Parent cards already count active subagents.", toggle(s.showSubagents, (v) => set({ showSubagents: v }))),
       field("Keep finished agents for", "Minutes, unless you open or dismiss them", numberField(s.readyRetentionMin, { min: 5, step: 5, onchange: (v) => set({ readyRetentionMin: v }) })),
       field("Notifications", "macOS alerts for agents that need you, encounters and evolutions", toggle(s.notifications, (v) => set({ notifications: v }))),
     ),
@@ -499,10 +520,11 @@ function renderSettings() {
       { class: "settings-group" },
       field("Claude Code", hooks.claude?.file, hookLine(hooks.claude)),
       field("Codex", "New Codex hooks need approval once in Codex's hook settings", hookLine(hooks.codex)),
+      field("Antigravity", "Opt in to Antigravity conversation cards", antigravityHookControl(hooks.antigravity, state.profile?.manageHooks)),
       el(
         "div",
         { class: "field" },
-        el("span", { class: "label" }, "Hooks show terminal sessions. T3 threads don't need them."),
+        el("span", { class: "label" }, "Claude Code and Codex hooks"),
         !state.profile?.manageHooks ? el("small", { class: "muted-note" }, "Installed app only") : needsInstall ? el("button", { class: "btn primary", onclick: () => api.installHooks({ removeAgentPet: true }) }, "Install") : el("button", { class: "btn", onclick: () => api.uninstallHooks() }, "Remove"),
       ),
     ),
