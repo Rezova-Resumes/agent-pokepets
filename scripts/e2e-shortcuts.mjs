@@ -20,67 +20,106 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ELECTRON = path.join(ROOT, "node_modules/electron/dist/Electron.app/Contents/MacOS/Electron");
-const DEADLINE_MS = 90_000;
+const DEADLINE_MS = Number(process.env.E2E_DEADLINE_MS) || 90_000; // lowered only to test cleanup
 const CALL_TIMEOUT_MS = 5_000;
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-e2e-"));
+// Canonical path: the app resolves symlinks (/var → /private/var) before using its folders.
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-e2e-")));
 const dataDir = path.join(tmp, "data");
 let child = null;
 let failed = 0;
-const spawned = new Set(); // every Electron main process this run started
 const ELECTRON_BUNDLE = path.join(ROOT, "node_modules/electron/dist/Electron.app/");
 
-/** { pid, ppid, exe } for live processes; read-only. */
+// ---- process ownership ----
+// A process is ours only if it's recorded here with the PID, start time and executable seen
+// when it was first observed as a child of a main process this run spawned (whose parent is
+// this script). Every signal re-checks all three plus the parent PID, so a recycled PID or an
+// unrelated process can never be signalled. No process groups, no name matching.
+const owned = new Map(); // pid → { pid, start, exe, parent: pid it must still be under, or 1 once orphaned }
+const mains = new Set(); // ChildProcess objects this run spawned
+
+/** { pid, ppid, start, exe } for live processes; read-only. */
 function processTable() {
-  const out = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,comm="], { encoding: "utf8" });
+  const out = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,lstart=,comm="], { encoding: "utf8" });
   return out
     .split("\n")
-    .map((l) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l))
+    .map((l) => /^\s*(\d+)\s+(\d+)\s+(\w{3} \w{3} [ \d]\d \d\d:\d\d:\d\d \d{4})\s+(.*)$/.exec(l))
     .filter(Boolean)
-    .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), exe: m[3] }));
+    .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), start: m[3], exe: m[4] }));
 }
 
-/** The spawned main process plus its direct children, if they are still ours. */
-function ownedTree(mainPid) {
-  const table = processTable();
-  const main = table.find((p) => p.pid === mainPid);
-  if (!main || !main.exe.startsWith(ELECTRON_BUNDLE)) return [];
-  return [main, ...table.filter((p) => p.ppid === mainPid && p.exe.startsWith(ELECTRON_BUNDLE))];
+/** Records spawned mains and any new direct children of them. Cheap; called often. */
+function track(table = processTable()) {
+  for (const c of mains) {
+    if (!owned.has(c.pid)) {
+      const p = table.find((x) => x.pid === c.pid && x.ppid === process.pid && x.exe.startsWith(ELECTRON_BUNDLE));
+      if (p) owned.set(p.pid, { ...p, parent: process.pid, main: p.pid });
+    }
+  }
+  for (const p of table) {
+    const parent = owned.get(p.ppid);
+    if (!owned.has(p.pid) && parent && parent.main === parent.pid && p.exe.startsWith(ELECTRON_BUNDLE) && isSame(parent, table)) {
+      owned.set(p.pid, { ...p, parent: p.ppid, main: p.ppid });
+    }
+  }
+}
+const isSame = (rec, table) => table.some((x) => x.pid === rec.pid && x.start === rec.start && x.exe === rec.exe);
+
+/** The live, still-verified processes we own: same PID, start time and executable, and a parent that is its main or 1 (orphaned). */
+function verifiedOwned(filter = () => true, table = processTable()) {
+  return [...owned.values()].filter((rec) => {
+    if (!filter(rec)) return false;
+    const now = table.find((x) => x.pid === rec.pid);
+    return now && now.start === rec.start && now.exe === rec.exe && (now.ppid === rec.parent || now.ppid === 1);
+  });
 }
 
-function signalOwned(mainPid, sig) {
-  for (const p of ownedTree(mainPid)) {
+function signal(recs, sig) {
+  for (const r of recs) {
     try {
-      process.kill(p.pid, sig);
+      process.kill(r.pid, sig);
     } catch {}
   }
 }
 
-/** Ends one launched app: SIGTERM, then SIGKILL after `graceMs`. Children are captured first. */
-async function stopOwned(c, graceMs = 3000) {
-  if (!c) return;
-  const helpers = ownedTree(c.pid).slice(1);
-  signalOwned(c.pid, "SIGTERM");
-  const end = Date.now() + graceMs;
-  while (Date.now() < end && c.exitCode === null && c.signalCode === null) await sleep(100);
-  if (c.exitCode === null && c.signalCode === null) signalOwned(c.pid, "SIGKILL");
-  // Helpers normally exit with their parent; any left were reparented, so check them by PID.
-  await sleep(300);
-  const live = processTable();
-  for (const h of helpers) {
-    const now = live.find((p) => p.pid === h.pid);
-    if (now && now.exe === h.exe && (now.ppid === c.pid || now.ppid === 1)) {
-      try {
-        process.kill(h.pid, "SIGKILL");
-      } catch {}
-    }
-  }
-  spawned.delete(c);
+/** Kills owned processes that outlived their main (crash, timeout). Returns how many. */
+function reapOrphans() {
+  const table = processTable();
+  const liveMains = new Set(verifiedOwned((r) => r.main === r.pid, table).map((r) => r.pid));
+  const orphans = verifiedOwned((r) => r.main !== r.pid && !liveMains.has(r.main), table);
+  signal(orphans, "SIGKILL");
+  return orphans.length;
 }
 
-/** Synchronous last resort for the "exit" event: kill whatever this run still owns. */
+const tracker = setInterval(() => {
+  try {
+    track();
+  } catch {}
+}, 250);
+
+/** Ends one launched app: SIGTERM, then SIGKILL after `graceMs`, then reaps its helpers. */
+async function stopOwned(c, graceMs = 3000) {
+  if (!c) return;
+  track();
+  const mine = (r) => r.main === c.pid;
+  signal(verifiedOwned((r) => r.pid === c.pid), "SIGTERM");
+  const end = Date.now() + graceMs;
+  while (Date.now() < end && c.exitCode === null && c.signalCode === null) await sleep(100);
+  if (c.exitCode === null && c.signalCode === null) signal(verifiedOwned(mine), "SIGKILL");
+  await until(() => {
+    signal(verifiedOwned(mine), "SIGKILL"); // helpers left behind are orphans now
+    return verifiedOwned(mine).length === 0;
+  }, "helpers exit");
+  mains.delete(c);
+}
+
+/** Synchronous last resort for exit, errors, the deadline and signals. */
 function cleanup() {
-  for (const c of spawned) if (c.exitCode === null && c.signalCode === null) signalOwned(c.pid, "SIGKILL");
+  clearInterval(tracker);
+  try {
+    track();
+    signal(verifiedOwned(), "SIGKILL");
+  } catch {}
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 process.on("exit", cleanup);
@@ -134,7 +173,7 @@ function launch({ customData = true } = {}) {
     env,
     stdio: ["ignore", "ignore", "pipe"],
   });
-  spawned.add(child);
+  mains.add(child);
   child.stderr.on("data", () => {}); // drain
   child.on("exit", (code, sig) => child && console.log(`  (electron exited: ${code ?? sig})`));
 }
@@ -309,6 +348,25 @@ await check("the installed app's files and the agents' hook files are unchanged"
   if (changed.length) throw new Error(`changed: ${changed.join(", ")}`);
 });
 
+await check("a crashed main process leaves no orphaned helpers", async () => {
+  launch(); // throwaway data dir again
+  const crashed = child;
+  await until(() => {
+    track();
+    return verifiedOwned((r) => r.main === crashed.pid && r.pid !== crashed.pid).length >= 2;
+  }, "helpers started", 10_000);
+  const helpers = verifiedOwned((r) => r.main === crashed.pid && r.pid !== crashed.pid).map((r) => r.pid);
+  signal(verifiedOwned((r) => r.pid === crashed.pid), "SIGKILL"); // simulate a crash of main only
+  await until(() => crashed.signalCode !== null, "main exit");
+  await until(() => {
+    reapOrphans();
+    const live = processTable();
+    return helpers.every((pid) => !live.some((p) => p.pid === pid && owned.get(pid)?.start === p.start));
+  }, "orphans reaped");
+  mains.delete(crashed);
+});
+
 clearTimeout(deadline);
+clearInterval(tracker);
 console.log(failed ? `\n${failed} failed` : "\nall passed");
 process.exit(failed ? 1 : 0);
