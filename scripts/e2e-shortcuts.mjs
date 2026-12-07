@@ -89,7 +89,10 @@ const fingerprint = () => Object.fromEntries(GUARDED.map((f) => [f, fs.existsSyn
 const before = fingerprint();
 
 function launch({ customData = true } = {}) {
-  const env = { ...process.env, HOME: tmp, POKEPETS_DEBUG: "1", POKEPETS_KEEP_PANEL: "1" };
+  // T3CODE_HOME points at an empty folder, so the test app can't see or sign in to the real
+  // T3 Code. T3's own variables (a T3 terminal's MCP credentials among them) are dropped.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^T3(CODE)?_/.test(k)));
+  Object.assign(env, { HOME: tmp, T3CODE_HOME: path.join(tmp, ".t3"), POKEPETS_DEBUG: "1", POKEPETS_KEEP_PANEL: "1" });
   if (customData) env.POKEPETS_DATA_DIR = dataDir;
   else delete env.POKEPETS_DATA_DIR;
   delete env.ELECTRON_RUN_AS_NODE; // set inside T3 Code's terminals; it would make Electron run as plain Node
@@ -284,6 +287,18 @@ await check("a throwaway run keeps its hook dir inside its data dir and refuses 
   if (!(port > 0) || port === 47621) throw new Error(`port ${port}`);
   const err = await panel.eval("window.pokepets.installHooks({}).then(() => 'installed', (e) => e.message)");
   if (!/installed app/.test(err)) throw new Error(`install-hooks: ${err}`);
+});
+
+await check("T3 sign-in starts signed out, is in Settings, and can't reach a T3 outside the test", async () => {
+  const st = await panel.eval("window.pokepets.state()");
+  eq(st.t3Connection.status, "signed-out", "status");
+  eq(JSON.stringify(st).includes("token\":"), false, "no token field in state");
+  const row = await panel.eval(`(async () => { document.querySelector("[data-tab=settings]").click(); await new Promise(r => setTimeout(r, 300)); return document.querySelector("#t3-connection")?.innerText ?? ""; })()`);
+  if (!/Connect T3 Code/.test(row)) throw new Error(`settings row: ${row}`);
+  const err = await panel.eval("window.pokepets.t3Connect().then(() => 'connected', (e) => e.message)");
+  if (!/isn't running/.test(err)) throw new Error(`connect: ${err}`);
+  eq((await panel.eval("window.pokepets.state()")).t3Connection.status, "error", "status after a failed connect");
+  eq(fs.existsSync(path.join(dataDir, "t3-auth.bin")), false, "no credentials stored");
 });
 
 panel.close();
