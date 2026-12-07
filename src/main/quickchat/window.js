@@ -9,8 +9,11 @@
 const focus = require("./focus");
 const { placeComposer } = require("./placement");
 
-// The card is 360 wide; the window adds a 12-point transparent margin for its shadow and pointer.
-const WIDTH = 384;
+// The card is 360 wide. The window adds a 16-point transparent margin, wider than the card's
+// shadow reaches (2 + 8 points), so the shadow fades out before the window edge instead of being
+// cut off in a rectangle. The window itself has no native shadow.
+const INSET = 16;
+const WIDTH = 360 + 2 * INSET;
 const MIN_HEIGHT = 80;
 const MAX_HEIGHT = 520;
 const CLOSE_AFTER_HIDDEN_MS = 10 * 60 * 1000;
@@ -27,6 +30,8 @@ class ComposerWindow {
    *   Where the pet and its agent cards are, or null when the pet is hidden.
    * @param {string[]} o.ownBundleIds
    * @param {(win) => void} [o.onCreate]
+   * @param {(height: number) => void} [o.beforePlace]  Called before placing, with the window height.
+   * @param {() => void} [o.onHide]
    */
   constructor(o) {
     Object.assign(this, o);
@@ -97,7 +102,7 @@ class ComposerWindow {
     let pointer = null;
     if (anchor?.pet) {
       const a = this.screen.getDisplayMatching(anchor.pet).workArea;
-      const p = placeComposer({ pet: anchor.pet, cards: anchor.cards, workArea: a, size: { width, height }, prefer: keepSide ? this.side : undefined });
+      const p = placeComposer({ pet: anchor.pet, cards: anchor.cards, workArea: a, size: { width, height }, inset: INSET, prefer: keepSide ? this.side : undefined });
       ({ x, y, side, pointer } = p);
     } else {
       const a = this.screen.getDisplayNearestPoint(this.screen.getCursorScreenPoint()).workArea;
@@ -141,6 +146,7 @@ class ComposerWindow {
     const win = fresh ? this.#create() : this.win;
     if (fresh) await new Promise((r) => win.webContents.once("did-finish-load", r));
     if (win.isDestroyed()) return;
+    this.beforePlace?.(this.height);
     this.#place();
     win.webContents.send("qc-open");
     if (this.headless) win.showInactive();
@@ -162,6 +168,7 @@ class ComposerWindow {
     this.win.hide();
     const prev = this.previousApp;
     this.previousApp = null;
+    this.onHide?.();
     if (restoreFocus && prev) focus.activate(prev);
     clearTimeout(this.closeTimer);
     this.closeTimer = setTimeout(() => this.close(), CLOSE_AFTER_HIDDEN_MS);
@@ -176,6 +183,7 @@ class ComposerWindow {
     this.height = h;
     const b = this.win.getBounds();
     this.win.setBounds({ ...b, width: WIDTH, height: h });
+    this.beforePlace?.(h);
     this.#place({ keepSide: true });
   }
 
@@ -186,4 +194,4 @@ class ComposerWindow {
   }
 }
 
-module.exports = { ComposerWindow, WIDTH, MIN_HEIGHT, MAX_HEIGHT, CLOSE_AFTER_HIDDEN_MS };
+module.exports = { ComposerWindow, INSET, WIDTH, MIN_HEIGHT, MAX_HEIGHT, CLOSE_AFTER_HIDDEN_MS };

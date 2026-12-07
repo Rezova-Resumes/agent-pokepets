@@ -19,11 +19,14 @@ const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
  * @param {{x,y,width,height}} o.workArea   The usable area of the pet's display.
  * @param {{width,height}} o.size           The composer window's size.
  * @param {string} [o.prefer]               Keep this side if it still fits (avoids jumping while typing).
+ * @param {number} [o.inset]                Transparent margin of the window around the card (for its shadow).
+ *   Placement and all checks use the card; the returned x, y are the window's.
  * @returns {{ x, y, side: "below"|"left"|"right"|"above", pointer: number, fits: boolean }}
- *   `pointer` is where the pet is along the composer's edge facing it, in window pixels.
+ *   `pointer` is where the pet is along the card's edge facing it, in card pixels.
  */
-function placeComposer({ pet, cards, workArea: a, size, prefer }) {
-  const { width: w, height: h } = size;
+function placeComposer({ pet, cards, workArea: a, size, prefer, inset = 0 }) {
+  const w = size.width - 2 * inset;
+  const h = size.height - 2 * inset;
   const cx = pet.x + pet.width / 2;
   const cy = pet.y + pet.height / 2;
   const minX = a.x + MARGIN;
@@ -57,8 +60,27 @@ function placeComposer({ pet, cards, workArea: a, size, prefer }) {
     const x = Math.round(r.x);
     const y = Math.round(r.y);
     const pointer = r.pointerAxis === "x" ? cx - x : cy - y;
-    return { x, y, side, pointer: Math.round(clamp(pointer, 18, (r.pointerAxis === "x" ? w : h) - 18)), fits: ok };
+    return { x: x - inset, y: y - inset, side, pointer: Math.round(clamp(pointer, 18, (r.pointerAxis === "x" ? w : h) - 18)), fits: ok };
   }
 }
 
-module.exports = { placeComposer, intersects, GAP, MARGIN };
+/**
+ * Where the pet should sit while Quick Chat is open, so its cards fit above it and the composer
+ * fits right below it. Moves the pet as little as possible, and shrinks the card area (down to
+ * `minTray`) only if moving isn't enough. Null if even that doesn't fit; then the pet stays put
+ * and the composer goes beside it.
+ *
+ * `want.y` is the pet's bottom edge, as in main.js computePetLayout. The pet window spans
+ * from `bottom + pad - (stage + 2 pad + tray)` to `bottom + pad`.
+ * @returns {{ anchor: {x,y}, tray: number } | null}
+ */
+function planVertical({ want, stage, workArea: a, composerHeight, tray, minTray, pad }) {
+  const maxBottom = a.y + a.height - MARGIN - composerHeight - GAP;
+  const minBottom = (t) => a.y + stage + pad + t;
+  if (minBottom(tray) <= maxBottom) return { anchor: { x: want.x, y: clamp(want.y, minBottom(tray), maxBottom) }, tray };
+  const fitted = Math.floor(maxBottom - a.y - stage - pad);
+  if (fitted < minTray) return null;
+  return { anchor: { x: want.x, y: maxBottom }, tray: fitted };
+}
+
+module.exports = { placeComposer, planVertical, intersects, GAP, MARGIN };

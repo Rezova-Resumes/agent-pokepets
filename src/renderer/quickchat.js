@@ -561,8 +561,7 @@ document.addEventListener("keydown", (e) => {
 
 qc.onPlace(({ side, pointer }) => {
   $("root").dataset.side = side;
-  // The window has a 12-point margin around the card.
-  if (pointer != null) $("card").style.setProperty("--pointer", `${pointer - 12}px`);
+  if (pointer != null) $("card").style.setProperty("--pointer", `${pointer}px`);
 });
 qc.onOpen(() => {
   showError(null);

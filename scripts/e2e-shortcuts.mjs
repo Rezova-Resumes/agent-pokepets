@@ -641,26 +641,43 @@ await check("a fresh Quick Chat goes back to No project and a new thread", async
   eq(await pills(), [], "no pills");
 });
 
-await check("placement: next to the pet at every edge and pet size, inside the screen, never over the cards", async () => {
-  const geo = await qcPanel.eval("window.pokepets.debugQuickChat('geometry')");
-  const a = geo.workArea;
+await check("placement: while open, cards above and composer below at every edge and pet size; the saved spot never changes", async () => {
+  await openComposer();
+  const first = await qcPanel.eval("window.pokepets.debugQuickChat('geometry')");
+  const a = first.workArea;
   const overlap = (r, b) => b && r.x < b.x + b.width && b.x < r.x + r.width && r.y < b.y + b.height && b.y < r.y + r.height;
-  const spots = [];
-  for (const fx of [0, 0.5, 1]) for (const fy of [0.05, 0.5, 0.8, 1]) spots.push({ x: a.x + a.width * fx, y: a.y + a.height * fy });
-  const sides = new Set();
+  const sides = new Map();
   for (const size of ["small", "medium", "large"]) {
-    for (const spot of spots) {
-      await qcPanel.eval(`window.pokepets.debugQuickChat('place-pet', ${JSON.stringify({ ...spot, size })})`);
-      const g = await qcPanel.eval("window.pokepets.debugQuickChat('geometry')");
-      const c = g.composer;
-      const where = `${size} pet at (${Math.round(spot.x)},${Math.round(spot.y)}) → ${g.side}`;
-      if (c.x < a.x || c.y < a.y || c.x + c.width > a.x + a.width || c.y + c.height > a.y + a.height) throw new Error(`${where}: outside the screen ${JSON.stringify(c)}`);
-      if (overlap(c, g.cards)) throw new Error(`${where}: covers the cards`);
-      if (overlap(c, g.pet)) throw new Error(`${where}: covers the pet`);
-      sides.add(g.side);
+    for (const fx of [0, 0.5, 1]) {
+      for (const fy of [0.02, 0.5, 0.8, 1]) {
+        const spot = { x: a.x + a.width * fx, y: a.y + a.height * fy };
+        await qcPanel.eval(`window.pokepets.debugQuickChat('place-pet', ${JSON.stringify({ ...spot, size })})`);
+        const g = await qcPanel.eval("window.pokepets.debugQuickChat('geometry')");
+        const i = g.inset;
+        const card = { x: g.composer.x + i, y: g.composer.y + i, width: g.composer.width - 2 * i, height: g.composer.height - 2 * i };
+        const where = `${size} pet at (${Math.round(spot.x)},${Math.round(spot.y)}) → ${g.side}`;
+        if (card.x < a.x || card.y < a.y || card.x + card.width > a.x + a.width || card.y + card.height > a.y + a.height) throw new Error(`${where}: outside the screen`);
+        if (overlap(card, g.cards)) throw new Error(`${where}: covers the cards`);
+        if (overlap(card, g.pet)) throw new Error(`${where}: covers the pet`);
+        if (g.petWindow.y < a.y) throw new Error(`${where}: cards pushed off the top`);
+        if (g.cards && g.cards.y + g.cards.height > g.pet.y + 1) throw new Error(`${where}: cards not above the pet`);
+        sides.set(g.side, (sides.get(g.side) ?? 0) + 1);
+        // The temporary spot is never saved.
+        const saved = g.savedAnchor;
+        if (Math.abs(saved.x - Math.min(Math.max(spot.x, a.x + g.pet.width / 2), a.x + a.width - g.pet.width / 2)) > 1) throw new Error(`${where}: saved x changed to ${saved.x}`);
+      }
     }
   }
-  if (!sides.has("below") || sides.size < 2) throw new Error(`sides used: ${[...sides]}`);
+  if ([...sides.keys()].some((s) => s !== "below")) throw new Error(`not always below: ${JSON.stringify([...sides])}`);
+  // The pet is at the bottom of the screen now; closing restores it and the full card area.
+  const before = await qcPanel.eval("window.pokepets.debugQuickChat('geometry')");
+  await escapeComposer();
+  await until(async () => {
+    const g = await qcPanel.eval("window.pokepets.debugQuickChat('geometry')");
+    return g.layoutAnchor.y === g.savedAnchor.y && g.tray === 360;
+  }, "normal layout restored");
+  const after = await qcPanel.eval("window.pokepets.debugQuickChat('geometry')");
+  if (after.layoutAnchor.y === before.layoutAnchor.y && before.savedAnchor.y > before.layoutAnchor.y + 1) throw new Error("pet wasn't moved back");
   await qcPanel.eval("window.pokepets.setSettings({ petSize: 'medium' })");
 });
 

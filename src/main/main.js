@@ -21,7 +21,8 @@ const { T3Connection } = require("./t3/connection");
 const { CredentialStore } = require("./t3/credentials");
 const t3Server = require("./t3/server");
 const { QuickChat } = require("./quickchat/controller");
-const { ComposerWindow } = require("./quickchat/window");
+const { ComposerWindow, INSET: COMPOSER_INSET } = require("./quickchat/window");
+const { planVertical } = require("./quickchat/placement");
 
 // Development and production keep separate data, hook dirs, ports and app names (the name also
 // keys Electron's Keychain item, so future credentials stay separate too). See profile.js.
@@ -398,11 +399,17 @@ function defaultAnchor() {
   return { x: a.x + a.width - 110, y: a.y + a.height - 16 };
 }
 
-/** Places the window so the pet sits at `anchor`, with cards above it (or below near the top). */
-function computePetLayout(anchor) {
+/** How many cards fit in `tray` points (46-point cards, 6 apart, plus the "View all" chip). */
+const cardsThatFit = (tray) => Math.max(1, Math.min(6, Math.floor((tray - 30) / 52)));
+
+/**
+ * Places the window so the pet sits at `anchor`, with cards above it (or below near the top).
+ * `tray` is the room for cards; Quick Chat lowers it for a while when space is short.
+ */
+function computePetLayout(anchor, { tray = TRAY_SPACE } = {}) {
   const stage = PET_STAGE[settings().petSize] ?? PET_STAGE.medium;
   const w = PET_WIN_W;
-  const h = stage + PET_PAD * 2 + TRAY_SPACE;
+  const h = stage + PET_PAD * 2 + tray;
   const want = anchor ?? defaultAnchor();
   const display = screen.getDisplayNearestPoint({ x: Math.round(want.x), y: Math.round(want.y) });
   const a = display.workArea;
@@ -412,7 +419,56 @@ function computePetLayout(anchor) {
   const placement = ay - (h - PET_PAD) >= a.y ? "above" : "below";
   const x = Math.round(clamp(ax - w / 2, a.x, a.x + a.width - w));
   const y = Math.round(placement === "above" ? ay + PET_PAD - h : ay - stage - PET_PAD);
-  return { placement, petX: Math.round(ax - x), stage, anchor: { x: ax, y: ay }, bounds: { x, y, width: w, height: h } };
+  return { placement, petX: Math.round(ax - x), stage, room: cardsThatFit(tray), anchor: { x: ax, y: ay }, bounds: { x, y, width: w, height: h } };
+}
+
+// While Quick Chat is open the pet may sit somewhere else for a while, so its cards fit above it
+// and the composer right below it. This is never saved: closing Quick Chat goes back to the saved
+// spot (or wherever you dragged the pet meanwhile). { from, anchor, tray } or null.
+let quickChatLayout = null;
+
+/** The pet's layout now: the saved spot, or Quick Chat's temporary one while it's open. */
+function currentPetLayout(anchor = settings().petAnchor) {
+  if (!quickChatLayout) return computePetLayout(anchor);
+  return computePetLayout(quickChatLayout.anchor, { tray: quickChatLayout.tray });
+}
+
+/**
+ * Plans Quick Chat's layout for a composer `height` points tall (window height). The pet only
+ * ever moves up and the card area only shrinks while Quick Chat stays open, so typing, expanding
+ * the options and collapsing them again never makes the pet bounce.
+ */
+function planQuickChatLayout(height, { from } = {}) {
+  const start = from ?? quickChatLayout?.from ?? petLayout?.anchor ?? settings().petAnchor ?? defaultAnchor();
+  const stage = PET_STAGE[settings().petSize] ?? PET_STAGE.medium;
+  const display = screen.getDisplayNearestPoint({ x: Math.round(start.x), y: Math.round(start.y) });
+  const prev = from ? null : quickChatLayout;
+  const plan = planVertical({
+    want: prev ? prev.anchor : start,
+    stage,
+    workArea: display.workArea,
+    composerHeight: height - COMPOSER_INSET * 2,
+    tray: prev ? prev.tray : TRAY_SPACE,
+    minTray: 160,
+    pad: PET_PAD,
+  });
+  // Doesn't fit even compacted (a very small display): keep the pet where it is.
+  if (!plan) return prev ?? { from: start, anchor: start, tray: TRAY_SPACE, fallback: true };
+  return { from: start, anchor: prev ? { x: plan.anchor.x, y: Math.min(plan.anchor.y, prev.anchor.y) } : plan.anchor, tray: prev ? Math.min(plan.tray, prev.tray) : plan.tray };
+}
+
+function applyQuickChatLayout(height, opts) {
+  const next = planQuickChatLayout(height, opts);
+  const same = quickChatLayout && next.anchor.x === quickChatLayout.anchor.x && next.anchor.y === quickChatLayout.anchor.y && next.tray === quickChatLayout.tray;
+  quickChatLayout = next;
+  if (!same) swapPetLayout(currentPetLayout());
+}
+
+/** Quick Chat closed: back to the saved spot and the normal card area. */
+function endQuickChatLayout() {
+  if (!quickChatLayout) return;
+  quickChatLayout = null;
+  applyPetLayout();
 }
 
 /** The pet's own rectangle on screen (used to anchor the panel). */
@@ -440,7 +496,7 @@ function composerAnchor() {
 }
 
 function applyPetLayout(anchor = settings().petAnchor) {
-  return swapPetLayout(computePetLayout(anchor));
+  return swapPetLayout(currentPetLayout(anchor));
 }
 
 let pendingSwap = null;
@@ -456,7 +512,8 @@ function swapPetLayout(layout) {
   const [x, y] = petWin.getPosition();
   const same = prev && prev.placement === layout.placement && prev.petX === layout.petX && prev.stage === layout.stage;
   if (same) {
-    if (x !== layout.bounds.x || y !== layout.bounds.y) petWin.setBounds(layout.bounds);
+    const b = petWin.getBounds();
+    if (x !== layout.bounds.x || y !== layout.bounds.y || b.height !== layout.bounds.height) petWin.setBounds(layout.bounds);
     petWin.webContents.send("pet-layout", layout);
     composer?.reposition();
     return layout;
@@ -485,7 +542,7 @@ const webPrefs = () => ({
 });
 
 function createPet() {
-  petLayout = computePetLayout(settings().petAnchor);
+  petLayout = currentPetLayout();
   petWin = new BrowserWindow({
     ...petLayout.bounds,
     frame: false,
@@ -816,13 +873,17 @@ function registerIpc() {
       // Moves the pet (and so the composer) for placement tests: arg is { x, y, size }.
       const { x, y, size } = arg ?? {};
       if (size && size !== settings().petSize) applySettings({ petSize: size });
-      applyPetLayout({ x: Number(x), y: Number(y) });
+      // Like dragging the pet there: it becomes the saved spot.
+      const layout = computePetLayout({ x: Number(x), y: Number(y) });
+      settingsStore.data.petAnchor = layout.anchor;
+      if (quickChatLayout) quickChatLayout = planQuickChatLayout(composer.height, { from: layout.anchor });
+      applyPetLayout();
       return new Promise((r) => setTimeout(r, 150)).then(() => composer.reposition());
     }
     if (op === "geometry") {
       const anchor = composerAnchor();
       const b = composer.win?.getBounds() ?? null;
-      return { composer: b, side: composer.side, pet: anchor?.pet ?? null, cards: anchor?.cards ?? null, workArea: anchor ? screen.getDisplayMatching(anchor.pet).workArea : null };
+      return { composer: b, inset: COMPOSER_INSET, side: composer.side, pet: anchor?.pet ?? null, cards: anchor?.cards ?? null, petWindow: petWin.getBounds(), savedAnchor: settings().petAnchor ?? null, layoutAnchor: petLayout.anchor, tray: petLayout.bounds.height - petLayout.stage - 2 * PET_PAD, workArea: anchor ? screen.getDisplayMatching(anchor.pet).workArea : null };
     }
     if (op === "open-many") return Promise.all([openQuickChat(), openQuickChat(), openQuickChat()]).then(() => BrowserWindow.getAllWindows().filter((w) => w.webContents.getURL().endsWith("/quickchat.html")).length);
     return { visible: composer.isVisible(), draft: quickChat.draft, pending: [...quickChatPending.keys()] };
@@ -927,10 +988,14 @@ function endDrag(what) {
   if (!petWin) return;
   if (d.moved) {
     const layout = computePetLayout({ x: d.anchor.x + d.dx, y: d.anchor.y + d.dy });
+    // You moved the pet: that's its new saved spot, also after Quick Chat closes.
     settingsStore.data.petAnchor = layout.anchor;
     settingsStore.saveSoon();
     petWin.webContents.send("pet-drag", { phase: "end" });
-    swapPetLayout(layout);
+    if (quickChatLayout) {
+      quickChatLayout = planQuickChatLayout(composer.height, { from: layout.anchor });
+      swapPetLayout(currentPetLayout());
+    } else swapPetLayout(layout);
     return;
   }
   petWin.webContents.send("pet-drag", { phase: "cancel" });
@@ -1123,6 +1188,9 @@ app.whenReady().then(async () => {
     anchor: () => (settings().petVisible ? composerAnchor() : null),
     ownBundleIds: ["com.osirispatience.agent-pokepets", "com.github.Electron"],
     headless: HEADLESS,
+    // Cards above the pet, composer below it, for as long as it's open.
+    beforePlace: (height) => settings().petVisible && applyQuickChatLayout(height, quickChatLayout ? undefined : { from: settings().petAnchor ?? petLayout?.anchor }),
+    onHide: endQuickChatLayout,
   });
 
   tracker = new UsageTracker(usageStore, { applyCredit: onUsageCredit });

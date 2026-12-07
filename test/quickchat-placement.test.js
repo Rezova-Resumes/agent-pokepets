@@ -11,9 +11,9 @@ const PET_STAGE = { small: 150, medium: 196, large: 240 };
 const PET_WIN_W = 340;
 const PET_PAD = 8;
 const TRAY_SPACE = 360;
-function petLayout(anchor, size, a) {
+function petLayout(anchor, size, a, tray = TRAY_SPACE) {
   const stage = PET_STAGE[size];
-  const h = stage + PET_PAD * 2 + TRAY_SPACE;
+  const h = stage + PET_PAD * 2 + tray;
   const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
   const ax = clamp(anchor.x, a.x + stage / 2, a.x + a.width - stage / 2);
   const ay = clamp(anchor.y, a.y + stage + PET_PAD, a.y + a.height);
@@ -114,4 +114,52 @@ test("growing keeps its side when it still fits, so it doesn't jump while you ty
   const tall = { width: 380, height: 300 };
   assert.equal(placeComposer({ pet, cards: null, workArea: a, size: tall }).side, "below");
   assert.equal(placeComposer({ pet, cards: null, workArea: a, size: tall, prefer: "left" }).side, "left");
+});
+
+// ---------- the vertical layout while Quick Chat is open ----------
+
+const { planVertical } = require("../src/main/quickchat/placement");
+
+test("while open: cards above, composer below at every spot, moving the pet as little as possible", () => {
+  for (const [name, a] of Object.entries(DISPLAYS)) {
+    for (const size of Object.keys(PET_STAGE)) {
+      const stage = PET_STAGE[size];
+      for (const fx of [0, 0.5, 1]) {
+        for (const fy of [0, 0.3, 0.6, 0.85, 1]) {
+          const want = { x: a.x + a.width * fx, y: a.y + a.height * fy };
+          for (const composerHeight of [75, 330]) {
+            const plan = planVertical({ want, stage, workArea: a, composerHeight, tray: TRAY_SPACE, minTray: 160, pad: PET_PAD });
+            const where = `${name} ${size} (${fx},${fy}) ${composerHeight}`;
+            if (!plan) {
+              // Only when the pet, the smallest card area and the composer can't stack at all.
+              assert.ok(stage + PET_PAD + 160 + 4 + composerHeight + MARGIN > a.height, `${where}: no vertical layout`);
+              continue;
+            }
+            const { pet, cards, placement } = petLayout(plan.anchor, size, a, plan.tray);
+            assert.equal(placement, "above", `${where}: cards above`);
+            const p = placeComposer({ pet, cards, workArea: a, size: { width: 360, height: composerHeight } });
+            assert.equal(p.side, "below", `${where}: composer below`);
+            // Moved only as far as needed.
+            const wantBottom = Math.min(Math.max(want.y, a.y + stage + PET_PAD + TRAY_SPACE), a.y + a.height);
+            if (wantBottom + 4 + composerHeight <= a.y + a.height - MARGIN && plan.tray === TRAY_SPACE) assert.equal(plan.anchor.y, wantBottom, `${where}: didn't need to move`);
+          }
+        }
+      }
+    }
+  }
+});
+
+test("on a short display the card area shrinks before giving up; too short gives null", () => {
+  const short = { x: 0, y: 25, width: 1280, height: 800 };
+  const plan = planVertical({ want: { x: 600, y: 300 }, stage: 240, workArea: short, composerHeight: 330, tray: TRAY_SPACE, minTray: 160, pad: PET_PAD });
+  assert.ok(plan.tray < TRAY_SPACE && plan.tray >= 160);
+  assert.equal(planVertical({ want: { x: 600, y: 300 }, stage: 240, workArea: { x: 0, y: 25, width: 800, height: 420 }, composerHeight: 330, tray: TRAY_SPACE, minTray: 160, pad: PET_PAD }), null);
+});
+
+test("the window's shadow margin is outside the placement rules: the card is what's placed", () => {
+  const a = DISPLAYS.laptop;
+  const { pet, cards } = petLayout({ x: 756, y: 640 }, "medium", a);
+  const plain = placeComposer({ pet, cards, workArea: a, size: { width: 360, height: 80 } });
+  const inset = placeComposer({ pet, cards, workArea: a, size: { width: 392, height: 112 }, inset: 16 });
+  assert.deepEqual([inset.x + 16, inset.y + 16, inset.side, inset.pointer], [plain.x, plain.y, plain.side, plain.pointer]);
 });

@@ -35,7 +35,7 @@ Tokens are counted the way T3 Code's usage page counts them: fresh input + cache
 
 Press Option-Space (Control-Option-Q if ChatGPT, Codex or Raycast was running when you first got this version) to open a small composer attached to the pet. Press it again, or Escape, to close it; your draft stays in memory (never on disk) and focus goes back to the app you were in. It needs the T3 Code sign-in below.
 
-- It opens under the pet, centered on it. Where there's no room, it goes beside the pet, or above the cards. It never covers the cards and stays on the pet's screen.
+- It opens under the pet, centered on it, with the thread cards above the pet. If the screen is short there, the pet moves up a little (or the card stack gets shorter) until Quick Chat closes; that temporary spot is never saved, and dragging the pet meanwhile sets a new one. Only on a very small display does it go beside the pet.
 - Type and press Return to send; Shift-Return adds a line. The model picker sits next to Send; your model and thinking effort are remembered.
 - A fresh Quick Chat goes to a new thread in No project (T3's scratch folder) with Approval required. The options button (⌘,) shows the project, thread, thinking effort, runtime mode and other model options. ⌘1–5 open the pickers directly; arrows, typing to filter, Return and Escape work inside them.
 - Anything that isn't the default (another project, an existing thread, a higher mode) shows as an amber pill above the text box, with × to undo it, and a dot on the options button.
