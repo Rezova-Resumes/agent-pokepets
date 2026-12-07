@@ -4,9 +4,11 @@
 //
 // Duplicate protection:
 // - One submission at a time.
-// - Each submission gets a clientRequestId. T3 runs a launch or send with the same id only once,
-//   so if the outcome is unknown (timeout, dropped connection), pressing Send again with the same
-//   message and target reuses that id and can't start a second agent.
+// - Each submission gets a clientRequestId. T3 runs a launch or send with the same id only once.
+//   Every submission that didn't clearly succeed keeps its id, keyed by its message and target,
+//   so sending it again later reuses that id and can't start a second agent, even if other
+//   messages were sent in between. A failure is never taken as proof that nothing ran: the ids
+//   are dropped only after a success, or after a day.
 // - The client never resends by itself, except when T3 confirms the call didn't run.
 // - The same message to the same target right after it was sent is refused for a few seconds.
 
@@ -16,6 +18,8 @@ const { T3Unavailable, T3Untrusted } = require("../t3/server");
 
 const RECENT_PROJECTS = 8;
 const RESEND_GUARD_MS = 10_000;
+const KEEP_REQUEST_IDS_MS = 24 * 3600 * 1000;
+const MAX_UNCERTAIN = 100;
 
 /** Same message, same target: a retry of the same submission. */
 const fingerprint = (c) => JSON.stringify([String(c.prompt ?? "").trim(), c.projectId, c.threadId ?? null, c.providerInstanceId ?? null, c.model ?? null, c.options ?? {}, c.runtimeMode ?? null]);
@@ -32,7 +36,7 @@ class QuickChat {
     Object.assign(this, { connection, memory, onSent, now, newRequestId });
     this.draft = ""; // never written to disk
     this.sending = false;
-    this.pending = null; // { fingerprint, clientRequestId } for a submission whose outcome is unknown
+    this.uncertain = new Map(); // fingerprint → { clientRequestId, at }: submissions that didn't clearly succeed
     this.lastSent = null; // { fingerprint, at }
   }
 
@@ -80,6 +84,14 @@ class QuickChat {
     };
   }
 
+  /** The request id for this message and target: the earlier one if it's still uncertain. */
+  #requestIdFor(fp) {
+    const now = this.now();
+    for (const [k, v] of this.uncertain) if (now - v.at > KEEP_REQUEST_IDS_MS) this.uncertain.delete(k);
+    while (this.uncertain.size >= MAX_UNCERTAIN) this.uncertain.delete(this.uncertain.keys().next().value);
+    return this.uncertain.get(fp)?.clientRequestId ?? this.newRequestId();
+  }
+
   /** Remembers picks as they're made, so the next Quick Chat starts with them. */
   remember(choice) {
     const m = this.#memory();
@@ -110,20 +122,18 @@ class QuickChat {
         this.connection.capabilities(),
         choice?.threadId ? this.connection.threads({ projectId: choice.projectId }) : null,
       ]);
-      // Same message and target as a submission whose outcome is unknown: same request id.
-      const clientRequestId = this.pending?.fingerprint === fp ? this.pending.clientRequestId : this.newRequestId();
+      const clientRequestId = this.#requestIdFor(fp);
       const { tool, args, summary } = model.buildSubmission({ choice, access, caps, projects: projects?.projects, threads, clientRequestId });
-      this.pending = { fingerprint: fp, clientRequestId };
+      // Recorded before the call, so any outcome short of success keeps it.
+      this.uncertain.set(fp, { clientRequestId, at: this.now() });
       let result;
       try {
-        // Resent only if T3 confirms it didn't run; the request id makes even that a no-op twice.
+        // Resent only if T3 confirms it didn't run; the request id makes even that run once.
         result = await this.connection.call(tool, args, { resendIfNotExecuted: true });
       } catch (err) {
-        // The call didn't run: a new attempt may use a new id.
-        if (err instanceof McpNotExecutedError || err instanceof McpAuthError || err instanceof McpToolError) this.pending = null;
         return { ok: false, error: describe(err), retrySafe: true };
       }
-      this.pending = null;
+      this.uncertain.delete(fp);
       this.lastSent = { fingerprint: fp, at: this.now() };
       this.draft = "";
       this.remember({ ...choice, options: choice.threadId ? undefined : choice.options });

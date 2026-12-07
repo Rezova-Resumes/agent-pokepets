@@ -31,6 +31,7 @@ class ComposerWindow {
     this.previousApp = null;
     this.closeTimer = null;
     this.height = 180;
+    this.opening = null; // the show() in progress, so repeated presses share it
   }
 
   get webContents() {
@@ -60,6 +61,11 @@ class ComposerWindow {
       webPreferences: { preload: this.preload, contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true },
     });
     win.setAlwaysOnTop(true, "pop-up-menu");
+    // POKEPETS_HEADLESS: invisible, click-through and never focused, for tests and agents.
+    if (this.headless) {
+      win.setOpacity(0);
+      win.setIgnoreMouseEvents(true);
+    }
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     // Nothing in the composer navigates or opens windows.
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -97,25 +103,43 @@ class ComposerWindow {
     this.win.setPosition(x, y);
   }
 
-  /** Shows the composer and focuses its text box. Pressing the shortcut again refocuses it. */
-  async show() {
+  /**
+   * Shows the composer and focuses its text box. Pressing the shortcut again refocuses it.
+   * Presses that arrive while it's still opening join that opening instead of starting another,
+   * so only one window is ever created and the app to return to is recorded once.
+   */
+  show() {
     clearTimeout(this.closeTimer);
+    if (this.opening) return this.opening;
     if (this.isVisible()) {
-      this.app.focus({ steal: true });
-      this.win.focus();
+      this.#focus();
       this.win.webContents.send("qc-focus");
-      return;
+      return Promise.resolve();
     }
+    this.opening = this.#open().finally(() => (this.opening = null));
+    return this.opening;
+  }
+
+  async #open() {
     // Before anything of ours takes focus.
-    this.previousApp = await focus.frontmostBundleId({ ownIds: this.ownBundleIds }).catch(() => null);
+    this.previousApp = this.headless ? null : await focus.frontmostBundleId({ ownIds: this.ownBundleIds }).catch(() => null);
     const fresh = !this.win || this.win.isDestroyed();
     const win = fresh ? this.#create() : this.win;
     if (fresh) await new Promise((r) => win.webContents.once("did-finish-load", r));
+    if (win.isDestroyed()) return;
     this.#place();
     win.webContents.send("qc-open");
-    win.show();
+    if (this.headless) win.showInactive();
+    else {
+      win.show();
+      this.#focus();
+    }
+  }
+
+  #focus() {
+    if (this.headless) return;
     this.app.focus({ steal: true });
-    win.focus();
+    this.win.focus();
   }
 
   /** Hides it. With `restoreFocus`, the app that was in front before gets focus back. */

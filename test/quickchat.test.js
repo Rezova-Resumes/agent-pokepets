@@ -325,7 +325,7 @@ test("sending to an existing thread queues; blocked threads are refused before c
   }
 });
 
-test("a refusal from T3 is shown and the next attempt gets a new request id", async () => {
+test("a refusal from T3 is shown, and sending again reuses the request id: a refusal isn't proof nothing ran", async () => {
   const s = await setup();
   try {
     const real = s.t3.state.tools.t3_thread_launch;
@@ -340,7 +340,7 @@ test("a refusal from T3 is shown and the next attempt gets a new request id", as
     s.t3.state.tools.t3_thread_launch = real;
     assert.equal((await s.qc.submit(choice)).ok, true);
     const ids = launchCalls(s.t3).map((c) => c.arguments.clientRequestId);
-    assert.notEqual(ids[0], ids[1]);
+    assert.equal(ids[0], ids[1]);
   } finally {
     await s.done();
   }
@@ -351,6 +351,57 @@ test("error messages never claim something wasn't sent when it might have been",
   const { McpNotExecutedError } = require("../src/main/t3/mcp");
   assert.match(describeErr(new T3Unavailable("T3 Code didn't answer in time.")), /may still have received it/);
   assert.match(describeErr(new McpNotExecutedError()), /nothing was sent/);
+});
+
+test("several uncertain submissions each keep their request id, whatever is sent in between", async () => {
+  const s = await setup();
+  try {
+    await s.qc.load();
+    // Three different messages; T3 runs each, but every answer is lost.
+    s.conn.client.timeoutMs = 150;
+    s.t3.state.hooks.beforeTool = (name) => name === "t3_thread_launch" && new Promise((r) => setTimeout(r, 400));
+    const prompts = ["First", "Second", "Third"];
+    for (const p of prompts) assert.equal((await s.qc.submit({ ...choice, prompt: p })).ok, false);
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(s.t3.state.launchCount, 3);
+    s.t3.state.hooks.beforeTool = null;
+    s.conn.client.timeoutMs = 15_000;
+    // A different, successful message in between doesn't drop the others' ids.
+    assert.equal((await s.qc.submit({ ...choice, prompt: "Unrelated" })).ok, true);
+    assert.equal(s.t3.state.launchCount, 4);
+    // Retrying the first three, in another order: T3 sees their original ids, no new agents.
+    for (const p of ["Third", "First", "Second"]) assert.equal((await s.qc.submit({ ...choice, prompt: p })).ok, true);
+    assert.equal(s.t3.state.launchCount, 4);
+    const byPrompt = new Map();
+    for (const c of launchCalls(s.t3)) byPrompt.set(c.arguments.message, [...(byPrompt.get(c.arguments.message) ?? []), c.arguments.clientRequestId]);
+    for (const p of prompts) assert.equal(new Set(byPrompt.get(p)).size, 1, `${p} kept one id`);
+    // After a success, the same message is a new submission with a new id.
+    await new Promise((r) => setTimeout(r, 0));
+    s.qc.lastSent = null;
+    await s.qc.submit({ ...choice, prompt: "First" });
+    assert.equal(new Set(launchCalls(s.t3).filter((c) => c.arguments.message === "First").map((c) => c.arguments.clientRequestId)).size, 2);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a T3 error on a send to an existing thread keeps its request id too", async () => {
+  const s = await setup();
+  try {
+    s.t3.state.rawToolReply = (msg) =>
+      msg.params.name === "t3_thread_send"
+        ? { body: { jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "internal error" } } }
+        : { body: { jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: JSON.stringify(s.t3.state.tools[msg.params.name](msg.params.arguments, { access: "approval-required" })) }] } } };
+    const c = { prompt: "Next", projectId: "p-new", threadId: "t-idle" };
+    assert.equal((await s.qc.submit(c)).ok, false);
+    s.t3.state.rawToolReply = null;
+    assert.equal((await s.qc.submit(c)).ok, true);
+    const ids = s.t3.state.toolCalls.filter((x) => x.name === "t3_thread_send").map((x) => x.arguments.clientRequestId);
+    assert.equal(ids.length, 2);
+    assert.equal(ids[0], ids[1]);
+  } finally {
+    await s.done();
+  }
 });
 
 // ---------- the shortcut ----------

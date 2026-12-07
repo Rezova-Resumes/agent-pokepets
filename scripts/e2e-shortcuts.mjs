@@ -506,6 +506,25 @@ async function shot(name) {
 }
 const chips = () => composerPage.eval("[...document.querySelectorAll('.chip-btn')].map((b) => b.innerText.replace(/\\s*▾$/, '').replace(/\\s+/g, ' '))");
 
+await check("pressing Option+Space repeatedly while it opens makes one composer", async () => {
+  eq(await qcPanel.eval("window.pokepets.debugQuickChat('open-many')"), 1, "composer windows");
+});
+
+/** Types into the composer and waits until both the text box and the main process have it. */
+async function typeText(text) {
+  const want = (await composerPage.eval("document.querySelector('#prompt').value")) + text;
+  await composerPage.send("Input.insertText", { text });
+  await until(async () => (await composerPage.eval("document.querySelector('#prompt').value")) === want && (await qcState()).draft === want, `typed "${text}"`);
+}
+async function clearText() {
+  await composerPage.eval("(() => { const p = document.querySelector('#prompt'); p.value = ''; p.dispatchEvent(new Event('input')); return true; })()");
+  await until(async () => (await qcState()).draft === "", "draft cleared");
+}
+async function escapeComposer() {
+  await key(composerPage, "Escape");
+  await until(async () => !(await qcState()).visible, "composer hidden");
+}
+
 await check("Quick Chat opens with the text box focused and asks to connect when signed out", async () => {
   await openComposer();
   const notice = await composerPage.eval("document.querySelector('#notice').innerText");
@@ -515,13 +534,12 @@ await check("Quick Chat opens with the text box focused and asks to connect when
 });
 
 await check("Escape hides it and keeps the draft in memory", async () => {
-  await composerPage.send("Input.insertText", { text: "Draft that survives" });
-  await key(composerPage, "Escape");
-  await until(async () => !(await qcState()).visible, "composer hidden");
+  await typeText("Draft that survives");
+  await escapeComposer();
   await openComposer();
   eq(await composerPage.eval("document.querySelector('#prompt').value"), "Draft that survives", "draft");
-  await composerPage.eval("(() => { const p = document.querySelector('#prompt'); p.value = ''; p.dispatchEvent(new Event('input')); return true; })()");
-  await key(composerPage, "Escape");
+  await clearText();
+  await escapeComposer();
 });
 
 await check("after connecting, it shows the project, model, thinking effort and approval mode", async () => {
@@ -540,7 +558,7 @@ await check("after connecting, it shows the project, model, thinking effort and 
 
 await check("keyboard: ⌘3 opens the model picker, arrows move, Enter picks, Escape closes only the menu", async () => {
   await key(composerPage, "Digit3", { meta: true });
-  await until(() => composerPage.eval("!document.querySelector('#menu').classList.contains('hidden')"), "menu open");
+  await until(() => composerPage.eval("Boolean(document.querySelector('.menu-item.active'))"), "menu open with its items");
   await key(composerPage, "ArrowDown");
   await new Promise((r) => setTimeout(r, 150));
   await shot("3-model-menu");
@@ -549,18 +567,19 @@ await check("keyboard: ⌘3 opens the model picker, arrows move, Enter picks, Es
   eq((await chips()).length, 4, "no thinking chip for a model without effort");
   eq(await composerPage.eval("document.activeElement?.id"), "prompt", "focus back in the text box");
   await key(composerPage, "Digit3", { meta: true });
-  await until(() => composerPage.eval("!document.querySelector('#menu').classList.contains('hidden')"), "menu open again");
+  await until(() => composerPage.eval("Boolean(document.querySelector('.menu-item.active'))"), "menu open again with its items");
   await key(composerPage, "ArrowUp");
   await key(composerPage, "Enter");
   await until(async () => (await chips())[2] === "Claude Opus 5.5", "model back");
   await key(composerPage, "Digit3", { meta: true });
+  await until(() => composerPage.eval("Boolean(document.querySelector('.menu-item.active'))"), "menu open a third time");
   await key(composerPage, "Escape");
   await until(() => composerPage.eval("document.querySelector('#menu').classList.contains('hidden')"), "menu closed");
   eq((await qcState()).visible, true, "composer still open");
 });
 
 await check("Enter sends one launch, even when pressed twice; the pet shows a working card", async () => {
-  await composerPage.send("Input.insertText", { text: "Write the release notes" });
+  await typeText("Write the release notes");
   await key(composerPage, "Enter");
   await key(composerPage, "Enter");
   await until(() => qcCalls("t3_thread_launch").length >= 1, "launch");
@@ -576,13 +595,13 @@ await check("Enter sends one launch, even when pressed twice; the pet shows a wo
 await check("an existing running thread gets the message queued, never steered", async () => {
   await openComposer();
   await key(composerPage, "Digit2", { meta: true });
-  await until(() => composerPage.eval("document.querySelectorAll('.menu-item').length >= 2"), "thread list");
+  await until(() => composerPage.eval("document.querySelectorAll('.menu-item').length >= 2 && Boolean(document.querySelector('.menu-item.active'))"), "thread list");
   await key(composerPage, "ArrowDown");
   await key(composerPage, "Enter");
   await until(async () => (await chips())[1] === "Busy thread", "thread picked");
   const summary = await composerPage.eval("document.querySelector('#summary').innerText");
   if (!/Queues after its current turn in Busy thread/.test(summary)) throw new Error(`summary: ${summary}`);
-  await composerPage.send("Input.insertText", { text: "Also update the changelog" });
+  await typeText("Also update the changelog");
   await shot("4-existing-thread");
   await key(composerPage, "Enter");
   await until(() => qcCalls("t3_thread_send").length === 1, "send");

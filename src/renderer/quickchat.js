@@ -433,12 +433,11 @@ sendBtn.addEventListener("click", submit);
 
 // ---------- keyboard ----------
 
-let draftTimer = null;
+// The main process keeps the draft in memory; it's sent on every change, so it's never behind.
 prompt.addEventListener("input", () => {
+  qc.setDraft(prompt.value);
   showError(null);
   render();
-  clearTimeout(draftTimer);
-  draftTimer = setTimeout(() => qc.setDraft(prompt.value), 250);
 });
 prompt.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.isComposing) {

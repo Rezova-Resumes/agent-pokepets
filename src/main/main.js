@@ -592,7 +592,7 @@ function setPetVisible(visible) {
 function openQuickChat() {
   if (!settings().petVisible) setPetVisible(true);
   panelWin?.hide();
-  composer.show().catch((err) => console.error("[quick chat]", err.message));
+  return composer.show().catch((err) => console.error("[quick chat]", err.message));
 }
 
 function registerQuickChatIpc() {
@@ -788,7 +788,8 @@ function registerIpc() {
   handle("debug-quick-chat", (op) => {
     if (!DEBUG || PROFILE.kind === "prod") throw new Error("debug only");
     if (op === "open") return openQuickChat();
-    return { visible: composer.isVisible(), focused: Boolean(composer.win && !composer.win.isDestroyed() && composer.win.isFocused()), pending: [...quickChatPending.keys()] };
+    if (op === "open-many") return Promise.all([openQuickChat(), openQuickChat(), openQuickChat()]).then(() => BrowserWindow.getAllWindows().filter((w) => w.webContents.getURL().endsWith("/quickchat.html")).length);
+    return { visible: composer.isVisible(), draft: quickChat.draft, pending: [...quickChatPending.keys()] };
   });
   handle("debug-safe-storage", (op, value) => {
     if (!DEBUG || PROFILE.kind === "prod") throw new Error("debug only");
@@ -1085,6 +1086,7 @@ app.whenReady().then(async () => {
     html: path.join(RENDERER, "quickchat.html"),
     anchor: () => (settings().petVisible ? petRect() : null),
     ownBundleIds: ["com.osirispatience.agent-pokepets", "com.github.Electron"],
+    headless: HEADLESS,
   });
 
   tracker = new UsageTracker(usageStore, { applyCredit: onUsageCredit });
