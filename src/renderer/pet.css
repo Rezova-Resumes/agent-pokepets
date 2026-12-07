@@ -356,7 +356,7 @@ body.dragging #tray {
   border-radius: 999px;
   background: var(--card-bg);
   box-shadow: var(--card-shadow), 0 0 0 0.5px var(--card-ring);
-  color: var(--fg-2);
+  color: var(--tone, var(--fg-2));
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
@@ -365,7 +365,7 @@ body.dragging #tray {
 }
 .more:hover {
   transform: translateY(-1px) scale(1.03);
-  color: var(--fg);
+  color: var(--tone, var(--fg));
 }
 
 /* ---------------- pet ---------------- */
