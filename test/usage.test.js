@@ -66,7 +66,9 @@ function tmpTracker(installedAt) {
 }
 
 test("tracker: starts fresh, dedupes Claude content blocks, and resumes by offset", async () => {
-  const installedAt = Date.now();
+  // In the past, so the file written below is newer than the install even with a coarse
+  // filesystem clock (Linux can stamp mtimes a few ms behind Date.now()).
+  const installedAt = Date.now() - 2000;
   const { claudeDir, store, tracker } = tmpTracker(installedAt);
   const file = path.join(claudeDir, "s.jsonl");
   const usage = { input_tokens: 10, cache_read_input_tokens: 100, cache_creation_input_tokens: 0, output_tokens: 5 };
