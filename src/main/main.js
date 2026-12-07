@@ -6,6 +6,7 @@ const { execFile } = require("node:child_process");
 
 const { JsonStore } = require("./store");
 const { UsageTracker } = require("./usage/tracker");
+const { saveGameCredit } = require("./usage/credit");
 const { T3Source } = require("./sources/t3");
 const { HookSource, defaultIsT3Hosted } = require("./sources/hooks");
 const { CodexReadSource } = require("./sources/codex-read");
@@ -249,9 +250,11 @@ function pruneReviewed() {
   for (const [k, t] of Object.entries(uiStore.data.reviewed)) if (t < cutoff) delete uiStore.data.reviewed[k];
 }
 
-function onUsage(credited) {
-  const tokens = credited.reduce((s, c) => s + c.tokens, 0);
-  applyTokens(tokens);
+function onUsageCredit(credit) {
+  const events = saveGameCredit(gameStore, credit, { pokedex: POKEDEX, settings: settings() });
+  if (events === null) return;
+  handleGameEvents(events);
+  broadcast();
 }
 
 function applyTokens(tokens) {
@@ -904,8 +907,7 @@ app.whenReady().then(async () => {
   t3Connection.on("change", broadcast);
   t3Connection.init();
 
-  tracker = new UsageTracker(usageStore);
-  tracker.on("usage", onUsage);
+  tracker = new UsageTracker(usageStore, { applyCredit: onUsageCredit });
   tracker.on("error", (err) => console.error("[usage]", err.message));
 
   registerIpc();
