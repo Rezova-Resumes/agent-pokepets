@@ -67,7 +67,7 @@ function validateApp(version) {
 
   // Outside app.asar, Resources holds only what Electron and packager put there.
   const resources = path.join(APP, "Contents/Resources");
-  const stray = fs.readdirSync(resources).filter((f) => !/^(app\.asar|electron\.icns|[A-Za-z_]+\.lproj)$/.test(f));
+  const stray = fs.readdirSync(resources).filter((f) => !/^(app\.asar|electron\.icns|[A-Za-z0-9_]+\.lproj)$/.test(f));
   if (stray.length) fail(`Contents/Resources has unexpected files: ${stray.join(", ")}`);
 
   // app.asar must be exactly the tracked, allowlisted files, unchanged, with no credentials.
