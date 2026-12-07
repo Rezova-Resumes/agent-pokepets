@@ -436,6 +436,49 @@ function shortcutRow(sc) {
   return el("div", { class: "field" }, el("span", { class: "label" }, sc.label, shortcutHint(sc)), el("div", { class: "shortcut-controls" }, cap, onOff));
 }
 
+// ---------- T3 Code connection ----------
+
+const ACCESS_LABELS = {
+  "read-only": "Read only",
+  "approval-required": "Approval required",
+  "auto-accept-edits": "Auto-accept edits",
+  auto: "Auto",
+  "full-access": "Full access",
+};
+let t3Busy = false;
+
+function t3Action(fn) {
+  if (t3Busy) return;
+  t3Busy = true;
+  render();
+  fn()
+    .catch(() => {}) // the error shows up in state.t3Connection
+    .finally(() => {
+      t3Busy = false;
+      render();
+    });
+}
+
+function t3ConnectionRows() {
+  const c = state.t3Connection ?? { status: "signed-out" };
+  const btn = (label, onclick, primary) => el("button", { class: primary ? "btn primary" : "btn", disabled: t3Busy && c.status !== "connecting", onclick }, label);
+  const who = state.profile?.dev ? "this development build" : state.profile?.kind === "custom" ? "this test profile" : "Agent PokePets";
+  if (c.status === "connecting") {
+    return [field("Waiting for approval…", "Approve it on the T3 Code page in your browser. Approval required is the safest level.", btn("Cancel", () => api.t3CancelConnect()))];
+  }
+  if (c.status === "connected") {
+    const level = ACCESS_LABELS[c.access] ?? "Unknown access";
+    const until = c.expiresAt ? new Date(c.expiresAt).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : null;
+    const rows = [field(`Connected${c.label ? ` to ${c.label}` : ""}`, `${level}${until ? ` · until ${until}` : ""}`, btn("Disconnect", () => t3Action(() => api.t3Disconnect())))];
+    if (c.access === "read-only") rows.push(field(el("small", { class: "warn" }, "Read only can't start or message threads. To change it, disconnect and connect again."), null, null));
+    if (c.access === "auto" || c.access === "full-access") rows.push(field(el("small", { class: "warn" }, "Threads started from here may run without asking you. To lower this, disconnect and connect again."), null, null));
+    if (c.error) rows.push(field(el("small", { class: "warn" }, c.error), null, null));
+    return rows;
+  }
+  const hint = c.error ? el("small", { class: "warn" }, c.error) : `Lets ${who} start and message T3 threads. You choose what it may do on T3's approval page.`;
+  return [field("Connect T3 Code", hint, btn("Connect", () => t3Action(() => api.t3Connect()), true))];
+}
+
 function antigravityHookControl(hook, manageHooks) {
   if (!manageHooks) return el("small", { class: "muted-note" }, "Installed app only");
   if (!hook || hook.error) return el("span", { class: "warn" }, "Unreadable");
@@ -507,6 +550,8 @@ function renderSettings() {
       field("Keep finished agents for", "Minutes, unless you open or dismiss them", numberField(s.readyRetentionMin, { min: 5, step: 5, onchange: (v) => set({ readyRetentionMin: v }) })),
       field("Notifications", "macOS alerts for agents that need you, encounters and evolutions", toggle(s.notifications, (v) => set({ notifications: v }))),
     ),
+    el("div", { class: "settings-title" }, "T3 Code sign-in"),
+    el("div", { class: "settings-group", id: "t3-connection" }, t3ConnectionRows()),
     el("div", { class: "settings-title" }, "Progress"),
     el(
       "div",

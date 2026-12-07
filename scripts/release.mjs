@@ -112,7 +112,8 @@ async function smokeTest() {
   const before = fingerprint();
   try {
     const child = spawn(path.join(APP, "Contents/MacOS", APP_NAME), ["--remote-debugging-port=0"], {
-      env: { ...env, HOME: tmp, POKEPETS_DATA_DIR: dataDir },
+      // No T3 variables and an empty T3 home: the smoke test can't reach the real T3 Code.
+      env: { ...Object.fromEntries(Object.entries(env).filter(([k]) => !/^T3(CODE)?_/.test(k))), HOME: tmp, T3CODE_HOME: path.join(tmp, ".t3"), POKEPETS_DATA_DIR: dataDir },
       stdio: "ignore",
     });
     procs.add(child);
@@ -128,6 +129,7 @@ async function smokeTest() {
       fail(`throwaway profile isn't isolated: ${JSON.stringify(p)}`);
     }
     if (!Array.isArray(state.shortcuts) || state.shortcuts[0]?.id !== "togglePet") fail("shortcut state missing");
+    if (state.t3Connection?.status !== "signed-out") fail(`a fresh profile isn't signed out of T3: ${state.t3Connection?.status}`);
     await procs.stop(child);
     if (fingerprint() !== before) fail("the smoke test changed production files");
     return { profile: p.kind, appName: p.appName };

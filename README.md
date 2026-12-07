@@ -31,6 +31,15 @@ Tokens are counted the way T3 Code's usage page counts them: fresh input + cache
 - Click the pet for the agent list, party and settings. Drag it anywhere; it walks in the direction you carry it and lands with a bounce. Control-Option-P hides or shows it; change or turn off the shortcut in Settings → Keyboard shortcuts.
 - Click the menu-bar Poké Ball for the same panel; right-click for the menu.
 
+## T3 Code sign-in
+
+Settings → T3 Code sign-in → Connect opens T3 Code's approval page in your browser. There you pick what Agent PokePets may do, from Read only to Full access; Approval required is the safest level that can still start threads. T3 enforces that level on every thread the app starts, so the app can't raise it. The sign-in lasts 30 days. Disconnect ends it on T3's side too.
+
+- The app only connects to T3 at the address in `~/.t3/userdata/server-runtime.json` (or `$T3CODE_HOME`), only over http on 127.0.0.1, localhost or [::1], and only if T3's sign-in metadata matches that address. The sign-in uses PKCE, a random state and T3's issuer check, on a one-time listener on 127.0.0.1.
+- The token stays in the main process. It's stored encrypted in the profile's data folder as `t3-auth.bin`, with the key in the login Keychain under the profile's app name, so the installed app and dev builds sign in separately. macOS may ask once for Keychain access after you install a new build.
+- `npm run verify:keychain` checks this against the real Keychain: dev and packaged test profiles each get their own key and can't decrypt each other's data. It never starts the installed profile and removes the Keychain items it creates.
+- Nothing polls T3 for this. Projects, threads and models are fetched when needed and cached for 10 minutes.
+
 ## Install
 
 Handing this to someone else's coding agent? Point it at [INSTALL-FOR-AGENTS.md](INSTALL-FOR-AGENTS.md).

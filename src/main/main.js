@@ -1,5 +1,5 @@
 "use strict";
-const { app, BrowserWindow, Tray, Menu, ipcMain, screen, shell, nativeImage, globalShortcut, Notification } = require("electron");
+const { app, BrowserWindow, Tray, Menu, ipcMain, screen, shell, nativeImage, globalShortcut, Notification, safeStorage } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const { execFile } = require("node:child_process");
@@ -16,6 +16,9 @@ const hooksInstall = require("./hooks-install");
 const { trayImage } = require("./icons");
 const shortcuts = require("./shortcuts");
 const { resolveProfile, publicProfile } = require("./profile");
+const { T3Connection } = require("./t3/connection");
+const { CredentialStore } = require("./t3/credentials");
+const t3Server = require("./t3/server");
 
 // Development and production keep separate data, hook dirs, ports and app names (the name also
 // keys Electron's Keychain item, so future credentials stay separate too). See profile.js.
@@ -74,7 +77,7 @@ const TRAY_SPACE = 360; // room for the expanded stack: 6 cards plus the "View a
 const PET_PAD = 8;
 
 let settingsStore, gameStore, usageStore, uiStore;
-let tracker, t3, hooks, codexRead, sprites, shortcutManager;
+let tracker, t3, hooks, codexRead, sprites, shortcutManager, t3Connection;
 let petWin = null;
 let panelWin = null;
 let tray = null;
@@ -184,6 +187,7 @@ function view() {
     debug: DEBUG,
     dev: DEV,
     profile: publicProfile(PROFILE),
+    t3Connection: t3Connection?.view() ?? { status: "signed-out" },
     shortcuts: shortcutManager?.view() ?? [],
     shortcutsSuspended: Boolean(shortcutManager?.suspended),
     layout: petLayout,
@@ -623,6 +627,26 @@ function registerIpc() {
     broadcast();
     return result;
   });
+  // T3 Code sign-in. The token stays in this process; the renderer only sees t3Connection.view().
+  handle("t3-connect", async () => {
+    await t3Connection.connect();
+  });
+  handle("t3-cancel-connect", () => t3Connection.cancelConnect());
+  // POKEPETS_DEBUG only, never in the installed profile: lets scripts/verify-keychain.mjs check
+  // that profiles can't decrypt each other's data with the real Keychain.
+  handle("debug-safe-storage", (op, value) => {
+    if (!DEBUG || PROFILE.kind === "prod") throw new Error("debug only");
+    if (op === "encrypt") return safeStorage.encryptString(String(value)).toString("base64");
+    if (op === "decrypt") {
+      try {
+        return { ok: true, value: safeStorage.decryptString(Buffer.from(String(value), "base64")) };
+      } catch {
+        return { ok: false };
+      }
+    }
+    throw new Error("bad op");
+  });
+  handle("t3-disconnect", () => t3Connection.disconnect());
   handle("toggle-panel", (tab) => togglePanel(undefined, tab));
   handle("hide-panel", () => panelWin?.hide());
   handle("set-pet-visible", (v) => setPetVisible(Boolean(v)));
@@ -850,6 +874,23 @@ app.whenReady().then(async () => {
   t3.on("error", (err) => console.error("[t3]", err.message));
   t3.start(2000);
   codexRead.start();
+
+  // Signed in per profile: the file lives in this profile's data folder and is encrypted with
+  // the Keychain key Electron keeps under this profile's app name. Nothing runs until you
+  // connect, and the Keychain isn't touched unless a sign-in is stored.
+  t3Connection = new T3Connection({
+    store: new CredentialStore({ file: path.join(dir, "t3-auth.bin"), service: PROFILE.credentialService, cipher: safeStorage }),
+    clientName: PROFILE.clientName,
+    clientVersion: app.getVersion(),
+    home: t3Server.t3Home(),
+    // Only T3's own approval page, on this Mac, is ever opened.
+    openExternal: (url) => {
+      if (!t3Server.loopbackOrigin(new URL(url).origin)) throw new Error("Refusing to open a sign-in page that isn't on this Mac.");
+      return shell.openExternal(url);
+    },
+  });
+  t3Connection.on("change", broadcast);
+  t3Connection.init();
 
   tracker = new UsageTracker(usageStore);
   tracker.on("usage", onUsage);
