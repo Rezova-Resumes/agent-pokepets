@@ -91,7 +91,10 @@ class HookSource extends EventEmitter {
   start() {
     this.server = http.createServer((req, res) => this.#handle(req, res));
     this.server.on("error", (err) => this.emit("error", err));
-    this.server.listen(this.port, "127.0.0.1");
+    this.server.listen(this.port, "127.0.0.1", () => {
+      this.port = this.server.address().port; // the real port when asked for 0
+      this.emit("listening", this.port);
+    });
     this.sweeper = setInterval(() => this.#sweep(), 60_000);
   }
 

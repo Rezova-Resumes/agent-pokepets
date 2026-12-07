@@ -9,6 +9,7 @@
 // in its own process group that is killed on exit, error, timeout or Ctrl-C.
 
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -59,16 +60,37 @@ async function until(fn, what, ms = CALL_TIMEOUT_MS) {
   throw new Error(`timed out after ${ms}ms: ${what}${last instanceof Error ? ` (${last.message})` : ""}`);
 }
 
-function launch() {
-  const env = { ...process.env, HOME: tmp, POKEPETS_DATA_DIR: dataDir, POKEPETS_DEBUG: "1", POKEPETS_KEEP_PANEL: "1" };
+// Files the installed app and the user's agents own. The run must leave them byte-identical.
+const REAL_HOME = os.homedir();
+const GUARDED = [
+  ".agent-pokepets/hook.sh",
+  ".agent-pokepets/port",
+  ".agent-pokepets/token",
+  ".agent-pokepets/wake",
+  ".claude/settings.json",
+  ".codex/hooks.json",
+  "Library/Application Support/Agent PokePets/settings.json",
+  "Library/Application Support/Agent PokePets/game.json",
+].map((f) => path.join(REAL_HOME, f));
+const fingerprint = () => Object.fromEntries(GUARDED.map((f) => [f, fs.existsSync(f) ? crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex") : null]));
+const before = fingerprint();
+
+function launch({ customData = true } = {}) {
+  const env = { ...process.env, HOME: tmp, POKEPETS_DEBUG: "1", POKEPETS_KEEP_PANEL: "1" };
+  if (customData) env.POKEPETS_DATA_DIR = dataDir;
+  else delete env.POKEPETS_DATA_DIR;
   delete env.ELECTRON_RUN_AS_NODE; // set inside T3 Code's terminals; it would make Electron run as plain Node
-  child = spawn(ELECTRON, [ROOT, "--remote-debugging-port=0"], { env, detached: true, stdio: ["ignore", "ignore", "pipe"] });
+  child = spawn(ELECTRON, [ROOT, "--remote-debugging-port=0", `--user-data-dir=${customData ? dataDir : path.join(tmp, "Library/Application Support/Agent PokePets Dev")}`], {
+    env,
+    detached: true,
+    stdio: ["ignore", "ignore", "pipe"],
+  });
   child.stderr.on("data", () => {}); // drain
   child.on("exit", (code, sig) => child && console.log(`  (electron exited: ${code ?? sig})`));
 }
 
-async function devtoolsPort() {
-  const file = path.join(dataDir, "DevToolsActivePort");
+async function devtoolsPort(dir = dataDir) {
+  const file = path.join(dir, "DevToolsActivePort");
   return until(() => fs.existsSync(file) && Number(fs.readFileSync(file, "utf8").split("\n")[0]), "DevToolsActivePort", 15_000);
 }
 
@@ -228,7 +250,47 @@ await check("a suspend the panel never ends times out after 15 s", async () => {
   await until(() => registered(panel), "restored by timeout", 17_000);
 });
 
+await check("a throwaway run keeps its hook dir inside its data dir and refuses hook changes", async () => {
+  const p = await panel.eval("window.pokepets.state().then((s) => s.profile)");
+  eq([p.dataDir, p.appDir, p.manageHooks, p.manageLoginItem], [dataDir, path.join(dataDir, "app-dir"), false, false], "profile");
+  const port = Number(fs.readFileSync(path.join(dataDir, "app-dir/port"), "utf8"));
+  if (!(port > 0) || port === 47621) throw new Error(`port ${port}`);
+  const err = await panel.eval("window.pokepets.installHooks({}).then(() => 'installed', (e) => e.message)");
+  if (!/installed app/.test(err)) throw new Error(`install-hooks: ${err}`);
+});
+
+async function stopApp() {
+  panel.close();
+  const c = child;
+  child = null;
+  try {
+    process.kill(-c.pid, "SIGTERM");
+  } catch {}
+  await until(() => c.exitCode !== null || c.signalCode !== null, "electron exit");
+}
+
+await stopApp();
+const devData = path.join(tmp, "Library/Application Support/Agent PokePets Dev");
+launch({ customData: false });
+const devPanel = new Panel(await devtoolsPort(devData));
+await devPanel.connect();
+
+await check("npm start defaults: separate name, data dir, hook dir and port", async () => {
+  const p = await devPanel.eval("window.pokepets.state().then((s) => s.profile)");
+  eq([p.appName, p.dataDir, p.appDir, p.port], ["Agent PokePets Dev", devData, path.join(tmp, ".agent-pokepets-dev"), 47622], "profile");
+  eq(fs.readdirSync(path.join(tmp, ".agent-pokepets-dev")).sort(), ["port", "token", "wake"], "dev hook dir (no hook.sh)");
+  eq(fs.existsSync(path.join(tmp, ".agent-pokepets")), false, "production hook dir under the test HOME");
+  const login = await devPanel.eval("window.pokepets.setSettings({ launchAtLogin: true }).then((s) => s.launchAtLogin)");
+  eq(login, false, "launchAtLogin");
+});
+devPanel.close();
+
+await check("the installed app's files and the agents' hook files are unchanged", async () => {
+  const after = fingerprint();
+  const changed = GUARDED.filter((f) => before[f] !== after[f]);
+  if (changed.length) throw new Error(`changed: ${changed.join(", ")}`);
+});
+
 clearTimeout(deadline);
 console.log(failed ? `\n${failed} failed` : "\nall passed");
-panel.close();
 process.exit(failed ? 1 : 0);
