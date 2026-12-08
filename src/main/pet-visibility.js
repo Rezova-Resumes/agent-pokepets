@@ -11,6 +11,9 @@
 // at the moment it would show the window.
 
 const SHOW_FALLBACK_MS = 3000;
+// `did-finish-load` comes before the first paint on a normal launch, so it only arms a short
+// timer: `ready-to-show` normally wins it and the pet appears already painted.
+const LOADED_GRACE_MS = 500;
 
 /**
  * Shows a newly created pet window once it's ready, with fallbacks for when `ready-to-show`
@@ -19,26 +22,73 @@ const SHOW_FALLBACK_MS = 3000;
  * @param {{ wanted: () => boolean, fallbackMs?: number, timers?: { setTimeout: typeof setTimeout, clearTimeout: typeof clearTimeout }, log?: (msg: string) => void }} o
  * @returns {{ show: (why: string) => boolean, dispose: () => void }}
  */
-function watchPetWindow(win, { wanted, fallbackMs = SHOW_FALLBACK_MS, timers = { setTimeout, clearTimeout }, log = () => {} }) {
+function watchPetWindow(win, { wanted, fallbackMs = SHOW_FALLBACK_MS, graceMs = LOADED_GRACE_MS, timers = { setTimeout, clearTimeout }, log = () => {} }) {
   let timer = null;
+  const dispose = () => {
+    if (timer) timers.clearTimeout(timer);
+    timer = null;
+  };
+  const arm = (ms, why) => {
+    dispose();
+    timer = timers.setTimeout(() => {
+      timer = null;
+      show(why);
+    }, ms);
+  };
+  // The first of these to find the window ready and wanted shows it and ends the watch, so a
+  // later timer can't act on a window that's been hidden since.
   const show = (why) => {
+    dispose();
     if (win.isDestroyed() || !wanted() || win.isVisible()) return false;
     win.showInactive();
     if (why !== "ready-to-show") log(`pet shown by fallback (${why})`);
     return true;
   };
-  const dispose = () => {
+  win.once("ready-to-show", () => show("ready-to-show"));
+  win.webContents.once("did-finish-load", () => {
+    if (timer) arm(graceMs, "did-finish-load");
+  });
+  arm(fallbackMs, "timeout");
+  win.once("closed", dispose);
+  return { show, dispose, pending: () => timer !== null };
+}
+
+/**
+ * Reloads a window whose renderer crashed, a few times at most: a renderer that crashes the same
+ * way every time (GPU, memory) would otherwise reload forever. Backs off between tries, and
+ * only reloads the window it was set up for, while it's still the current one.
+ * @param {Electron.BrowserWindow} win
+ * @param {{ isCurrent: () => boolean, max?: number, windowMs?: number, delayMs?: number, timers?: { setTimeout: typeof setTimeout, clearTimeout: typeof clearTimeout }, now?: () => number, log?: (msg: string) => void }} o
+ * @returns {{ onGone: (details: { reason?: string } | undefined) => boolean }} onGone says whether a reload was scheduled
+ */
+function reloadAfterCrash(win, { isCurrent, max = 3, windowMs = 60_000, delayMs = 300, timers = { setTimeout, clearTimeout }, now = Date.now, log = () => {} }) {
+  const crashes = [];
+  let timer = null;
+  const onGone = (details) => {
+    if (details?.reason === "clean-exit") return false;
+    const t = now();
+    while (crashes.length && t - crashes[0] > windowMs) crashes.shift();
+    crashes.push(t);
+    if (crashes.length > max) {
+      log(`renderer crashed ${crashes.length} times in ${Math.round(windowMs / 1000)} s (${details?.reason ?? "unknown"}); not reloading again`);
+      return false;
+    }
+    if (timer) timers.clearTimeout(timer);
+    timer = timers.setTimeout(
+      () => {
+        timer = null;
+        if (!win.isDestroyed() && isCurrent()) win.webContents.reload();
+      },
+      delayMs * 2 ** (crashes.length - 1),
+    );
+    return true;
+  };
+  win.webContents.on("render-process-gone", (_e, details) => onGone(details));
+  win.once("closed", () => {
     if (timer) timers.clearTimeout(timer);
     timer = null;
-  };
-  win.once("ready-to-show", () => show("ready-to-show"));
-  win.webContents.once("did-finish-load", () => show("did-finish-load"));
-  timer = timers.setTimeout(() => {
-    timer = null;
-    show("timeout");
-  }, fallbackMs);
-  win.once("closed", dispose);
-  return { show, dispose };
+  });
+  return { onGone };
 }
 
 /**
@@ -79,4 +129,4 @@ function reopenAction({ wanted, setPetVisible, ensure, showAgents }) {
   return result;
 }
 
-module.exports = { watchPetWindow, ensurePetShown, reopenAction, SHOW_FALLBACK_MS };
+module.exports = { watchPetWindow, reloadAfterCrash, ensurePetShown, reopenAction, SHOW_FALLBACK_MS, LOADED_GRACE_MS };

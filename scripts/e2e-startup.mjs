@@ -106,7 +106,8 @@ const storedIntact = (app) => Buffer.compare(fs.readFileSync(path.join(app.dataD
     const v = await startup(app);
     return v.pet?.visible && v.tray && v.panel ? v : null;
   }, "pet, tray and panel");
-  check(true, `slow Keychain: pet, menu bar icon and panel are up ${Date.now() - app.started} ms after launch`);
+  const upMs = Date.now() - app.started;
+  check(Boolean(s.pet?.visible && s.tray && s.panel) && upMs < 4000, `slow Keychain: pet, menu bar icon and panel are up ${upMs} ms after launch, before the 4 s Keychain wait could end`, s);
   check(s.t3 === "locked", "slow Keychain: the stored sign-in shows as locked", s.t3);
   check(Array.isArray(s.keychainCalls) && s.keychainCalls.length === 0, "slow Keychain: launch made no Keychain call", s.keychainCalls);
   // Unlock is when the wait happens, and the sign-in survives a key that can't read it.
@@ -167,11 +168,23 @@ const storedIntact = (app) => Buffer.compare(fs.readFileSync(path.join(app.dataD
   }, "recreated pet visible", 8000).catch(() => null);
   check(Boolean(back), "reopening the app recreates and shows it");
 
-  // A pet you hid stays hidden: no fallback brings it back.
-  await app.evalPanel("window.pokepets.setPetVisible(false)");
+  // A pet you hid stays hidden: no fallback brings it back. Hidden right as a new pet window
+  // is created, so its show timers are all still armed.
+  await app.evalPanel(`(async () => {
+    await window.pokepets.debugPetWindow("destroy-window");
+    await window.pokepets.debugPetWindow("reopen");
+    await window.pokepets.setPetVisible(false);
+  })()`);
   await sleep(4000); // past every fallback timer
   const hidden = await startup(app);
-  check(hidden.pet?.visible === false && hidden.petVisibleSetting === false, "a pet you hid stays hidden", hidden);
+  check(hidden.pet?.visible !== true && hidden.petVisibleSetting === false, "a pet you hid stays hidden, even with its show timers armed", hidden);
+  // Opening the app again is asking for it: it comes back.
+  await pw("reopen");
+  const reshown = await until(async () => {
+    const v = await startup(app);
+    return v.pet?.visible && v.petVisibleSetting ? v : null;
+  }, "pet back after reopen", 8000).catch(() => null);
+  check(Boolean(reshown), "reopening the app brings back a pet you hid");
   await app.stop();
 }
 

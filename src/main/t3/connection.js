@@ -88,15 +88,26 @@ class T3Connection extends EventEmitter {
   unlock({ retry = false } = {}) {
     if (this.status === "connected") return true;
     if (this.status !== "locked" && !(retry && this.status === "unavailable")) return false;
+    const again = this.status === "unavailable";
     const { cred, reason } = this.store.read({ environmentId: server.environmentId({ home: this.home }) });
     if (reason === "unavailable" || reason === "unreadable") {
+      // macOS may not ask again in the same launch once access was refused, so a second failure
+      // says how to get asked again rather than repeating itself.
       this.#set({
         status: "unavailable",
         error:
-          reason === "unavailable"
-            ? "Agent PokePets couldn't use its key in the macOS Keychain, so your T3 Code sign-in stays locked. Allow access when macOS asks, then Try again."
-            : "Your T3 Code sign-in couldn't be decrypted with this Mac's Keychain. Try again, or connect again.",
+          reason === "unreadable"
+            ? "Your T3 Code sign-in couldn't be decrypted with this Mac's Keychain. Connect again to sign in fresh."
+            : again
+              ? "Still locked. If macOS didn't ask, quit and reopen Agent PokePets, then try again. Or connect again."
+              : "macOS didn't let Agent PokePets use its Keychain key, so your T3 Code sign-in stays locked. Try again and choose Allow when macOS asks.",
       });
+      return false;
+    }
+    if (reason === "invalid") {
+      // Decrypted fine, so the Keychain isn't the problem: it's for another T3 Code install or
+      // an old format. The file is left for Connect again to replace.
+      this.#set({ status: "signed-out", error: "Your saved T3 Code sign-in is for a different T3 Code install. Connect again to use Quick Chat." });
       return false;
     }
     if (!cred) {
@@ -139,6 +150,7 @@ class T3Connection extends EventEmitter {
     const cancelledError = () => Object.assign(new Error("Sign-in cancelled."), { code: "cancelled" });
     // A stored sign-in that's still locked (or unreadable) stays put if this one fails.
     const before = this.status === "locked" || this.status === "unavailable" ? this.status : null;
+    const beforeError = this.error;
     const run = async () => {
       this.#set({ status: "connecting", error: null });
       const srv = await server.discover({ home: this.home, fetch: this.fetchImpl });
@@ -185,7 +197,7 @@ class T3Connection extends EventEmitter {
         const keep = !attempt.disconnected && Boolean(this.cred && this.cred.expiresAt > this.now());
         const cancelled = err.code === "cancelled";
         const locked = before && this.store.exists() ? before : null;
-        if (!attempt.disconnected) this.#set({ status: keep ? "connected" : locked ?? (cancelled ? "signed-out" : "error"), error: cancelled ? (locked === "unavailable" ? this.error : null) : err.message });
+        if (!attempt.disconnected) this.#set({ status: keep ? "connected" : locked ?? (cancelled ? "signed-out" : "error"), error: cancelled ? (locked === "unavailable" ? beforeError : null) : err.message });
         if (!cancelled) throw err;
       })
       .finally(() => {
@@ -215,8 +227,10 @@ class T3Connection extends EventEmitter {
     // Signing out is a reason to read a locked sign-in: it's needed to end the session on T3.
     if (this.status === "locked") this.unlock();
     const { cred } = this;
-    // A stored sign-in that couldn't be read can't be revoked from here.
-    let revoked = !cred && !(this.status === "unavailable" && this.store.exists());
+    // A stored sign-in that wasn't read (the Keychain refused, or a Connect again from a locked
+    // one is in flight) can't be revoked from here.
+    const unread = !cred && this.store.exists();
+    let revoked = !cred && !unread;
     if (cred) {
       try {
         await this.client?.close();
@@ -228,7 +242,10 @@ class T3Connection extends EventEmitter {
     }
     this.store.clear();
     this.cache.clear();
-    this.#set({ status: "signed-out", cred: null, client: null, error: revoked ? null : "Signed out here. T3 Code wasn't reachable, so the session ends when it expires, or remove it in T3's Settings → Sharing & access." });
+    const notRevoked = unread
+      ? "Signed out here. Your saved sign-in couldn't be read from the Keychain to end it on T3 Code, so it ends when it expires, or remove it in T3's Settings → Sharing & access."
+      : "Signed out here. T3 Code wasn't reachable, so the session ends when it expires, or remove it in T3's Settings → Sharing & access.";
+    this.#set({ status: "signed-out", cred: null, client: null, error: revoked ? null : notRevoked });
     await pending?.promise.catch(() => {});
     return { revoked };
   }

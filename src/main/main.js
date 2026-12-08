@@ -24,7 +24,7 @@ const { normalizeNotifications, migrateSettings, alertsFor, petSpaces, menuBarTi
 const { T3Connection } = require("./t3/connection");
 const { CredentialStore } = require("./t3/credentials");
 const { simulatedKeychain } = require("./t3/test-keychain");
-const { watchPetWindow, ensurePetShown, reopenAction } = require("./pet-visibility");
+const { watchPetWindow, reloadAfterCrash, ensurePetShown, reopenAction } = require("./pet-visibility");
 const t3Server = require("./t3/server");
 const { QuickChat } = require("./quickchat/controller");
 const { ComposerWindow, INSET: COMPOSER_INSET } = require("./quickchat/window");
@@ -150,6 +150,11 @@ let sessions = [];
 let sessionOpenError = null;
 let sessionOpenAttempt = 0;
 let pendingSessionOpens = 0;
+let panelHeld = false; // keeps Settings open through a Keychain prompt (throughKeychainPrompt)
+let quitting = false;
+app.on("before-quit", () => {
+  quitting = true;
+});
 let lastStatuses = new Map();
 const waitingNotices = new WaitingNotices();
 let broadcastTimer = null;
@@ -609,11 +614,11 @@ function createPet() {
   petWin.loadFile(path.join(RENDERER, "pet.html"));
   petWin.webContents.on("did-finish-load", () => petWin?.webContents.send("pet-layout", petLayout));
   petWin.webContents.on("did-start-loading", abortDrag);
-  petWin.webContents.on("render-process-gone", (_e, details) => {
-    abortDrag();
-    // A crashed pet would leave an empty window until the app restarts.
-    if (details?.reason !== "clean-exit") setTimeout(() => petWin?.webContents.reload(), 300);
-  });
+  petWin.webContents.on("render-process-gone", abortDrag);
+  // A crashed pet would leave an empty window until the app restarts, so it reloads, a few
+  // times at most.
+  const win = petWin;
+  reloadAfterCrash(win, { isCurrent: () => petWin === win && !quitting, log: (msg) => console.error("[pet]", msg) });
   // Shown once it has painted, with fallbacks for when that event never comes (screen locked
   // or display asleep at launch). Never shows a pet you hid.
   watchPetWindow(petWin, { wanted: () => Boolean(settingsStore?.data.petVisible), log: (msg) => console.error("[pet]", msg) });
@@ -658,7 +663,7 @@ function createPanel() {
   // also restores them on its own after a timeout.
   panelWin.on("blur", () => {
     endShortcutRecording();
-    if (!pendingSessionOpens && (!DEBUG || !process.env.POKEPETS_KEEP_PANEL)) panelWin?.hide();
+    if (!pendingSessionOpens && !panelHeld && (!DEBUG || !process.env.POKEPETS_KEEP_PANEL)) panelWin?.hide();
   });
   panelWin.on("hide", endShortcutRecording);
   panelWin.webContents.on("did-start-navigation", endShortcutRecording);
@@ -733,6 +738,7 @@ function toggleQuickChat() {
 
 function openQuickChat() {
   if (!settings().petVisible) setPetVisible(true);
+  else ensurePetVisible(); // Quick Chat sits under the pet, so make sure it's really there
   panelWin?.hide();
   return composer.show().catch((err) => console.error("[quick chat]", err.message));
 }
@@ -749,8 +755,8 @@ function registerQuickChatIpc() {
         return { ok: false, error: err.message };
       }
     });
-  qc("qc-load", (opts) => quickChat.load({ refresh: opts?.refresh === true }));
-  qc("qc-unlock", () => quickChat.unlock());
+  qc("qc-load", (opts) => throughKeychainPrompt(holdComposer, () => quickChat.load({ refresh: opts?.refresh === true })));
+  qc("qc-unlock", () => throughKeychainPrompt(holdComposer, () => quickChat.unlock()));
   qc("qc-threads", (projectId, opts) => quickChat.threads(String(projectId ?? ""), { refresh: opts?.refresh === true }));
   qc("qc-remember", (choice) => quickChat.remember(choice && typeof choice === "object" ? choice : {}));
   qc("qc-submit", (choice) => quickChat.submit(choice && typeof choice === "object" ? choice : {}));
@@ -976,9 +982,11 @@ function registerIpc() {
   });
   handle("t3-cancel-connect", () => t3Connection.cancelConnect());
   // Unlock / Try again in Settings: reads the stored sign-in from the Keychain (may prompt).
-  handle("t3-unlock", () => {
-    t3Connection.unlock({ retry: true });
-  });
+  handle("t3-unlock", () =>
+    throughKeychainPrompt(holdPanel, () => {
+      t3Connection.unlock({ retry: true });
+    }),
+  );
   // POKEPETS_DEBUG only, never in the installed profile: what tests need to check that the
   // pet, the menu bar icon and Settings come up whatever the Keychain does.
   handle("debug-startup", () => {
@@ -1233,8 +1241,31 @@ function refreshShortcutConflicts() {
  * is opened again and when the screen unlocks or wakes.
  */
 function ensurePetVisible() {
-  if (!settingsStore) return "unwanted";
+  if (!settingsStore || quitting) return "unwanted";
   return ensurePetShown({ wanted: () => Boolean(settings().petVisible), getWin: () => petWin, create: createPet });
+}
+
+// Reading a locked T3 sign-in can bring up a macOS Keychain prompt, which takes focus while the
+// main thread waits for it. The blur that causes is handled once the prompt is answered, and
+// would close the window you pressed Unlock in. So that window is kept open until just after.
+async function throughKeychainPrompt(hold, fn) {
+  const status = t3Connection.view().status;
+  if (status !== "locked" && status !== "unavailable") return fn();
+  hold(true);
+  try {
+    return await fn();
+  } finally {
+    setTimeout(() => hold(false), 1000);
+  }
+}
+function holdComposer(on) {
+  if (!composer) return;
+  composer.holdOpen = on;
+  if (!on && !HEADLESS && composer.isVisible()) composer.win?.focus();
+}
+function holdPanel(on) {
+  panelHeld = on;
+  if (!on && !HEADLESS && panelWin?.isVisible()) panelWin.focus();
 }
 
 /** Opening the app while it runs: bring the pet back if hidden or missing, then show the agent list. */
@@ -1418,7 +1449,7 @@ app.whenReady().then(async () => {
   screen.on("display-metrics-changed", () => applyPetLayout());
   screen.on("display-removed", () => applyPetLayout());
   // A pet that missed being shown while the screen was locked or asleep comes back with it.
-  for (const ev of ["unlock-screen", "resume"]) powerMonitor.on(ev, () => setTimeout(ensurePetVisible, 500));
+  for (const ev of ["unlock-screen", "resume"]) powerMonitor.on(ev, () => setTimeout(ensurePetVisible, 500)); // a no-op once quitting
 
   await tracker.start();
   const g = gameStore.data;

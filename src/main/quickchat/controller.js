@@ -70,9 +70,9 @@ class QuickChat {
 
   /** What the composer shows. Never includes a token. */
   async load({ refresh = false } = {}) {
-    // Opening Quick Chat is when a stored sign-in is first needed. The window is already up, so
-    // a Keychain prompt here can't keep the pet or the menu bar icon from appearing. Tried once
-    // per launch; Try again (unlock) asks again.
+    // Opening Quick Chat is when a stored sign-in is first needed. You asked for it and the
+    // app's other windows are long up by then, so a Keychain prompt here can't keep the pet or
+    // the menu bar icon from appearing. Tried once per launch; Try again (unlock) asks again.
     if (this.connection.view().status === "locked") this.connection.unlock();
     const c = this.connection.view();
     const base = { connection: { status: c.status, access: c.access, error: c.error, label: c.label }, draft: this.draft, sending: this.sending, memory: this.#memory() };

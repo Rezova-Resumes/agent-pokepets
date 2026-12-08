@@ -18,7 +18,7 @@ const { T3Connection, KeychainLocked } = require("../src/main/t3/connection");
 const { CredentialStore } = require("../src/main/t3/credentials");
 const { simulatedKeychain } = require("../src/main/t3/test-keychain");
 const { QuickChat } = require("../src/main/quickchat/controller");
-const { watchPetWindow, ensurePetShown, reopenAction } = require("../src/main/pet-visibility");
+const { watchPetWindow, reloadAfterCrash, ensurePetShown, reopenAction } = require("../src/main/pet-visibility");
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pp-startup-test-"));
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -108,8 +108,8 @@ test("startup order: the UI comes up before the Keychain is read, even when the 
 });
 
 for (const [mode, expect] of [
-  ["deny", /couldn't use its key/],
-  ["unavailable", /couldn't use its key/],
+  ["deny", /didn't let Agent PokePets use its Keychain key/],
+  ["unavailable", /didn't let Agent PokePets use its Keychain key/],
   ["unreadable", /couldn't be decrypted/],
 ]) {
   test(`a ${mode} Keychain leaves the sign-in stored, says so, and doesn't keep prompting`, async () => {
@@ -130,6 +130,12 @@ for (const [mode, expect] of [
       await assert.rejects(s.conn.projects(), (err) => err instanceof KeychainLocked && err.code === "keychain_locked");
       assert.equal(kc.calls.length, asked, "no second Keychain prompt without Try again");
       assert.deepEqual(fs.readFileSync(s.file), s.bytes, "a failed call doesn't clear it either");
+
+      // Try again while macOS still refuses (it may not even ask again in this launch): says
+      // how to get asked again instead of repeating the same advice.
+      assert.equal(s.conn.unlock({ retry: true }), false);
+      if (mode !== "unreadable") assert.match(s.conn.view().error, /quit and reopen Agent PokePets/);
+      assert.deepEqual(fs.readFileSync(s.file), s.bytes);
 
       // Try again, once the Keychain allows it, signs back in with the same sign-in.
       kc.set("");
@@ -242,6 +248,61 @@ test("disconnect unlocks first so it can end the session on T3; an unreadable on
   }
 });
 
+test("cancelling Connect again from an unreadable sign-in keeps it and its message", async () => {
+  const kc = switchableKeychain();
+  const s = await launchWithStoredSignIn(kc);
+  try {
+    kc.set("unreadable");
+    s.conn.init();
+    s.conn.unlock();
+    const message = s.conn.view().error;
+    assert.match(message, /couldn't be decrypted/);
+    s.conn.openExternal = async () => {}; // the browser page is never approved
+    const p = s.conn.connect();
+    s.conn.cancelConnect();
+    await p;
+    assert.equal(s.conn.view().status, "unavailable");
+    assert.equal(s.conn.view().error, message);
+    assert.deepEqual(fs.readFileSync(s.file), s.bytes);
+  } finally {
+    await s.done();
+  }
+});
+
+test("disconnect during Connect again from a locked sign-in doesn't claim it was revoked", async () => {
+  const kc = switchableKeychain();
+  const s = await launchWithStoredSignIn(kc);
+  try {
+    s.conn.init();
+    s.conn.openExternal = async () => {}; // never approved
+    const p = s.conn.connect();
+    assert.equal(s.conn.view().status, "connecting");
+    const r = await s.conn.disconnect();
+    await p.catch(() => {});
+    assert.equal(r.revoked, false);
+    assert.equal(s.conn.view().status, "signed-out");
+    assert.match(s.conn.view().error, /couldn't be read from the Keychain/);
+    assert.equal(fs.existsSync(s.file), false, "signed out here, as asked");
+  } finally {
+    await s.done();
+  }
+});
+
+test("a sign-in for another T3 install says so and is left for Connect again to replace", async () => {
+  const kc = switchableKeychain();
+  const s = await launchWithStoredSignIn(kc);
+  try {
+    fs.writeFileSync(path.join(s.t3.home, "userdata", "environment-id"), "another-install-0000");
+    s.conn.init();
+    assert.equal(s.conn.unlock(), false);
+    assert.equal(s.conn.view().status, "signed-out");
+    assert.match(s.conn.view().error, /different T3 Code install/);
+    assert.ok(fs.existsSync(s.file));
+  } finally {
+    await s.done();
+  }
+});
+
 test("CredentialStore.read says why there's no sign-in and never deletes the file", () => {
   const file = path.join(tmp, "read.bin");
   const ok = new CredentialStore({ file, service: "svc", cipher: testCipher() });
@@ -323,24 +384,40 @@ function fakeTimers() {
   };
 }
 
-test("pet: shown on ready-to-show, once", () => {
+test("pet: a normal launch (load, then first paint) shows it once on ready-to-show and ends the watch", () => {
+  const win = new FakeWindow();
+  const timers = fakeTimers();
+  const logs = [];
+  watchPetWindow(win, { wanted: () => true, timers, log: (m) => logs.push(m) });
+  win.webContents.emit("did-finish-load"); // comes first in Electron
+  assert.equal(win.visible, false, "not shown before it has painted");
+  win.emit("ready-to-show");
+  assert.equal(win.shows, 1);
+  assert.equal(timers.pending.size, 0, "no timer left behind");
+  assert.deepEqual(logs, [], "no fallback on a normal launch");
+});
+
+test("pet: shown shortly after the page loads if ready-to-show never fires", () => {
+  const win = new FakeWindow();
+  const timers = fakeTimers();
+  const logs = [];
+  watchPetWindow(win, { wanted: () => true, timers, log: (m) => logs.push(m) });
+  win.webContents.emit("did-finish-load");
+  assert.equal([...timers.pending.values()][0].ms, 500);
+  timers.fire();
+  assert.equal(win.visible, true);
+  assert.match(logs[0], /did-finish-load/);
+});
+
+test("pet: once shown, a later timer can't act on it (hidden again soon after launch)", () => {
   const win = new FakeWindow();
   const timers = fakeTimers();
   watchPetWindow(win, { wanted: () => true, timers });
   win.emit("ready-to-show");
-  win.webContents.emit("did-finish-load");
+  win.hide();
   timers.fire();
+  assert.equal(win.visible, false);
   assert.equal(win.shows, 1);
-  assert.equal(win.visible, true);
-});
-
-test("pet: shown when the page loads even if ready-to-show never fires", () => {
-  const win = new FakeWindow();
-  const logs = [];
-  watchPetWindow(win, { wanted: () => true, timers: fakeTimers(), log: (m) => logs.push(m) });
-  win.webContents.emit("did-finish-load");
-  assert.equal(win.visible, true);
-  assert.match(logs[0], /did-finish-load/);
 });
 
 test("pet: shown after the timeout when neither event comes (screen locked at launch)", () => {
@@ -410,4 +487,46 @@ test("reopening the app: brings back a hidden pet, recovers a missing one, then 
   // Already on screen: just the agent list.
   assert.equal(run({ wanted: true, ensure: "visible" }), "visible");
   assert.deepEqual(calls.splice(0), [["ensure"], ["agents"]]);
+});
+
+test("pet: a crashed renderer reloads, a few times at most, with backoff", () => {
+  const win = new FakeWindow();
+  let reloads = 0;
+  win.webContents.reload = () => reloads++;
+  const timers = fakeTimers();
+  let t = 0;
+  const logs = [];
+  const r = reloadAfterCrash(win, { isCurrent: () => true, timers, now: () => t, log: (m) => logs.push(m) });
+  assert.equal(r.onGone({ reason: "clean-exit" }), false, "a clean exit isn't a crash");
+  const delays = [];
+  for (let i = 0; i < 3; i++) {
+    win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+    delays.push([...timers.pending.values()][0].ms);
+    timers.fire();
+    t += 1000;
+  }
+  assert.equal(reloads, 3);
+  assert.deepEqual(delays, [300, 600, 1200]);
+  win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  assert.equal(timers.pending.size, 0, "stops after the limit");
+  assert.match(logs[0], /not reloading again/);
+  t += 61_000; // a minute later it may try again
+  assert.equal(r.onGone({ reason: "crashed" }), true);
+});
+
+test("pet: a crash reload never touches a window that's been replaced or closed", () => {
+  const win = new FakeWindow();
+  let reloads = 0;
+  win.webContents.reload = () => reloads++;
+  const timers = fakeTimers();
+  let current = true;
+  reloadAfterCrash(win, { isCurrent: () => current, timers });
+  win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  current = false; // recreated, or the app is quitting
+  timers.fire();
+  assert.equal(reloads, 0);
+  current = true;
+  win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  win.destroy();
+  assert.equal(timers.pending.size, 0, "closing clears it");
 });

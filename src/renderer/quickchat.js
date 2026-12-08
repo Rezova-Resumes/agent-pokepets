@@ -93,12 +93,19 @@ async function load({ refresh = false, fresh = false } = {}) {
   await afterLoad({ fresh });
 }
 
-// Asks the Keychain for the stored sign-in once more (after macOS said no), then reloads.
+// Asks the Keychain for the stored sign-in once more (after macOS said no), then reloads. One
+// at a time: a second click while macOS is asking would only queue a second prompt.
+let unlocking = false;
 async function unlock() {
+  if (unlocking) return;
+  unlocking = true;
+  renderNotice();
   try {
     data = await qc.unlock();
   } catch (err) {
     data = { ready: false, error: err.message, connection: {} };
+  } finally {
+    unlocking = false;
   }
   await afterLoad({ fresh: false });
 }
@@ -141,6 +148,11 @@ function renderNotice() {
     n.className = "notice";
     n.replaceChildren(el("span", { class: "grow" }, text), ...buttons);
   };
+  // Longer messages with two actions: text on top, buttons on a row of their own below it.
+  const stack = (text, ...buttons) => {
+    n.className = "notice stack";
+    n.replaceChildren(el("span", {}, text), el("span", { class: "actions" }, ...buttons));
+  };
   if (flash) {
     n.className = "notice ok";
     n.replaceChildren(el("span", { class: "grow" }, flash));
@@ -155,8 +167,8 @@ function renderNotice() {
   if (c.status === "connecting") return set("Finish connecting T3 Code in your browser.", settingsBtn);
   if (c.status === "locked" || c.status === "unavailable") {
     // The rest of the app works without it; only Quick Chat needs the stored sign-in.
-    const again = el("button", { type: "button", class: "secondary", onclick: () => unlock() }, c.status === "locked" ? "Unlock" : "Try again");
-    return set(c.error ?? "Your T3 Code sign-in is locked in the macOS Keychain.", again, settingsBtn);
+    const again = el("button", { type: "button", disabled: unlocking ? "" : null, onclick: () => unlock() }, c.status === "locked" ? "Unlock" : "Try again");
+    return stack(c.error ?? "Your T3 Code sign-in is locked in the macOS Keychain.", again, el("button", { type: "button", class: "secondary", onclick: () => qc.openSettings() }, "Settings"));
   }
   if (c.status !== "connected") return set(c.error && c.status !== "signed-out" ? c.error : "Connect T3 Code to use Quick Chat.", settingsBtn);
   if (c.access === "read-only") return set("This T3 sign-in is read only. Connect again with Approval required.", settingsBtn);
@@ -862,6 +874,9 @@ qc.onFocus(() => {
   if (menu) closeMenu({ refocus: false });
   prompt.focus();
 });
-qc.onConnection(() => load());
+// unlock() reloads by itself once it's done; the change it causes needn't load twice.
+qc.onConnection(() => {
+  if (!unlocking) load();
+});
 new ResizeObserver(() => fit()).observe($("root"));
 load({ fresh: true });

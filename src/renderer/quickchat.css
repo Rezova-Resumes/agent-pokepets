@@ -330,6 +330,19 @@ button:focus-visible,
   background: var(--qc-hover);
   color: var(--fg);
 }
+.notice button[disabled] {
+  opacity: 0.5;
+}
+.notice.stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.notice.stack .actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
 .notice.ok {
   color: var(--green);
   background: rgba(34, 165, 89, 0.11);

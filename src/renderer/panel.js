@@ -801,7 +801,7 @@ function t3ConnectionRows() {
   if (c.status === "locked") {
     // Stored, but not read from the Keychain yet: that waits until Quick Chat needs it, so a
     // Keychain prompt never holds up the pet or the menu bar icon.
-    return [field("Signed in to T3 Code", "Locked in the macOS Keychain until Quick Chat needs it.", btn("Unlock", () => t3Action(() => api.t3Unlock())))];
+    return [field("T3 Code sign-in saved", [el("small", {}, "Locked in the macOS Keychain until Quick Chat needs it."), c.error ? warn(c.error) : null], btn("Unlock", () => t3Action(() => api.t3Unlock())))];
   }
   if (c.status === "unavailable") {
     const connect = el("button", { class: "btn", "aria-disabled": t3Busy ? "true" : null, "data-key": "t3:connect", onclick: () => t3Action(() => api.t3Connect()) }, "Connect again");
