@@ -1270,7 +1270,7 @@ function ensurePetVisible() {
 // if you've moved to another app (see focus-hold.js). It never takes focus from another app.
 // `statuses`: the sign-in states in which `fn` reads the Keychain.
 const KEYCHAIN_PROMPT_MS = 150; // a read that took longer waited on a prompt
-const KEYCHAIN_SETTLE_MS = 300;
+const KEYCHAIN_SETTLE_MS = 750; // room for AppKit to deliver the blur queued while it waited
 function throughKeychainPrompt(hold, statuses, fn) {
   if (!statuses.includes(t3Connection.view().status)) return fn();
   const release = hold();
@@ -1297,7 +1297,7 @@ function holdPanel() {
       isFrontmost: () => isAppFrontmost(OWN_BUNDLE_IDS),
       focus: () => panelWin.focus(),
       hide: () => {
-        if (!pendingSessionOpens) panelWin.hide();
+        if (!pendingSessionOpens && (!DEBUG || !process.env.POKEPETS_KEEP_PANEL)) panelWin.hide();
       },
     });
   };

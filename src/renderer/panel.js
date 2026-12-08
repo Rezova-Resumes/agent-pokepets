@@ -808,7 +808,7 @@ function t3ConnectionRows() {
     const fresh = c.readIssue === "unreadable";
     const connect = el("button", { class: fresh ? "btn primary" : "btn", "aria-disabled": t3Busy ? "true" : null, "data-key": "t3:connect", onclick: () => t3Action(() => api.t3Connect()) }, "Connect again");
     const actions = fresh ? connect : el("span", { class: "row-actions" }, btn("Try again", () => t3Action(() => api.t3Unlock()), true), connect);
-    return [field("T3 Code sign-in locked", warn(c.error ?? "The macOS Keychain didn't allow access."), actions)];
+    return [field(fresh ? "T3 Code sign-in can't be read" : "T3 Code sign-in locked", warn(c.error ?? "The macOS Keychain didn't allow access."), actions)];
   }
   const hint = c.error ? warn(c.error) : `Lets ${who} start and message T3 threads from Quick Chat.`;
   return [field("Connect T3 Code", hint, btn("Connect", () => t3Action(() => api.t3Connect()), true))];
