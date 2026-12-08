@@ -549,34 +549,48 @@ $("party-equip").addEventListener("click", async (event) => {
 
 // ---------- settings ----------
 
-function seg(value, options, onchange) {
+let advancedOpen = false; // the tab is rebuilt on every state push
+
+// `data-key` lets renderSettings put keyboard focus back on the same control after a rebuild.
+function seg(name, value, options, onchange) {
   return el(
     "div",
-    { class: "seg" },
-    options.map(([v, label]) => el("button", { class: v === value ? "on" : "", onclick: () => onchange(v) }, label)),
+    { class: "seg", role: "group", "aria-label": name },
+    options.map(([v, label, attrs]) =>
+      el("button", { type: "button", class: v === value ? "on" : "", "aria-pressed": String(v === value), "data-key": `${name}:${v}`, onclick: () => onchange(v), ...attrs }, label),
+    ),
   );
 }
 
-function toggle(checked, onchange) {
-  const input = el("input", { type: "checkbox", class: "switch", checked });
-  input.addEventListener("change", () => onchange(input.checked));
+// A busy switch stays focusable (a disabled one would drop keyboard focus on the next render)
+// and ignores changes until the work is done.
+function toggle(name, checked, onchange, key = name, busy = false) {
+  const input = el("input", { type: "checkbox", class: "switch", checked, "aria-label": name, "aria-disabled": busy ? "true" : null, "data-key": key });
+  input.addEventListener("change", () => (busy ? (input.checked = !input.checked) : onchange(input.checked)));
   return input;
 }
 
-function numberField(value, { min, step, scale = 1, onchange }) {
-  const input = el("input", { type: "number", value: String(value / scale), min: String(min), step: String(step), style: "width:84px;text-align:right" });
+function numberField(name, value, { min, max, step, scale = 1, unit, className, onchange }) {
+  const input = el("input", { type: "number", class: className ? `num ${className}` : "num", value: String(value / scale), min: String(min), max: max == null ? null : String(max), step: String(step), "aria-label": unit ? `${name} (${unit})` : name, "data-key": name });
+  // Out-of-range values are clamped, and the field shows what was saved.
   const commit = () => {
     const n = Number(input.value);
-    if (Number.isFinite(n) && n >= min) onchange(n * scale);
+    if (!Number.isFinite(n * scale) || input.value === "") return void (input.value = String(value / scale));
+    const v = Math.min(max ?? Infinity, Math.max(min, n));
+    input.value = String(v);
+    onchange(v * scale);
   };
   input.addEventListener("change", commit);
   input.addEventListener("keydown", (e) => e.key === "Enter" && input.blur());
-  return input;
+  return unit ? el("span", { class: "num-unit" }, input, unit) : input;
 }
 
-function field(label, hint, control) {
-  return el("div", { class: "field" }, el("span", { class: "label" }, label, hint ? el("small", {}, hint) : null), control);
+// A hint string is quiet text; pass an element (or several) for warnings and links.
+function field(label, hint, control, attrs) {
+  return el("div", { class: "field", ...attrs }, el("span", { class: "label" }, label, typeof hint === "string" ? el("small", {}, hint) : hint), control);
 }
+
+const warn = (text, attrs) => el("small", { class: "warn", ...attrs }, text);
 
 // ---------- shortcuts ----------
 
@@ -603,6 +617,7 @@ function startRecording(id, button) {
   };
   button.classList.add("recording");
   button.textContent = "Type shortcut…";
+  button.setAttribute("aria-label", "Recording. Type the new shortcut, or press Escape to cancel.");
   document.addEventListener("keydown", onRecordKey, true);
   api.recordShortcut(true).catch(() => {});
 }
@@ -635,32 +650,37 @@ function onRecordKey(e) {
 const shortcutErrors = {};
 
 function shortcutHint(sc) {
-  if (shortcutErrors[sc.id]) return el("small", { class: "warn" }, shortcutErrors[sc.id]);
-  if (sc.state === "unavailable") return el("small", {}, sc.needs === "appshots" ? "Turn on Appshots to use it" : "Not available");
-  if (!sc.enabled) return el("small", {}, "Off");
-  if (sc.state === "failed") return el("small", { class: "warn" }, sc.error ?? "Couldn't register");
+  if (shortcutErrors[sc.id]) return warn(shortcutErrors[sc.id]);
+  if (sc.state === "unavailable") return el("small", {}, sc.needs === "appshots" ? "Turn on Appshots first" : "Not available");
+  if (!sc.enabled) return null;
+  if (sc.state === "failed") return warn(sc.error ?? "Couldn't register");
   if (sc.conflicts.length) {
     const who = sc.conflicts.join(", ");
     const other = sc.fallbackDisplay ? `Try ${sc.fallbackDisplay} if both respond.` : "Pick another if both respond.";
-    return el("small", { class: "warn" }, `${who[0].toUpperCase()}${who.slice(1)} may also use ${sc.display}. ${other}`);
+    return warn(`${who[0].toUpperCase()}${who.slice(1)} may also use ${sc.display}. ${other}`);
   }
-  if (sc.isDefault) return el("small", {}, "Works in any app");
-  const reset = el("a", { href: "#", class: "link" }, `Reset to ${sc.defaultDisplay}`);
+  if (sc.isDefault) return null;
+  const reset = el("a", { href: "#", class: "link", "data-key": `shortcut:${sc.id}:reset` }, `Reset to ${sc.defaultDisplay}`);
   reset.addEventListener("click", (e) => {
     e.preventDefault();
     shortcutErrors[sc.id] = null;
     api.setShortcut(sc.id, { reset: true }).catch(() => {});
   });
-  return el("small", {}, "Works in any app · ", reset);
+  return el("small", {}, reset);
 }
 
 function shortcutRow(sc) {
-  const cap = el("button", { class: "keycap", title: "Click, then press a new shortcut" }, sc.display);
+  const cap = el("button", { class: "keycap", title: "Click, then press a new shortcut", "aria-label": `${sc.label} shortcut: ${sc.display}`, "data-key": `shortcut:${sc.id}:key` }, sc.display);
   cap.addEventListener("click", () => startRecording(sc.id, cap));
-  const onOff = toggle(sc.enabled, (v) => {
-    shortcutErrors[sc.id] = null;
-    api.setShortcut(sc.id, { enabled: v }).catch(() => {});
-  });
+  const onOff = toggle(
+    `${sc.label} shortcut`,
+    sc.enabled,
+    (v) => {
+      shortcutErrors[sc.id] = null;
+      api.setShortcut(sc.id, { enabled: v }).catch(() => {});
+    },
+    `shortcut:${sc.id}:on`,
+  );
   return el("div", { class: "field" }, el("span", { class: "label" }, sc.label, shortcutHint(sc)), el("div", { class: "shortcut-controls" }, cap, onOff));
 }
 
@@ -697,41 +717,29 @@ function appshotsRows() {
   if (!a.available) return [field("Appshots", "Not included in this build", el("small", { class: "muted-note" }, "Unavailable"))];
   const sc = (state.shortcuts ?? []).find((x) => x.id === "appshot");
   const keys = sc?.enabled && sc.state === "active" ? sc.display : null;
-  const on = toggle(a.enabled, (v) => appshotsAction({ enabled: v }));
-  on.disabled = appshotsBusy;
-  const rows = [
-    field(
-      "Appshots",
-      "Adds a picture of one window (the app in front, or the one you were in before Quick Chat) to Quick Chat. You can remove it, and nothing is sent until you press Send.",
-      on,
-    ),
-  ];
-  if (appshotsError) rows.push(field(el("small", { class: "warn", role: "alert" }, appshotsError), null, null));
+  const on = toggle("Appshots", a.enabled, (v) => appshotsAction({ enabled: v }), "Appshots", appshotsBusy);
+  const about = "Attaches the window you were in to Quick Chat. Nothing is sent until you press Send.";
+  const rows = [field("Appshots", appshotsError ? warn(appshotsError, { role: "alert" }) : about, on)];
   if (!a.enabled) return rows;
-  const cc = toggle(a.commandCommand, (v) => appshotsAction({ commandCommand: v }));
-  cc.disabled = appshotsBusy;
+  const cc = toggle("Command+Command", a.commandCommand, (v) => appshotsAction({ commandCommand: v }), "Command+Command", appshotsBusy);
   const ccHint = a.conflicts?.length
-    ? el("small", { class: "warn" }, `${a.conflicts.join(", ")} also uses Command+Command. Use ${keys ?? "the Appshot shortcut"} instead, or quit ${a.conflicts.length === 1 ? "it" : "them"} first.`)
+    ? warn(`${a.conflicts.join(", ")} also uses Command+Command. Use ${keys ?? "the Appshot shortcut"} instead, or quit ${a.conflicts.length === 1 ? "it" : "them"} first.`)
     : a.commandCommand && a.watchError
-      ? el("small", { class: "warn" }, WATCH_ERRORS[a.watchError] ?? WATCH_ERRORS.failed)
+      ? warn(WATCH_ERRORS[a.watchError] ?? WATCH_ERRORS.failed)
       : `Press both Command keys together${keys ? `, or ${keys}` : ""}`;
   rows.push(field("Command+Command", ccHint, cc));
-  const perm = (label, kind, allowed, why) =>
-    field(
-      label,
-      allowed === true ? why : allowed === false ? el("small", { class: "warn" }, `Not allowed. ${why}`) : why,
-      allowed === true
-        ? el("span", { class: "ok" }, "Allowed")
-        : el("button", { class: "btn", onclick: () => api.openPrivacySettings(kind).catch(() => {}) }, "Open System Settings"),
-    );
   const p = a.permissions ?? {};
-  rows.push(perm("Screen Recording", "screenRecording", p.screenRecording, "Needed to capture the window"));
-  if (a.commandCommand) rows.push(perm("Input Monitoring", "inputMonitoring", p.inputMonitoring, "Needed to notice Command+Command; only modifier keys are watched"));
-  const missing = [p.screenRecording === false && "Screen & System Audio Recording", a.commandCommand && p.inputMonitoring === false && "Input Monitoring"].filter(Boolean);
-  if (missing.length) {
-    rows.push(field(el("small", { class: "muted-note wrap" }, "After allowing it, reopen Settings. macOS may ask you to quit and reopen the app."), null, null));
-    rows.push(manualAddRow(a.app, missing));
+  const needed = [["Screen Recording", "screenRecording", "Needed to capture the window"]];
+  if (a.commandCommand) needed.push(["Input Monitoring", "inputMonitoring", "Needed to notice Command+Command; only modifier keys are watched"]);
+  // Granted permissions share one quiet row; each one that isn't gets its own row and button.
+  const granted = needed.filter(([, kind]) => p[kind] === true);
+  if (granted.length) rows.push(field(granted.map(([label]) => label).join(" and "), null, el("span", { class: "ok" }, "Allowed")));
+  for (const [label, kind, why] of needed.filter(([, k]) => p[k] !== true)) {
+    const denied = [warn(`Not allowed. ${why}`), el("small", {}, "After allowing it, reopen this panel, or the app if macOS asks.")];
+    rows.push(field(label, p[kind] === false ? denied : why, el("button", { class: "btn", "data-key": `perm:${kind}`, "aria-label": `Open ${label} in System Settings`, onclick: () => api.openPrivacySettings(kind).catch(() => {}) }, "Open Settings")));
   }
+  const missing = [p.screenRecording === false && "Screen & System Audio Recording", a.commandCommand && p.inputMonitoring === false && "Input Monitoring"].filter(Boolean);
+  if (missing.length) rows.push(manualAddRow(a.app, missing));
   return rows;
 }
 
@@ -740,8 +748,8 @@ function appshotsRows() {
 function manualAddRow(bundle, lists) {
   const name = bundle?.name ?? "the app";
   const where = lists.join(" and ");
-  const steps = `macOS doesn't always add apps by itself. In System Settings → Privacy & Security → ${where}, click +, choose ${name}, then turn it on.`;
-  const reveal = bundle ? el("button", { class: "btn", onclick: () => api.revealAppBundle().catch(() => {}) }, "Show in Finder") : null;
+  const steps = `In System Settings → Privacy & Security → ${where}, click +, choose ${name}, then turn it on.`;
+  const reveal = bundle ? el("button", { class: "btn", "data-key": "appshots:reveal", onclick: () => api.revealAppBundle().catch(() => {}) }, "Show in Finder") : null;
   const hint = el("small", { class: "manual-add", id: "appshots-manual-add" }, steps, bundle ? el("span", { class: "bundle-path" }, bundle.path) : null);
   return field("Not in the list?", hint, reveal);
 }
@@ -771,7 +779,8 @@ function t3Action(fn) {
 
 function t3ConnectionRows() {
   const c = state.t3Connection ?? { status: "signed-out" };
-  const btn = (label, onclick, primary) => el("button", { class: primary ? "btn primary" : "btn", disabled: t3Busy && c.status !== "connecting", onclick }, label);
+  // One focus key for Connect, Cancel and Disconnect, so focus follows the row across states.
+  const btn = (label, onclick, primary) => el("button", { class: primary ? "btn primary" : "btn", "aria-disabled": t3Busy && c.status !== "connecting" ? "true" : null, "data-key": "t3:action", onclick }, label);
   const who = state.profile?.dev ? "this development build" : state.profile?.kind === "custom" ? "this test profile" : "Agent PokePets";
   if (c.status === "connecting") {
     return [field("Waiting for approval…", "Approve it on the T3 Code page in your browser. Approval required is the safest level.", btn("Cancel", () => api.t3CancelConnect()))];
@@ -779,24 +788,29 @@ function t3ConnectionRows() {
   if (c.status === "connected") {
     const level = ACCESS_LABELS[c.access] ?? "Unknown access";
     const until = c.expiresAt ? new Date(c.expiresAt).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : null;
-    const rows = [field(`Connected${c.label ? ` to ${c.label}` : ""}`, `${level}${until ? ` · until ${until}` : ""}`, btn("Disconnect", () => t3Action(() => api.t3Disconnect())))];
-    if (c.access === "read-only") rows.push(field(el("small", { class: "warn" }, "Read only can't start or message threads. To change it, disconnect and connect again."), null, null));
-    if (c.access === "auto" || c.access === "full-access") rows.push(field(el("small", { class: "warn" }, "Threads started from here may run without asking you. To lower this, disconnect and connect again."), null, null));
-    if (c.error) rows.push(field(el("small", { class: "warn" }, c.error), null, null));
-    return rows;
+    // Access warnings and errors sit under the row they're about, not in rows of their own.
+    const access =
+      c.access === "read-only"
+        ? warn("Read only can't start or message threads. To change it, disconnect and connect again.")
+        : c.access === "auto" || c.access === "full-access"
+          ? warn("Threads started from here may run without asking you. To lower this, disconnect and connect again.")
+          : null;
+    const hint = [el("small", {}, `${level}${until ? ` · until ${until}` : ""}`), c.error ? warn(c.error) : null, access];
+    return [field(`Connected${c.label ? ` to ${c.label}` : ""}`, hint, btn("Disconnect", () => t3Action(() => api.t3Disconnect())))];
   }
-  const hint = c.error ? el("small", { class: "warn" }, c.error) : `Lets ${who} start and message T3 threads. You choose what it may do on T3's approval page.`;
+  const hint = c.error ? warn(c.error) : `Lets ${who} start and message T3 threads from Quick Chat.`;
   return [field("Connect T3 Code", hint, btn("Connect", () => t3Action(() => api.t3Connect()), true))];
 }
 
 const hookActions = { terminal: {}, antigravity: {} };
 
-function hookControl(installed, action, opts) {
+function hookControl(installed, action, opts, { name, primary = !installed } = {}) {
   const label = installed ? "Remove" : "Install";
-  const button = el("button", { class: installed ? "btn" : "btn primary", disabled: action.busy }, label);
+  const button = el("button", { class: primary ? "btn primary" : "btn", "aria-disabled": action.busy ? "true" : null, "aria-label": name ? `${label} ${name} hooks` : null, "data-key": `hook:${opts?.antigravity ? "antigravity" : "terminal"}` }, label);
   button.addEventListener("click", async () => {
     if (action.busy) return;
-    action.busy = button.disabled = true;
+    action.busy = true;
+    button.setAttribute("aria-disabled", "true");
     action.error = null;
     try {
       if (installed) await api.uninstallHooks(opts);
@@ -806,131 +820,165 @@ function hookControl(installed, action, opts) {
     } finally {
       action.busy = false;
       if (tab === "settings") renderSettings();
-      button.disabled = false;
+      button.removeAttribute("aria-disabled");
     }
   });
   return button;
 }
 
-function antigravityHookControl(hook, manageHooks) {
-  if (!manageHooks) return el("small", { class: "muted-note" }, "Installed app only");
-  if (!hook || hook.error) return el("span", { class: "warn" }, "Unreadable");
-  if (hook.conflict) return el("span", { class: "warn" }, "Hook name in use");
-  const note = hook.disabled ? el("small", { class: "warn" }, "Disabled in Antigravity") : null;
-  return el("div", { class: "shortcut-controls" }, note, hookControl(hook.installed, hookActions.antigravity, { antigravity: true }));
+// A hook file PokePets can't parse: say which, and show the path so it can be fixed.
+const unreadableHint = (text, files) => [warn(text), ...files.filter(Boolean).map((f) => el("small", { class: "data-path" }, f))];
+
+// One row for the Claude Code and Codex hooks, which install and remove together.
+function terminalHooksRow(hooks, manage) {
+  const { claude, codex } = hooks;
+  const label = "Claude Code & Codex";
+  const unreadable = [(!claude || claude.error) && ["Claude Code", claude?.file], (!codex || codex.error) && ["Codex", codex?.file]].filter(Boolean);
+  const missing = [!claude?.installed && "Claude Code", !codex?.installed && "Codex"].filter(Boolean);
+  if (!claude && !codex) return field(label, warn("Couldn't check the hooks. Reopen Settings to try again."), null);
+  if (unreadable.length) {
+    // Installing has to read both files, so there's nothing to press until they're fixed.
+    return field(label, unreadableHint(`Can't read ${unreadable.map(([n]) => n).join(" or ")}'s hook settings. Fix or remove ${unreadable.length > 1 ? "these files" : "this file"}:`, unreadable.map(([, f]) => f)), null);
+  }
+  const status = missing.length === 0 ? "Installed" : missing.length === 2 ? "Not installed" : `${missing[0] === "Codex" ? "Claude Code" : "Codex"} only`;
+  if (!manage) return field(label, null, el("small", { class: "muted-note" }, status));
+  let hint;
+  if (hookActions.terminal.error) hint = warn(hookActions.terminal.error, { role: "alert" });
+  else if (missing.length === 2) hint = warn("Not installed. Terminal sessions won't show up.");
+  else if (missing.length) hint = warn(`${missing[0]} hook missing. Install adds it.`);
+  else hint = `Installed${claude.agentPet || codex.agentPet ? " · AgentPet too" : ""}. Codex may ask you to approve them once.`;
+  return field(label, hint, hookControl(missing.length === 0, hookActions.terminal, undefined, { name: "Claude Code and Codex" }));
 }
+
+function antigravityHookRow(hook, manage) {
+  if (!hook) return field("Antigravity", warn("Couldn't check the hooks. Reopen Settings to try again."), null);
+  if (hook.error) return field("Antigravity", unreadableHint("Can't read Antigravity's hook settings. Fix or remove this file:", [hook.file]), null);
+  if (hook.conflict) return field("Antigravity", unreadableHint("Another hook already uses PokePets' name. Rename it in this file:", [hook.file]), null);
+  const status = hook.disabled ? "Turned off in Antigravity" : hook.installed ? "Installed" : "Not installed";
+  if (!manage) return field("Antigravity", null, el("small", { class: "muted-note" }, status));
+  const action = hookActions.antigravity;
+  const hint = action.error
+    ? warn(action.error, { role: "alert" })
+    : hook.disabled
+      ? warn("Turned off in Antigravity. Turn it on there.")
+      : hook.installed
+        ? "Installed"
+        : "Optional. Adds Antigravity conversation cards.";
+  // Optional, so its Install button doesn't compete with the required one above.
+  return field("Antigravity", hint, hookControl(hook.installed, action, { antigravity: true }, { name: "Antigravity", primary: false }));
+}
+
+const section = (title, rows) => {
+  rows = rows.flat().filter(Boolean);
+  return rows.length ? [el("div", { class: "settings-title" }, title), el("div", { class: "settings-group" }, rows)] : [];
+};
 
 function renderSettings() {
   const root = $("tab-settings");
   if (recording) return;
   if (root.contains(document.activeElement) && document.activeElement.tagName === "INPUT" && document.activeElement.type !== "checkbox") return;
+  const focusKey = root.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  // The toggle event that records advancedOpen fires after a click, so read the live state too.
+  advancedOpen = root.querySelector("details.advanced")?.open ?? advancedOpen;
+  const scroller = root.closest("main");
+  const scrollTop = scroller?.scrollTop;
   const petShortcut = (state.shortcuts ?? []).find((x) => x.id === "togglePet");
   const s = state.settings;
   const set = (patch) => api.setSettings(patch);
   const hooks = state.health.hooks ?? {};
-  const hookLine = (h) => {
-    if (!h || h.error) return el("span", { class: "warn" }, "Unreadable");
-    if (h.installed) return el("span", { class: "ok" }, h.agentPet ? "Installed · AgentPet too" : "Installed");
-    return el("span", { class: "warn" }, "Not installed");
-  };
-  const terminalHooksInstalled = hooks.claude?.installed && hooks.codex?.installed;
+  const profile = state.profile ?? {};
+  const manageHooks = Boolean(profile.manageHooks);
 
-  const nodes = [
-    el("div", { class: "settings-title" }, "Pet"),
-    el(
-      "div",
-      { class: "settings-group" },
-      field("Show pet", petShortcut?.enabled && petShortcut.state === "active" ? `${petShortcut.display} toggles it` : null, toggle(s.petVisible, (v) => set({ petVisible: v }))),
-      field("Size", null, seg(s.petSize, [["small", "S"], ["medium", "M"], ["large", "L"]], (v) => set({ petSize: v }))),
-      field(
-        "Motion",
-        s.animation === "calm" ? "Mostly still; breathes every few seconds" : s.animation === "still" ? "No movement" : "Idles continuously",
-        seg(s.animation, [["still", "Still"], ["calm", "Calm"], ["lively", "Lively"]], (v) => set({ animation: v })),
-      ),
-      field(
-        "When dragged",
-        s.dragStyle === "held" ? "Holds still and swings a little" : "Walks the way you carry it",
-        seg(s.dragStyle ?? "walk", [["held", "Held"], ["walk", "Walk"]], (v) => set({ dragStyle: v })),
-      ),
-      field(
-        "Thread cards",
-        s.tray === "always" ? "Above the pet; hover to see more" : s.tray === "hover" ? "Only while you hover the pet" : "Hidden; the pet shows a status dot",
-        seg(s.tray, [["always", "Always"], ["hover", "On hover"], ["off", "Off"]], (v) => set({ tray: v })),
-      ),
-      field("Cards shown", "Before hovering (up to 6)", numberField(s.trayMax, { min: 1, step: 1, onchange: (v) => set({ trayMax: v }) })),
+  const pet = [
+    field("Show pet", petShortcut?.enabled && petShortcut.state === "active" ? `${petShortcut.display} toggles it` : null, toggle("Show pet", s.petVisible, (v) => set({ petVisible: v }))),
+    field("Size", null, seg("Size", s.petSize, [["small", "S", { "aria-label": "Small" }], ["medium", "M", { "aria-label": "Medium" }], ["large", "L", { "aria-label": "Large" }]], (v) => set({ petSize: v }))),
+    field(
+      "Motion",
+      null,
+      seg("Motion", s.animation, [["still", "Still", { title: "No movement" }], ["calm", "Calm", { title: "Mostly still; breathes every few seconds" }], ["lively", "Lively", { title: "Idles continuously" }]], (v) => set({ animation: v })),
     ),
-    el("div", { class: "settings-title" }, "Agents"),
-    el(
-      "div",
-      { class: "settings-group" },
-      field("T3 Code", state.health.t3 ? "Reading T3's thread list" : "T3 Code not found", toggle(s.sources.t3, (v) => set({ sources: { t3: v } }))),
-      field("Claude Code (terminal)", null, toggle(s.sources.claude, (v) => set({ sources: { claude: v } }))),
-      field("Codex (terminal & app)", null, toggle(s.sources.codex, (v) => set({ sources: { codex: v } }))),
-      field("Antigravity", null, toggle(s.sources.antigravity, (v) => set({ sources: { antigravity: v } }))),
-      field("Show subagent threads", "Shows linked workers as separate threads. Parent cards already count active subagents.", toggle(s.showSubagents, (v) => set({ showSubagents: v }))),
-      field("Keep finished agents for", "Minutes, unless you open or dismiss them", numberField(s.readyRetentionMin, { min: 5, step: 5, onchange: (v) => set({ readyRetentionMin: v }) })),
-      field("Notifications", "macOS alerts for agents that need you, encounters and evolutions", toggle(s.notifications, (v) => set({ notifications: v }))),
+    field(
+      "Thread cards",
+      null,
+      seg("Thread cards", s.tray, [["always", "Always", { title: "Above the pet; hover to see more" }], ["hover", "Hover", { title: "Only while you hover the pet" }], ["off", "Off", { title: "Hidden; the pet shows a status dot" }]], (v) => set({ tray: v })),
     ),
-    el("div", { class: "settings-title" }, "T3 Code sign-in"),
-    el("div", { class: "settings-group", id: "t3-connection" }, t3ConnectionRows()),
-    el("div", { class: "settings-title" }, "Progress"),
-    el(
-      "div",
-      { class: "settings-group" },
-      field("Encounter every", "Million tokens (T3 Code's count, cache reads included)", numberField(s.encounterEvery, { min: 1, step: 10, scale: 1e6, onchange: (v) => set({ encounterEvery: v }) })),
-      field("Tokens per XP", "Higher means slower leveling. Lv 16 needs 4,096 XP", numberField(s.tokensPerXp, { min: 100, step: 1000, onchange: (v) => set({ tokensPerXp: v }) })),
-    ),
-    el("div", { class: "settings-title" }, "Hooks"),
-    el(
-      "div",
-      { class: "settings-group" },
-      field("Claude Code", hooks.claude?.file, hookLine(hooks.claude)),
-      field("Codex", "New Codex hooks need approval once in Codex's hook settings", hookLine(hooks.codex)),
-      field("Antigravity", "Opt in to Antigravity conversation cards", antigravityHookControl(hooks.antigravity, state.profile?.manageHooks)),
-      field("Claude Code and Codex hooks", null, state.profile?.manageHooks
-        ? hookControl(terminalHooksInstalled, hookActions.terminal)
-        : el("small", { class: "muted-note" }, "Installed app only")),
-      Object.values(hookActions).filter((action) => action.error).map((action) =>
-        field(el("small", { class: "warn", role: "alert" }, action.error), null, null)),
-    ),
-    el("div", { class: "settings-title" }, "Appshots"),
-    el("div", { class: "settings-group", id: "appshots" }, appshotsRows()),
-    el("div", { class: "settings-title" }, "Keyboard shortcuts"),
-    el(
-      "div",
-      { class: "settings-group" },
-      (state.shortcuts ?? []).map(shortcutRow),
-      state.dev ? el("div", { class: "field" }, el("span", { class: "label" }, el("small", {}, "Development build: shortcuts start off. If you give one the same combo as the installed app, both respond."))) : null,
-    ),
-    el("div", { class: "settings-title" }, "App"),
-    el(
-      "div",
-      { class: "settings-group" },
-      state.profile?.manageLoginItem ? field("Open at login", null, toggle(s.launchAtLogin, (v) => set({ launchAtLogin: v }))) : null,
-      !state.profile?.manageHooks ? field(state.profile?.dev ? "Development data" : "Custom data", state.profile?.dataDir, el("small", { class: "muted-note" }, "Separate from the installed app")) : null,
-      state.profile?.manageHooks ? field("Wake with agents", "If it's closed, a new Claude Code or Codex prompt opens it", toggle(s.wakeWithAgents !== false, (v) => set({ wakeWithAgents: v }))) : null,
+    // Only the Always mode limits how many cards show before hovering.
+    s.tray === "always" ? field("Cards shown", "Before you hover", numberField("Cards shown", s.trayMax, { min: 1, max: 6, step: 1, onchange: (v) => set({ trayMax: v }) })) : null,
+  ];
+
+  // Only for a problem with this provider's own hook; the Hooks row covers "none installed".
+  const sourceHint = (key) => {
+    if (!manageHooks || !s.sources[key] || hooks.error) return null;
+    const h = hooks[key];
+    if (!h || h.error) return warn("Can't read its hook settings. See Hooks.");
+    const other = hooks[key === "claude" ? "codex" : "claude"];
+    return !h.installed && other?.installed ? warn("Hook not installed. See Hooks.") : null;
+  };
+  const agents = [
+    field("T3 Code", s.sources.t3 && !state.health.t3 ? warn("Not found. Open T3 Code to see its threads.") : null, toggle("T3 Code", s.sources.t3, (v) => set({ sources: { t3: v } }))),
+    field("Claude Code (terminal)", sourceHint("claude"), toggle("Claude Code (terminal)", s.sources.claude, (v) => set({ sources: { claude: v } }))),
+    field("Codex (terminal & app)", sourceHint("codex"), toggle("Codex (terminal & app)", s.sources.codex, (v) => set({ sources: { codex: v } }))),
+    field("Antigravity", null, toggle("Antigravity", s.sources.antigravity, (v) => set({ sources: { antigravity: v } }))),
+    field("Subagent threads", "Parent cards already count them", toggle("Subagent threads", s.showSubagents, (v) => set({ showSubagents: v }))),
+    field(
+      "Notifications",
+      s.notifications === "all" ? "Includes encounters and evolutions" : null,
+      seg("Notifications", s.notifications, [["off", "Off"], ["needs-you", "Needs you", { title: "When an agent needs your input" }], ["all", "All", { title: "Also encounters and evolutions" }]], (v) => set({ notifications: v })),
     ),
   ];
-  if (state.debug) {
-    nodes.push(
-      el("div", { class: "settings-title" }, "Debug"),
-      el(
-        "div",
-        { class: "settings-group" },
-        el(
-          "div",
-          { class: "field" },
-          el("span", { class: "label" }, "Add tokens"),
-          el(
-            "div",
-            { style: "display:flex;gap:6px" },
-            [1e6, 1e7, 1e8, 1e9].map((n) => el("button", { class: "btn", onclick: () => api.debugAddTokens(n) }, `+${fmtTokens(n)}`)),
-          ),
-        ),
-      ),
-    );
+
+  const hookRows = hooks.error
+    ? [field("Agent hooks", warn("Couldn't check the hooks. Reopen Settings to try again."), null)]
+    : [terminalHooksRow(hooks, manageHooks), antigravityHookRow(hooks.antigravity, manageHooks)];
+  if (!manageHooks) hookRows.push(el("div", { class: "settings-note" }, "Only the installed app changes agent hooks."));
+
+  const quickChat = [el("div", { class: "subgroup", id: "t3-connection" }, t3ConnectionRows()), state.appshots ? el("div", { class: "subgroup", id: "appshots" }, appshotsRows()) : null];
+
+  const shortcutRows = [
+    (state.shortcuts ?? []).map(shortcutRow),
+    state.dev ? el("div", { class: "settings-note" }, "Development build: shortcuts start off. Avoid the installed app's combos, or both respond.") : null,
+  ];
+
+  const appRows = [
+    profile.manageLoginItem ? field("Open at login", null, toggle("Open at login", s.launchAtLogin, (v) => set({ launchAtLogin: v }))) : null,
+    manageHooks ? field("Wake with agents", "A new Claude Code or Codex prompt opens the app", toggle("Wake with agents", s.wakeWithAgents !== false, (v) => set({ wakeWithAgents: v }))) : null,
+  ];
+
+  const advancedRows = [
+    field("Encounter every", "T3 Code's count, cache reads included", numberField("Encounter every", s.encounterEvery, { min: 1, max: 1e9, step: 10, scale: 1e6, unit: "M tokens", className: "num-encounter", onchange: (v) => set({ encounterEvery: v }) })),
+    field("Tokens per XP", "Higher means slower leveling", numberField("Tokens per XP", s.tokensPerXp, { min: 100, max: 1e12, step: 1000, className: "num-xp", onchange: (v) => set({ tokensPerXp: v }) })),
+    field("When dragged", null, seg("When dragged", s.dragStyle ?? "walk", [["held", "Held", { title: "Holds still and swings a little" }], ["walk", "Walk", { title: "Walks the way you carry it" }]], (v) => set({ dragStyle: v }))),
+    field("Keep finished agents", "Unless you open or dismiss them", numberField("Keep finished agents", s.readyRetentionMin, { min: 5, max: 1440, step: 5, unit: "min", onchange: (v) => set({ readyRetentionMin: v }) })),
+    field("Show over full-screen apps", null, toggle("Show over full-screen apps", s.showOverFullScreen !== false, (v) => set({ showOverFullScreen: v }))),
+    field("Menu bar counts", "Working and waiting agents beside the icon", toggle("Menu bar counts", s.menuBarCounts !== false, (v) => set({ menuBarCounts: v }))),
+    !manageHooks ? field(profile.dev ? "Development data" : "Custom data", [el("small", {}, "Separate from the installed app"), el("small", { class: "data-path" }, profile.dataDir)], null) : null,
+    state.debug
+      ? field("Add tokens", null, el("div", { class: "debug-tokens" }, [1e6, 1e7, 1e8, 1e9].map((n) => el("button", { class: "btn", "data-key": `debug:${n}`, onclick: () => api.debugAddTokens(n) }, `+${fmtTokens(n)}`))))
+      : null,
+  ].filter(Boolean);
+  const advanced = el("details", { class: "advanced", open: advancedOpen }, el("summary", { "data-key": "advanced" }, "Advanced"), el("div", { class: "settings-group" }, advancedRows));
+  advanced.addEventListener("toggle", () => (advancedOpen = advanced.open));
+
+  root.replaceChildren(
+    ...section("Pet", pet),
+    ...section("Agents", agents),
+    ...section("Hooks", hookRows),
+    ...section("Quick Chat", quickChat),
+    ...section("Shortcuts", shortcutRows),
+    ...section("App", appRows),
+    advanced,
+  );
+  if (scroller && scrollTop != null) scroller.scrollTop = scrollTop;
+  if (focusKey) {
+    // Controls that disappear after succeeding hand focus to their nearest parent control.
+    const fallbacks = {
+      "perm:screenRecording": ["Appshots"],
+      "perm:inputMonitoring": ["Command+Command", "Appshots"],
+      "appshots:reveal": ["Appshots"],
+    }[focusKey] ?? [focusKey.replace(/:reset$/, ":key")];
+    const target = [focusKey, ...fallbacks].map((k) => root.querySelector(`[data-key="${CSS.escape(k)}"]`)).find(Boolean);
+    target?.focus({ preventScroll: true });
   }
-  root.replaceChildren(...nodes);
 }
 
 // ---------- starter ----------

@@ -1,6 +1,7 @@
 node_modules/
 dist/
 .DS_Store
+shots/
 
 # Signing material never belongs in the repo (identities live in ~/Library/Application Support).
 *.keychain
