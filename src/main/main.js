@@ -227,6 +227,8 @@ function petView(pet) {
     favorite: pet.favorite === true,
     formId: pet.formId ?? pet.speciesId,
     stars: game.petStars(pet, POKEDEX),
+    maxStars: game.petMaxStars(pet, POKEDEX),
+    nextEvolutionStars: game.nextEvolutionStars(pet, POKEDEX),
     forms: game.formsOf(pet.speciesId, POKEDEX).map((id) => ({ id, name: speciesName(id) })),
     everstone: pet.everstone,
     awaitingChoice: Boolean(pet.awaitingChoice),
@@ -918,7 +920,7 @@ function registerIpc() {
   handle("choose-encounter", (id, speciesId) => {
     const previous = gameStore.data;
     const next = structuredClone(previous);
-    const events = game.chooseEncounter(next, String(id), Number(speciesId));
+    const events = game.chooseEncounter(next, String(id), Number(speciesId), { pokedex: POKEDEX });
     gameStore.data = next;
     try {
       gameStore.save();

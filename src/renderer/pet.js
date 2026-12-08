@@ -592,7 +592,7 @@ async function playEncounter(e) {
   wildActor.freeze(still);
   actor.play("Idle", { row: petRow, speed: 0.6 });
   const title = e.shiny ? `✨ A shiny ${e.name} appeared!` : `A wild ${e.name} appeared!`;
-  const card = pushEventCard({ title, line: `Lv ${e.level}${e.shiny ? " · 1 in 20" : ""}`, action: "party" }, 4200);
+  const card = pushEventCard({ title, line: `Lv ${e.level}${e.shiny ? ` · 1 in ${e.odds ?? 20}` : ""}`, action: "party" }, 4200);
   wild.classList.remove("hidden", "caught");
   wild.classList.toggle("shiny", Boolean(e.shiny));
   if (e.shiny && !still) {
@@ -682,7 +682,7 @@ async function drain() {
       else if (e.type === "encounter-ready") {
         hop();
       } else if (e.type === "stars") {
-        const unlocked = e.unlocked.length ? `Unlocked: ${e.unlocked.join(", ")}` : `${e.to - e.from === 1 ? "A new star" : `${e.to - e.from} new stars`} for raising your Pokémon`;
+        const unlocked = e.unlocked.length ? `Unlocked: ${e.unlocked.join(", ")}` : `${e.to - e.from === 1 ? "A new star" : `${e.to - e.from} new stars`} for evolving your Pokémon`;
         pushEventCard({ title: `★ ${e.to} Trainer stars`, line: unlocked, action: "party" }, e.unlocked.length ? 12000 : 6000);
       } else if (e.type === "evolution-choice") {
         pushEventCard({ title: "Something's happening…", line: "Your pet can evolve. Click to choose", action: "party" }, 15000);
