@@ -2,6 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
+const { fixtureSql } = require("./fixtures/sqlite");
 const { once } = require("node:events");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -26,8 +27,8 @@ test("hook install keeps other hooks, adds ours once, optionally removes AgentPe
       SubagentStop: [{ hooks: [{ type: "command", command: '"/Applications/AgentPet.app/Contents/MacOS/agentpet" hook' }] }],
     },
   };
-  const once = withOurHooks(config, "codex", { removeAgentPet: true });
-  const twice = withOurHooks(once, "codex", { removeAgentPet: true });
+  const once = withOurHooks(config, "codex", { removeAgentPet: true, platform: "darwin", hookPath: "/tmp/.agent-pokepets/hook.sh" });
+  const twice = withOurHooks(once, "codex", { removeAgentPet: true, platform: "darwin", hookPath: "/tmp/.agent-pokepets/hook.sh" });
   assert.deepEqual(once, twice);
   assert.equal(once.model, "x");
   assert.equal(once.hooks.Stop[0].hooks[0].command, "node impeccable.mjs"); // position kept (Codex trust is positional)
@@ -61,7 +62,7 @@ function hookConfigFixture(t) {
   }
   const runHooks = (command, ...flags) => execFileSync(process.execPath, [path.join(__dirname, "../src/main/hooks-install.js"), command, ...flags], {
     encoding: "utf8",
-    env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: path.dirname(claude) },
+    env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: path.dirname(codex), CLAUDE_CONFIG_DIR: path.dirname(claude) },
     stdio: ["ignore", "pipe", "pipe"],
   });
   const install = (...flags) => runHooks("install", ...flags);
@@ -131,7 +132,7 @@ test("Codex SessionEnd hook is synchronous with a 3s timeout and refreshes idemp
   assert.equal(Object.hasOwn(handler, "async"), false);
   assert.equal(handler.timeout, 3);
   assert.equal(handler.type, "command");
-  assert.ok(handler.command.includes("/.agent-pokepets/hook.sh"));
+  assert.match(handler.command, /[\\/]\.agent-pokepets[\\/]hook\.(sh|ps1)/);
 });
 
 test("other Codex and Claude hooks stay async with their original timeouts", () => {
@@ -263,7 +264,7 @@ test("Codex Desktop read receipts clear only the matching completed turn and res
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-receipts-"));
   const db = path.join(dir, "state.sqlite");
   const id = "019ad10b-187b-7e8b-abcd-1234567890ab";
-  const sql = (statement) => execFileSync("/usr/bin/sqlite3", [db, statement]);
+  const sql = (statement) => fixtureSql(db, statement);
   sql(`create table thread_read_receipts(thread_id text, first_unread_turn text, revision text, last_published_turn text);
        insert into thread_read_receipts values ('${id}', null, '1', 'turn-1');`);
   const h = new HookSource({ port: 0, token: "t" });
@@ -492,8 +493,13 @@ test("Codex transcript scanner handles chunk boundaries, UTF-8 splits, multi-chu
   const outsideTarget = path.join(home, `outside-${sessionId}.jsonl`);
   fs.writeFileSync(outsideTarget, `${turnContext({ turn_id: "sym", approvals_reviewer: "auto_review" })}\n`);
   const symlinkPath = path.join(sessions, `rollout-sym-${sessionId}.jsonl`);
-  fs.symlinkSync(outsideTarget, symlinkPath);
-  assert.equal(request("sym", symlinkPath).status, "waiting");
+  try {
+    fs.symlinkSync(outsideTarget, symlinkPath);
+    assert.equal(request("sym", symlinkPath).status, "waiting");
+  } catch (err) {
+    if (process.platform !== "win32" || err.code !== "EPERM") throw err;
+    t.diagnostic("This Windows account cannot create file symlinks.");
+  }
   assert.equal(request("sym", path.join(sessions, "..", `outside-${sessionId}.jsonl`)).status, "waiting");
 });
 
@@ -550,7 +556,7 @@ test("T3 updates a thread's agent when its provider switches before or after a n
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-t3-provider-switch-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const db = path.join(dir, "t3.sqlite");
-  const sql = (statement) => execFileSync("/usr/bin/sqlite3", [db, statement]);
+  const sql = (statement) => fixtureSql(db, statement);
   const started = new Date(Date.now() - 8000).toISOString();
   const ended = new Date(Date.now() - 2000).toISOString();
   sql(`${T3_SCHEMA}
@@ -604,7 +610,7 @@ test("T3 clears a finished run only when its latest visit covers the completion"
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-t3-visits-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const db = path.join(dir, "t3.sqlite");
-  const sql = (statement) => execFileSync("/usr/bin/sqlite3", ["-json", db, statement], { encoding: "utf8" });
+  const sql = (statement) => fixtureSql(db, statement, { query: /^\s*(select|with)\b/i.test(statement) });
   const completed = new Date(Date.now() - 5000).toISOString();
   const visitedBefore = new Date(Date.parse(completed) - 1000).toISOString();
   sql(`${T3_SCHEMA}
@@ -626,7 +632,7 @@ test("T3 keeps active work and unresolved requests alongside the 60 most recent 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-t3-active-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const db = path.join(dir, "t3.sqlite");
-  const sql = (statement) => execFileSync("/usr/bin/sqlite3", [db, statement]);
+  const sql = (statement) => fixtureSql(db, statement);
   const old = "2025-01-01T00:00:00.000Z";
   sql(`${T3_SCHEMA}
        with recursive counter(n) as (values (1) union all select n + 1 from counter where n < 61)
@@ -806,7 +812,7 @@ test("T3 failed usage-limit runs report a concise reason while active retries st
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-t3-limits-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const db = path.join(dir, "t3.sqlite");
-  const sql = (statement) => execFileSync("/usr/bin/sqlite3", ["-json", db, statement], { encoding: "utf8" });
+  const sql = (statement) => fixtureSql(db, statement, { query: /^\s*(select|with)\b/i.test(statement) });
   const started = new Date(Date.now() - 8000).toISOString();
   const ended = new Date(Date.now() - 2000).toISOString();
   sql(`create table orchestration_v2_projection_runs(thread_id, run_id, ordinal, provider, provider_thread_id, status, requested_at, completed_at);

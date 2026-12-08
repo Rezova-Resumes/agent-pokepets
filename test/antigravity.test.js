@@ -28,9 +28,9 @@ test("Antigravity opt-in uses named hooks with the right handler shapes and pres
   const config = installed["agent-pokepets"];
   assert.deepEqual(installed["my-checks"], foreign["my-checks"]);
   assert.deepEqual(Object.keys(config), ["SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "Stop"]);
-  assert.match(config.PreInvocation[0].command, /hook\.sh' antigravity PreInvocation$/);
+  assert.match(config.PreInvocation[0].command, /hook\.(?:sh'|ps1") antigravity PreInvocation$/);
   assert.equal(config.PreToolUse[0].matcher, "ask_question");
-  assert.match(config.PreToolUse[0].hooks[0].command, /hook\.sh' antigravity PreToolUse$/);
+  assert.match(config.PreToolUse[0].hooks[0].command, /hook\.(?:sh'|ps1") antigravity PreToolUse$/);
   assert.equal(config.Stop[0].async, undefined);
   assert.deepEqual(withAntigravityHooks(installed), installed);
   config.enabled = false;
@@ -132,10 +132,17 @@ test("Antigravity shell hook posts to the authenticated receiver and responds pa
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const appDir = path.join(home, ".agent-pokepets");
   fs.mkdirSync(appDir);
-  const script = path.resolve(__dirname, "../assets/hook.sh");
-  const run = (event, fields = {}) => spawnSync("/bin/sh", [script, "antigravity", event], {
+  const win = process.platform === "win32";
+  const script = path.resolve(__dirname, win ? "../assets/hook.ps1" : "../assets/hook.sh");
+  const program = win ? require("../src/main/hooks-install").windowsPowerShellPath() : "/bin/sh";
+  const args = win ? ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script] : [script];
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  delete env.T3CODE_THREAD_ID;
+  delete env.CODEX_HOME;
+  delete env.__CFBundleIdentifier;
+  const run = (event, fields = {}) => spawnSync(program, [...args, "antigravity", event], {
     input: JSON.stringify({ hookEventName: event, conversationId: id, ...fields }),
-    env: { PATH: "/usr/bin:/bin", HOME: home },
+    env,
     encoding: "utf8",
   });
   // A missing bridge must still satisfy Antigravity's stdout contract.
@@ -155,8 +162,8 @@ test("Antigravity shell hook posts to the authenticated receiver and responds pa
   fs.writeFileSync(path.join(appDir, "port"), String(source.port));
   fs.writeFileSync(path.join(appDir, "token"), "fixture-token");
   const changed = once(source, "change", { signal: AbortSignal.timeout(3000) });
-  const child = spawn("/bin/sh", [script, "antigravity", "PreInvocation"], {
-    env: { PATH: "/usr/bin:/bin", HOME: home },
+  const child = spawn(program, [...args, "antigravity", "PreInvocation"], {
+    env,
   });
   const exit = once(child, "close");
   let output = "";

@@ -11,11 +11,14 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
+const { renameWithRetry } = require("./store");
 
 const HOME = os.homedir();
 const APP_DIR = path.join(HOME, ".agent-pokepets");
-const HOOK_PATH = path.join(APP_DIR, "hook.sh");
-const MARKER = "/.agent-pokepets/hook.sh";
+const IS_WIN = process.platform === "win32";
+const hookFileName = (platform = process.platform) => (platform === "win32" ? "hook.ps1" : "hook.sh");
+const HOOK_PATH = path.join(APP_DIR, hookFileName());
+const MARKER_RE = /[\\/]\.agent-pokepets[\\/]hook\.(?:sh|ps1)\b/i;
 const AGENTPET_MARKER = "/AgentPet.app/";
 const DEFAULT_PORT = 47621;
 const ANTIGRAVITY_FILE = path.join(HOME, ".gemini", "config", "hooks.json");
@@ -28,15 +31,29 @@ const TARGETS = {
     events: ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Notification", "Elicitation", "ElicitationResult", "SubagentStart", "SubagentStop", "Stop", "StopFailure", "SessionEnd"],
   },
   codex: {
-    file: path.join(HOME, ".codex", "hooks.json"),
+    file: path.join(process.env.CODEX_HOME?.trim() || path.join(HOME, ".codex"), "hooks.json"),
     events: ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "SubagentStart", "SubagentStop", "PostModelRequest", "Stop", "Interrupt", "SessionEnd"],
     // Codex runs these synchronously and clamps them to 3s, so omit `async` and cap the timeout.
     syncEvents: { SessionEnd: 3 },
   },
 };
 
-const quote = (p) => `'${p.replace(/'/g, `'\\''`)}'`;
-const commandFor = (agent) => `${quote(HOOK_PATH)} ${agent}`;
+const isOurHook = (cmd) => MARKER_RE.test(String(cmd ?? ""));
+const quotePosix = (p) => `'${p.replace(/'/g, `'\\''`)}'`;
+const quoteWin = (p) => `"${p.replace(/"/g, '""')}"`;
+function windowsPowerShellPath(systemRoot = process.env.SystemRoot || "C:\\Windows") {
+  return path.win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+}
+function commandFor(agent, { platform = process.platform, hookPath, powershellPath } = {}) {
+  const target = hookPath ?? path.join(APP_DIR, hookFileName(platform));
+  if (platform === "win32") {
+    const ps = powershellPath ?? windowsPowerShellPath();
+    const psCmd = /\s/.test(ps) ? quoteWin(ps) : ps.replace(/\\/g, "/");
+    return `${psCmd} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ${quoteWin(target)} ${agent}`;
+  }
+  return `${quotePosix(target)} ${agent}`;
+}
+
 const antigravityCommand = (event) => `${commandFor("antigravity")} ${event}`;
 
 function ownsAntigravityDefinition(definition) {
@@ -78,14 +95,15 @@ function withoutAntigravityHooks(config) {
  * token, the port and, for production, the hook script. Other profiles pass their own `dir`
  * and `writeScript: false`, so they never replace the script the installed hooks run.
  */
-function ensureAppDir({ dir = APP_DIR, port = DEFAULT_PORT, writeScript = true, source = path.join(__dirname, "..", "..", "assets", "hook.sh") } = {}) {
+function ensureAppDir({ dir = APP_DIR, port = DEFAULT_PORT, writeScript = true, source, platform = process.platform } = {}) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tokenFile = path.join(dir, "token");
   if (!fs.existsSync(tokenFile)) fs.writeFileSync(tokenFile, crypto.randomBytes(24).toString("hex"), { mode: 0o600 });
-  fs.writeFileSync(path.join(dir, "port"), String(port));
+  if (!fs.existsSync(path.join(dir, "port"))) writePort(dir, port);
   if (writeScript) {
-    const target = path.join(dir, "hook.sh");
-    const script = fs.readFileSync(source, "utf8");
+    const scriptName = hookFileName(platform);
+    const target = path.join(dir, scriptName);
+    const script = fs.readFileSync(source ?? path.join(__dirname, "..", "..", "assets", scriptName), "utf8");
     if (!fs.existsSync(target) || fs.readFileSync(target, "utf8") !== script) fs.writeFileSync(target, script, { mode: 0o755 });
   }
   return { token: fs.readFileSync(tokenFile, "utf8").trim(), port };
@@ -136,7 +154,7 @@ function writeJsonWithBackup(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.pokepets.tmp`;
   fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`);
-  fs.renameSync(tmp, file);
+  renameWithRetry(tmp, file);
 }
 
 /** Removes handlers whose command matches `predicate`; drops groups left empty. Pure. */
@@ -156,21 +174,22 @@ function stripHandlers(hooks, predicate) {
 }
 
 /** Returns a new config with our hooks present exactly once per event. Pure. */
-function withOurHooks(config, agent, { removeAgentPet = false } = {}) {
-  let hooks = stripHandlers(config.hooks, (c) => c.includes(MARKER) || (removeAgentPet && c.includes(AGENTPET_MARKER)));
+function withOurHooks(config, agent, { removeAgentPet = false, platform = process.platform, hookPath } = {}) {
+  let hooks = stripHandlers(config.hooks, (c) => isOurHook(c) || (removeAgentPet && c.includes(AGENTPET_MARKER)));
   hooks = { ...hooks };
+  const cmd = commandFor(agent, { platform, hookPath });
   for (const event of TARGETS[agent].events) {
     const syncTimeout = TARGETS[agent].syncEvents?.[event];
     const handler = syncTimeout !== undefined
-      ? { type: "command", command: commandFor(agent), timeout: syncTimeout }
-      : { type: "command", command: commandFor(agent), async: true, timeout: event === "Interrupt" ? 2 : 5 };
+      ? { type: "command", command: cmd, timeout: syncTimeout }
+      : { type: "command", command: cmd, async: true, timeout: event === "Interrupt" ? 2 : 5 };
     hooks[event] = [...(hooks[event] ?? []), { hooks: [handler] }];
   }
   return { ...config, hooks };
 }
 
 function withoutOurHooks(config) {
-  const hooks = stripHandlers(config.hooks, (c) => c.includes(MARKER));
+  const hooks = stripHandlers(config.hooks, isOurHook);
   const next = { ...config, hooks };
   if (Object.keys(hooks).length === 0) delete next.hooks;
   return next;
@@ -186,7 +205,7 @@ function status() {
       );
       result[agent] = {
         file: t.file,
-        installed: commands.some((c) => c.includes(MARKER)),
+        installed: commands.some(isOurHook),
         agentPet: commands.some((c) => c.includes(AGENTPET_MARKER)),
       };
     } catch (err) {
@@ -247,7 +266,26 @@ function uninstall({ antigravity = false } = {}) {
   return status();
 }
 
-module.exports = { ensureAppDir, writePort, install, uninstall, status, stripHandlers, withOurHooks, withoutOurHooks, withAntigravityHooks, withoutAntigravityHooks, APP_DIR, DEFAULT_PORT, TARGETS };
+module.exports = {
+  ensureAppDir,
+  writePort,
+  install,
+  uninstall,
+  status,
+  stripHandlers,
+  withOurHooks,
+  withoutOurHooks,
+  withAntigravityHooks,
+  withoutAntigravityHooks,
+  commandFor,
+  windowsPowerShellPath,
+  isOurHook,
+  hookFileName,
+  APP_DIR,
+  HOOK_PATH,
+  DEFAULT_PORT,
+  TARGETS,
+};
 
 if (require.main === module) {
   const [cmd, ...flags] = process.argv.slice(2);

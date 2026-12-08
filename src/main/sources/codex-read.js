@@ -5,6 +5,7 @@ const { execFile } = require("node:child_process");
 const { EventEmitter } = require("node:events");
 const os = require("node:os");
 const path = require("node:path");
+const { readSqlite } = require("./sqlite");
 const { CODEX_THREAD_ID } = require("./hooks");
 
 const DB = path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "state_5.sqlite");
@@ -49,6 +50,16 @@ class CodexReadSource extends EventEmitter {
     const filter = [...new Set(ids)].map((id) => `'${id}'`).join(", ");
     const sql = `select thread_id, last_published_turn from thread_read_receipts
       where thread_id in (${filter}) and first_unread_turn is null and last_published_turn is not null`;
+    if (process.platform === "win32") {
+      let rows;
+      try {
+        rows = readSqlite(this.db, sql);
+      } catch {
+        rows = [];
+      }
+      this.#update(rows);
+      return;
+    }
     this.inFlight = execFile("/usr/bin/sqlite3", ["-readonly", "-json", "-cmd", ".timeout 1000", this.db, sql],
       { timeout: 2500, maxBuffer: 1024 * 1024 }, (err, stdout) => {
         this.inFlight = null;

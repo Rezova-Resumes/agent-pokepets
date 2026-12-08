@@ -35,6 +35,36 @@ const TERMINAL_NAMES = {
   "dev.zed.Zed": "Zed",
 };
 
+const WIN_TERMINAL_NAMES = {
+  WindowsTerminal: "Windows Terminal",
+  Code: "VS Code",
+  "Code - Insiders": "VS Code Insiders",
+  Cursor: "Cursor",
+  "wezterm-gui": "WezTerm",
+  alacritty: "Alacritty",
+  Warp: "Warp",
+  Zed: "Zed",
+  kitty: "kitty",
+  ConEmu64: "ConEmu",
+  ConEmu: "ConEmu",
+  Hyper: "Hyper",
+  Tabby: "Tabby",
+  mintty: "Git Bash",
+  pwsh: "PowerShell",
+  powershell: "PowerShell",
+  cmd: "Command Prompt",
+};
+
+const TERM_PROGRAM_TO_WIN_APP = {
+  vscode: "Code",
+  wezterm: "wezterm-gui",
+  warpterminal: "Warp",
+  hyper: "Hyper",
+  tabby: "Tabby",
+  mintty: "mintty",
+  zed: "Zed",
+};
+
 function statusFor(agent, event, payload) {
   switch (event) {
     case "SessionStart":
@@ -71,7 +101,7 @@ function statusFor(agent, event, payload) {
   }
 }
 
-const base = (p) => String(p).split("/").filter(Boolean).pop() || String(p);
+const base = (p) => String(p).split(/[/\\]/).filter(Boolean).pop() || String(p);
 const clip = (t, n = 70) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
 
 /** A short progress line for the current tool call, like "Running npm test". */
@@ -136,12 +166,22 @@ class HookSource extends EventEmitter {
   }
 
   start() {
+    this.fallbackTried = false;
     this.server = http.createServer((req, res) => this.#handle(req, res));
-    this.server.on("error", (err) => this.emit("error", err));
-    this.server.listen(this.port, "127.0.0.1", () => {
-      this.port = this.server.address().port; // the real port when asked for 0
+    this.server.on("error", (err) => {
+      if ((err.code === "EACCES" || err.code === "EADDRINUSE") && !this.fallbackTried && this.port !== 0) {
+        this.fallbackTried = true;
+        this.server.listen(0, "127.0.0.1");
+        return;
+      }
+      this.emit("error", err);
+    });
+    this.server.on("listening", () => {
+      const addr = this.server.address();
+      if (addr && typeof addr === "object") this.port = addr.port;
       this.emit("listening", this.port);
     });
+    this.server.listen(this.port, "127.0.0.1");
     this.sweeper = setInterval(() => this.#sweep(), 60_000);
   }
 
@@ -171,17 +211,29 @@ class HookSource extends EventEmitter {
       } catch {
         return;
       }
+      const encoded = req.headers["x-pokepets-encoded"] === "1";
+      const hdr = (name) => {
+        const raw = req.headers[name] || "";
+        if (!encoded || !raw) return raw;
+        try {
+          return decodeURIComponent(raw);
+        } catch {
+          return raw;
+        }
+      };
       const agent = url.searchParams.get("agent") ?? "claude";
       if (!Object.hasOwn(AGENT_LABELS, agent)) return;
       this.ingest({
         agent,
         payload,
         env: {
-          t3ThreadId: req.headers["x-t3-thread"] || "",
-          bundleId: req.headers["x-bundle-id"] || "",
-          termProgram: req.headers["x-term-program"] || "",
-          codexHome: req.headers["x-codex-home"] || "",
-          codexOriginator: req.headers["x-codex-originator"] || "",
+          t3ThreadId: hdr("x-t3-thread"),
+          bundleId: hdr("x-bundle-id"),
+          termProgram: hdr("x-term-program"),
+          codexHome: hdr("x-codex-home"),
+          codexOriginator: hdr("x-codex-originator"),
+          wtSession: hdr("x-wt-session"),
+          winApp: hdr("x-win-app"),
         },
       });
     });
@@ -261,12 +313,18 @@ class HookSource extends EventEmitter {
       (agent === "antigravity" && event === "PreInvocation" && (!prev || TERMINAL_STATUSES.has(prev.status)));
     const prompt = startsWork && typeof payload.prompt === "string" ? payload.prompt : null;
     const bundleId = env.bundleId || prev?.open?.bundleId || "";
+    const inferredWinApp =
+      env.winApp ||
+      (env.wtSession ? "WindowsTerminal" : "") ||
+      TERM_PROGRAM_TO_WIN_APP[String(env.termProgram || "").toLowerCase()] ||
+      prev?.open?.winApp ||
+      "";
     const desktopCodex = agent === "codex" && (
       env.codexOriginator === "Codex Desktop" ||
       env.bundleId === CODEX_DESKTOP_BUNDLE_ID ||
-      (!env.codexOriginator && !env.bundleId && !env.termProgram && prev?.host === "Codex")
+      (!env.codexOriginator && !env.bundleId && !env.termProgram && !env.winApp && !env.wtSession && prev?.host === "Codex")
     );
-    let open = bundleId ? { kind: "app", bundleId } : { kind: "none" };
+    let open = bundleId ? { kind: "app", bundleId } : inferredWinApp ? { kind: "win-app", winApp: inferredWinApp } : { kind: "none" };
     if (desktopCodex) {
       open = CODEX_THREAD_ID.test(sessionId)
         ? { kind: "url", url: `codex://threads/${sessionId}` }
@@ -285,7 +343,7 @@ class HookSource extends EventEmitter {
       source: agent,
       agent,
       title: prompt ? prompt.replace(/\s+/g, " ").slice(0, 90) : (prev?.title ?? `${AGENT_LABELS[agent]} session`),
-      project: path.basename(cwd) || prev?.project || "",
+      project: base(cwd) || prev?.project || "",
       cwd: cwd || prev?.cwd || null,
       status,
       detail,
@@ -300,7 +358,7 @@ class HookSource extends EventEmitter {
       reviewKey: finished ? `${id}:${completedTurnId ?? now}` : null,
       completedTurnId,
       codexThreadId: desktopCodex && CODEX_THREAD_ID.test(sessionId) ? sessionId : null,
-      host: desktopCodex || desktopAntigravity ? AGENT_LABELS[agent] : TERMINAL_NAMES[bundleId] || env.termProgram || "Terminal",
+      host: desktopCodex || desktopAntigravity ? AGENT_LABELS[agent] : TERMINAL_NAMES[bundleId] || WIN_TERMINAL_NAMES[inferredWinApp] || env.termProgram || "Terminal",
       open,
     };
     this.sessions.set(id, session);
@@ -359,10 +417,18 @@ class HookSource extends EventEmitter {
   }
 }
 
+function normalizePathForCompare(p, { caseInsensitive = process.platform === "win32" } = {}) {
+  const s = String(p || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  return caseInsensitive || /^[a-zA-Z]:\//.test(s) ? s.toLowerCase() : s;
+}
+
 /** T3 runs Codex with CODEX_HOME inside ~/.t3; its own bundle id identifies T3-launched Claude. */
-function defaultIsT3Hosted(env) {
-  const t3Home = path.join(os.homedir(), ".t3");
-  return env.bundleId === "com.t3tools.t3code" || (env.codexHome && env.codexHome.startsWith(t3Home));
+function defaultIsT3Hosted(env, { t3Home = process.env.T3CODE_HOME || path.join(os.homedir(), ".t3") } = {}) {
+  if (env.bundleId === "com.t3tools.t3code") return true;
+  if (!env.codexHome) return false;
+  const homeNorm = normalizePathForCompare(t3Home);
+  const codexNorm = normalizePathForCompare(env.codexHome);
+  return codexNorm === homeNorm || codexNorm.startsWith(`${homeNorm}/`);
 }
 
 module.exports = { HookSource, CODEX_THREAD_ID, statusFor, defaultIsT3Hosted, toolDetail };

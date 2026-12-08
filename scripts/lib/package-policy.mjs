@@ -3,7 +3,7 @@
 // Paths are relative to the project root with a leading "/", as electron-packager passes them.
 
 /** Files and folders that ship. Folders end in "/". */
-export const SHIP = ["/package.json", "/src/", "/data/", "/assets/hook.sh"];
+export const SHIP = ["/package.json", "/src/", "/data/", "/assets/hook.sh", "/assets/hook.ps1", "/assets/icon.ico"];
 
 // Never ship these, even inside an allowed folder.
 const DENIED_NAMES = [

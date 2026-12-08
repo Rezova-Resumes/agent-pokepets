@@ -1,5 +1,7 @@
 "use strict";
 const api = window.pokepets;
+const IS_MAC = api.platform === "darwin";
+document.documentElement.dataset.platform = api.platform ?? "darwin";
 const { el, fmtTokens, ago, agentInfo, STATUS, setSprite } = PP;
 const $ = (id) => document.getElementById(id);
 
@@ -949,8 +951,8 @@ function renderSettings() {
     field("Tokens per XP", "Higher means slower leveling", numberField("Tokens per XP", s.tokensPerXp, { min: 100, max: 1e12, step: 1000, className: "num-xp", onchange: (v) => set({ tokensPerXp: v }) })),
     field("When dragged", null, seg("When dragged", s.dragStyle ?? "walk", [["held", "Held", { title: "Holds still and swings a little" }], ["walk", "Walk", { title: "Walks the way you carry it" }]], (v) => set({ dragStyle: v }))),
     field("Keep finished agents", "Unless you open or dismiss them", numberField("Keep finished agents", s.readyRetentionMin, { min: 5, max: 1440, step: 5, unit: "min", onchange: (v) => set({ readyRetentionMin: v }) })),
-    field("Show over full-screen apps", null, toggle("Show over full-screen apps", s.showOverFullScreen !== false, (v) => set({ showOverFullScreen: v }))),
-    field("Menu bar counts", "Working and waiting agents beside the icon", toggle("Menu bar counts", s.menuBarCounts !== false, (v) => set({ menuBarCounts: v }))),
+    IS_MAC ? field("Show over full-screen apps", null, toggle("Show over full-screen apps", s.showOverFullScreen !== false, (v) => set({ showOverFullScreen: v }))) : null,
+    IS_MAC ? field("Menu bar counts", "Working and waiting agents beside the icon", toggle("Menu bar counts", s.menuBarCounts !== false, (v) => set({ menuBarCounts: v }))) : null,
     !manageHooks ? field(profile.dev ? "Development data" : "Custom data", [el("small", {}, "Separate from the installed app"), el("small", { class: "data-path" }, profile.dataDir)], null) : null,
     state.debug
       ? field("Add tokens", null, el("div", { class: "debug-tokens" }, [1e6, 1e7, 1e8, 1e9].map((n) => el("button", { class: "btn", "data-key": `debug:${n}`, onclick: () => api.debugAddTokens(n) }, `+${fmtTokens(n)}`))))

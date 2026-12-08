@@ -22,11 +22,11 @@ const CHUNK = 4 * 1024 * 1024;
 const DEDUPE_RETENTION_MS = 14 * 24 * 3600 * 1000;
 const DAY_RETENTION = 45;
 
-function defaultRoots(home, claudeConfigDir, t3Dir) {
+function defaultRoots(home, claudeConfigDir, t3Dir, codexConfigDir) {
   const claudeHome = claudeConfigDir?.trim() || path.join(home, ".claude");
   return [
     { provider: "claude", dir: path.join(claudeHome, "projects") },
-    { provider: "codex", dir: path.join(home, ".codex", "sessions") },
+    { provider: "codex", dir: path.join(codexConfigDir?.trim() || path.join(home, ".codex"), "sessions") },
     { provider: "antigravity", dir: path.join(home, ".gemini", "antigravity", "brain") },
     { provider: "antigravity", dir: path.join(home, ".gemini", "antigravity-cli", "brain") },
     { provider: "antigravity", dir: path.join(t3Dir, "userdata", "providers", "antigravity"), layout: "t3-acp" },
@@ -161,7 +161,7 @@ class UsageTracker extends EventEmitter {
     super();
     this.store = store;
     const t3Dir = t3Home({ T3CODE_HOME: env.T3CODE_HOME?.trim() }, home);
-    this.roots = roots ?? defaultRoots(home, env.CLAUDE_CONFIG_DIR, t3Dir);
+    this.roots = roots ?? defaultRoots(home, env.CLAUDE_CONFIG_DIR, t3Dir, env.CODEX_HOME);
     this.t3CodexDir = roots ? null : path.join(t3Dir, "userdata", "providers", "codex");
     this.now = now;
     this.applyCredit = applyCredit;
@@ -362,7 +362,8 @@ class UsageTracker extends EventEmitter {
           continue;
         }
         carry = text.slice(lastNl + 1);
-        for (const line of text.slice(0, lastNl).split("\n")) {
+        for (const rawLine of text.slice(0, lastNl).split("\n")) {
+          const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
           if (line.length === 0) continue;
           const parsed =
             provider === "claude"
