@@ -1301,6 +1301,7 @@ function holdPanel() {
       isVisible: () => Boolean(panelWin && !panelWin.isDestroyed() && panelWin.isVisible()),
       isFocused: () => panelWin.isFocused(),
       isHeld: () => panelHold.held,
+      stillBlurred: () => panelHold.noteBlur(),
       frontmost: () => frontmostApp(),
       ownIds: OWN_BUNDLE_IDS,
       focus: () => panelWin.focus(),

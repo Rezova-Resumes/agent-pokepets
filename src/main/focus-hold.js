@@ -25,6 +25,14 @@ class FocusHold {
     return true;
   }
 
+  /**
+   * A settle that gave way to a newer hold hands its blur on to it, so that hold's release
+   * still deals with a window left unfocused.
+   */
+  noteBlur() {
+    if (this.held) this.blurred = true;
+  }
+
   /** For the window's focus handler: focus came back, so the earlier blur no longer matters. */
   focused() {
     this.blurred = false;
@@ -61,13 +69,20 @@ const TRANSIENT_IDS = new Set(["com.apple.SecurityAgent", "com.apple.LocalAuthen
  *    that app instead. You were answering our prompt, so this app is activated again;
  *  - anything else (you moved to another app, the screen locked, or it can't be told): hide it,
  *    as the blur would have.
- * Gives up if a new hold started meanwhile or focus came back on its own.
+ * Gives up if focus came back on its own, or if a new hold started meanwhile (passing the blur
+ * on to it through `stillBlurred`).
  * @param {object} o
  * @param {Promise<string|null>|null} [o.behind]  Only for holds that ran a prompt.
+ * @param {() => void} [o.stillBlurred]  Called when giving way to a new hold while unfocused.
  * @returns {Promise<"kept" | "refocused" | "reactivated" | "hidden">}
  */
-async function settleAfterHold({ blurred, isVisible, isFocused, isHeld = () => false, frontmost, ownIds = [], behind = null, focus, reactivate, hide, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), retries = 3, retryMs = 200 }) {
-  const settled = () => !isVisible() || isFocused() || isHeld();
+async function settleAfterHold({ blurred, isVisible, isFocused, isHeld = () => false, stillBlurred = () => {}, frontmost, ownIds = [], behind = null, focus, reactivate, hide, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), retries = 3, retryMs = 200 }) {
+  const settled = () => {
+    if (!isVisible() || isFocused()) return true;
+    if (!isHeld()) return false;
+    stillBlurred();
+    return true;
+  };
   if (!blurred || settled()) return "kept";
   const read = () =>
     Promise.resolve()

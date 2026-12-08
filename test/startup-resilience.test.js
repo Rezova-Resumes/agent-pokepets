@@ -627,10 +627,56 @@ test("focus hold: after a prompt it refocuses only when that can't take focus fr
   assert.deepEqual(await run({ blurred: false }), ["kept", []], "nothing was swallowed");
   assert.deepEqual(await run({ isFocused: () => true }), ["kept", []]);
   assert.deepEqual(await run({ isVisible: () => false }), ["kept", []]);
-  // A new hold started while it was checking (a file sheet, another unlock): left alone.
+  // A new hold started while it was checking (a file sheet, another unlock): left to that hold,
+  // which inherits the blur so its own release still deals with the unfocused window.
   let held = false;
-  const r = await run({ isHeld: () => held, frontmost: async () => ((held = true), "com.apple.Terminal") });
+  let handedOn = 0;
+  const r = await run({ isHeld: () => held, stillBlurred: () => handedOn++, frontmost: async () => ((held = true), "com.apple.Terminal") });
   assert.deepEqual(r, ["kept", []]);
+  assert.equal(handedOn, 1);
+  const h = new FocusHold();
+  const next = h.acquire(); // the window was already blurred, so this hold absorbs nothing
+  h.noteBlur();
+  assert.equal(next(), true, "the newer hold's release reports the blur");
+  h.noteBlur();
+  assert.equal(h.blurred, false, "no hold, nothing to note");
+});
+
+test("focus: lsappinfo info gets the ASN form it accepts", () => {
+  const { asnArg } = require("../src/main/quickchat/focus");
+  assert.equal(asnArg("ASN:0x0-3003:\n"), "ASN:0x0-0x3003:");
+  assert.equal(asnArg("ASN:0x0-0x11011:"), "ASN:0x0-0x11011:");
+  assert.equal(asnArg("ASN:0x0-3003"), null);
+  assert.equal(asnArg(""), null);
+});
+
+// Blocks the thread the way a synchronous Keychain read waiting on a prompt does.
+const blockFor = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+test("focus: a command that finished while the main thread was blocked past its timeout keeps its output", async () => {
+  const { run } = require("../src/main/quickchat/focus");
+  const p = run("/bin/sh", ["-c", "echo behind"], 100);
+  blockFor(600);
+  assert.equal(await p, "behind\n");
+  // One that's really still running is stopped at the timeout.
+  const started = Date.now();
+  assert.equal(await run("/bin/sh", ["-c", "sleep 5"], 100), "");
+  assert.ok(Date.now() - started < 2000);
+});
+
+test("focus: the real lsappinfo names the app behind, even across a blocked main thread", { skip: process.platform !== "darwin" }, async (t) => {
+  const { appBehind, asnArg, run } = require("../src/main/quickchat/focus");
+  const list = await run("/usr/bin/lsappinfo", ["visibleProcessList"]);
+  const m = /^ASN:(0x[0-9a-f]+)-0x([0-9a-f]+)-/i.exec(list);
+  if (!m) return t.skip("no GUI session (no visible apps)");
+  // The form `lsappinfo front` prints, converted for `lsappinfo info`.
+  const info = await run("/usr/bin/lsappinfo", ["info", "-only", "bundleid", asnArg(`ASN:${m[1]}-${m[2]}:`)]);
+  assert.match(info, /"CFBundleIdentifier"="[^"]+"/);
+  const id = await appBehind();
+  assert.match(id, /^[A-Za-z0-9][A-Za-z0-9.-]+$/);
+  const p = appBehind(); // started right before a read that waits on a prompt for 2 s
+  blockFor(2000);
+  assert.equal(await p, id);
 });
 
 test("pet: a window whose page crashed past its limit is replaced, not left blank", () => {

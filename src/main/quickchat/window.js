@@ -210,6 +210,7 @@ class ComposerWindow {
         isVisible: () => this.isVisible(),
         isFocused: () => this.win.isFocused(),
         isHeld: () => this.focusHold.held,
+        stillBlurred: () => this.focusHold.noteBlur(),
         frontmost: () => (this.frontmost ? this.frontmost() : focus.frontmostRaw()),
         ownIds: this.ownBundleIds,
         focus: () => this.win.focus(),

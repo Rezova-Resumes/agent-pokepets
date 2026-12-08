@@ -2,21 +2,62 @@
 // Remembers which app was in front when Quick Chat opened, and gives focus back to it.
 // Uses lsappinfo and open, which need no permission (no Accessibility, no Apple Events).
 
-const { execFile } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 
 const BUNDLE_ID = /^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$/;
 
-function run(cmd, args) {
-  return new Promise((resolve) => execFile(cmd, args, { timeout: 1500 }, (err, stdout) => resolve(err ? "" : String(stdout))));
+/**
+ * Runs a short command and resolves with its stdout ("" on failure or timeout).
+ * The timeout doesn't act the moment its timer fires. If the main thread was blocked past it
+ * (a Keychain prompt), timers run before pending I/O, so a command that finished long ago would
+ * be killed and its output thrown away (execFile's `timeout` does that). Waiting one more turn
+ * lets that output be read first. Only a command that's really still running is killed.
+ */
+function run(cmd, args, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    let out = "";
+    let done = false;
+    let timer = null;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(v);
+    };
+    let child;
+    try {
+      child = spawn(cmd, args, { stdio: ["ignore", "pipe", "ignore"] });
+    } catch {
+      return finish("");
+    }
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (d) => {
+      if (out.length < 65536) out += d;
+    });
+    child.on("error", () => finish(""));
+    child.on("close", (code) => finish(code === 0 ? out : ""));
+    timer = setTimeout(
+      () =>
+        setImmediate(() => {
+          if (done || child.exitCode !== null || child.signalCode !== null) return; // exited: its close is on the way
+          child.kill();
+          finish("");
+        }),
+      timeoutMs,
+    );
+  });
 }
 
 // Not worth returning to: the lock screen, and system UI that takes focus briefly.
 const SKIP = new Set(["com.apple.loginwindow", "com.apple.dock", "com.apple.notificationcenterui", "com.apple.Spotlight"]);
 
-/** "ASN:0x0-3003:" (lsappinfo front) → "0x0-0x3003" (what lsappinfo info accepts). */
+/**
+ * "ASN:0x0-3003:" (lsappinfo front) → "ASN:0x0-0x3003:", the form lsappinfo info accepts.
+ * (It prints nothing for "0x0-0x3003" or "ASN:0x0-3003:".)
+ */
 function asnArg(asn) {
   const m = /^ASN:(0x[0-9a-f]+)-(?:0x)?([0-9a-f]+):$/i.exec(String(asn).trim());
-  return m ? `${m[1]}-0x${m[2]}` : null;
+  return m ? `ASN:${m[1]}-0x${m[2]}:` : null;
 }
 
 async function frontmostRaw() {
@@ -45,13 +86,11 @@ async function isFrontmost(ownIds = []) {
  * right before a synchronous Keychain read captures the order from before any prompt.
  */
 function appBehind() {
-  const script = 'a=$(/usr/bin/lsappinfo visibleProcessList | /usr/bin/sed -nE "s/^ASN:(0x[0-9a-fA-F]+-0x[0-9a-fA-F]+)-.*/\\1/p"); [ -n "$a" ] && exec /usr/bin/lsappinfo info -only bundleid "$a"';
-  return new Promise((resolve) =>
-    execFile("/bin/sh", ["-c", script], { timeout: 1500 }, (err, stdout) => {
-      const id = err ? null : (/"CFBundleIdentifier"="([^"]+)"/.exec(String(stdout))?.[1] ?? null);
-      resolve(id && BUNDLE_ID.test(id) ? id : null);
-    }),
-  );
+  const script = 'a=$(/usr/bin/lsappinfo visibleProcessList | /usr/bin/sed -nE "s/^ASN:(0x[0-9a-fA-F]+-0x[0-9a-fA-F]+)-.*/ASN:\\1:/p"); [ -n "$a" ] && exec /usr/bin/lsappinfo info -only bundleid "$a"';
+  return run("/bin/sh", ["-c", script]).then((stdout) => {
+    const id = /"CFBundleIdentifier"="([^"]+)"/.exec(stdout)?.[1] ?? null;
+    return id && BUNDLE_ID.test(id) ? id : null;
+  });
 }
 
 /** Brings an app back to the front. Ignores ids that don't look like bundle ids. */
@@ -60,4 +99,4 @@ function activate(bundleId) {
   return new Promise((resolve) => execFile("/usr/bin/open", ["-b", bundleId], { timeout: 3000 }, (err) => resolve(!err)));
 }
 
-module.exports = { frontmostBundleId, frontmostRaw, isFrontmost, appBehind, activate, asnArg, BUNDLE_ID };
+module.exports = { frontmostBundleId, frontmostRaw, isFrontmost, appBehind, activate, asnArg, run, BUNDLE_ID };
