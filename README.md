@@ -20,6 +20,7 @@ Tokens are counted the way T3 Code's usage page counts them: fresh input + cache
 
 - Pick a starter. The pet on your desktop earns 1 XP per 25,000 tokens. Level = ∛XP, so Lv 16 ≈ 102M tokens and Lv 36 ≈ 1.17B.
 - A wild encounter is saved every 100M tokens, from all nine generations (the 974 with PMD sprites). Click **Catch** on its card to watch the catch, or **Choose** if you have multiple Pokémon to pick from. 1 in 20 is shiny.
+- Trainer stars: each Pokémon is worth 1 star, its first evolution +1 and its second evolution +2. At 50 stars legendary and mythical Pokémon can appear, at 100 shinies become 1 in 16, and at 200 you pick 1 of 2 wild Pokémon.
 - The desktop pet uses Pokémon Mystery Dungeon sprites and acts out what your agents are doing: idles and glances around while they work, hops when one needs you or finishes, winces when a run fails, naps a minute after everything stops, looks at your cursor, and walks the way you drag it.
 - Level evolutions happen at their game level. Stone, trade and friendship evolutions use fixed levels (28, 34, 22). Branches like Eevee wait for you to pick. An Everstone stops evolution.
 - Thresholds are adjustable in Settings.

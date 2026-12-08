@@ -62,7 +62,7 @@ test("an older save can queue a burst of encounters without auto-catching overfl
   assert.equal(s.pets.length, 3);
   assert.equal(events.filter((e) => e.type === "encounter-ready").length, 6);
   assert.equal(events.filter((e) => e.type === "encounter").length, 0);
-  assert.ok(s.pendingEncounters.every((e) => e.options.length >= 2));
+  assert.ok(s.pendingEncounters.every((e) => e.options.length === 1)); // a choice needs 200 stars
   assert.deepEqual(s.pendingEncounters.map((e) => e.milestone), [
     100_000_000, 200_000_000, 300_000_000, 400_000_000, 500_000_000, 600_000_000,
   ]);
@@ -210,41 +210,101 @@ test("forms: a Charizard can appear as Charmander or Charmeleon without losing p
   assert.deepEqual(game.formsOf(25, POKEDEX), [172, 25]);
 });
 
-test("stars: Lv 10/20/30 give one each, a final evolution gives two, at most 5 per Pokémon", () => {
+test("stars: 1 per Pokémon, +1 for its first evolution, +2 for its second", () => {
   const s = starter(4);
   const pet = game.equipped(s);
-  assert.equal(game.petStars(pet, POKEDEX), 0);
-  game.addTokens(s, (game.xpForLevel(20) - pet.xp) * settings.tokensPerXp, ctx());
-  assert.equal(game.petStars(pet, POKEDEX), 2); // Lv 10, 20 (Charmeleon isn't final)
+  assert.equal(pet.caughtAsId, 4);
+  assert.equal(game.petStars(pet, POKEDEX), 1);
+  assert.equal(game.petMaxStars(pet, POKEDEX), 4);
+  assert.equal(game.nextEvolutionStars(pet, POKEDEX), 1);
+  let events = game.addTokens(s, (game.xpForLevel(20) - pet.xp) * settings.tokensPerXp, ctx());
+  assert.equal(pet.speciesId, 5);
+  assert.equal(game.petStars(pet, POKEDEX), 2);
+  assert.deepEqual(events.find((e) => e.type === "stars"), { type: "stars", from: 1, to: 2, unlocked: [] });
+  assert.equal(game.nextEvolutionStars(pet, POKEDEX), 2);
   game.addTokens(s, (game.xpForLevel(36) - pet.xp) * settings.tokensPerXp, ctx());
   assert.equal(pet.speciesId, 6);
-  assert.equal(game.petStars(pet, POKEDEX), 5); // Lv 10/20/30 + 2 for Charizard
+  assert.equal(game.petStars(pet, POKEDEX), 4);
+  assert.equal(game.nextEvolutionStars(pet, POKEDEX), 0);
   game.addTokens(s, (game.xpForLevel(90) - pet.xp) * settings.tokensPerXp, ctx());
-  assert.equal(game.petStars(pet, POKEDEX), 5); // capped: grinding one Pokémon stops paying
-  // Single-stage Pokémon don't get the final-evolution stars.
-  assert.equal(game.petStars({ speciesId: 128, xp: game.xpForLevel(40) }, POKEDEX), 3);
+  assert.equal(game.petStars(pet, POKEDEX), 4); // levels alone don't pay
+  game.setForm(s, pet.uid, 4, ctx());
+  assert.equal(game.petStars(pet, POKEDEX), 4); // nor does showing an earlier form cost any
+  // Single-stage Pokémon are worth 1.
+  assert.equal(game.petStars({ speciesId: 128, xp: game.xpForLevel(40) }, POKEDEX), 1);
+  assert.equal(game.petMaxStars({ speciesId: 128 }, POKEDEX), 1);
+  assert.equal(game.totalStars(s, POKEDEX), 4);
 });
 
-test("perks: 10 stars offer a choice of 2, 20 a choice of 3 with no repeats", () => {
-  assert.equal(game.perksFor(4).choices, 1);
-  assert.equal(game.perksFor(10).choices, 2);
-  const p = game.perksFor(20);
-  assert.equal(p.choices, 3);
-  assert.equal(game.perksFor(40).shinyOdds, 1 / 16);
+test("stars: babies count from the form a Pokémon joined as, older saves from its base form", () => {
+  // A Pichu that evolves earns both evolutions; a wild Pikachu only Raichu's 2.
+  assert.equal(game.petStars({ speciesId: 26, caughtAsId: 172 }, POKEDEX), 4);
+  assert.equal(game.petStars({ speciesId: 25, caughtAsId: 25 }, POKEDEX), 1);
+  assert.equal(game.petStars({ speciesId: 26, caughtAsId: 25 }, POKEDEX), 3);
+  assert.equal(game.petMaxStars({ speciesId: 25, caughtAsId: 25 }, POKEDEX), 3);
+  // Saves without caughtAsId assume the encounter form: Pikachu rather than Pichu.
+  assert.equal(game.petStars({ speciesId: 26 }, POKEDEX), 3);
+  assert.equal(game.petStars({ speciesId: 172 }, POKEDEX), 1);
+  assert.equal(game.petStars({ speciesId: 6 }, POKEDEX), 4);
+  // Eevee's branches are one evolution.
+  assert.equal(game.petMaxStars({ speciesId: 133 }, POKEDEX), 2);
+});
+
+test("perks: legendaries unlock at 50 stars, 1 in 16 shinies at 100, a choice of 2 at 200", () => {
+  const legendary = (perks) => game.encounterPool(POKEDEX, game.initialState(), perks).filter((x) => x.p.legendary || x.p.mythical).length;
+  assert.equal(legendary(game.perksFor(49)), 0);
+  assert.ok(legendary(game.perksFor(50)) > 0);
+  assert.equal(game.perksFor(99).shinyOdds, 1 / 20);
+  assert.equal(game.perksFor(100).shinyOdds, 1 / 16);
+  assert.equal(game.perksFor(199).choices, 1);
+  assert.equal(game.perksFor(200).choices, 2);
+  assert.equal(game.perksFor(200).next, null);
+  assert.equal(game.perksFor(10).next.stars, 50);
+
   const s = starter(1);
-  // Give the trainer 20 stars: four finished Pokémon.
-  for (const id of [6, 9, 3, 149]) s.pets.push({ uid: "x" + id, speciesId: id, xp: game.xpForLevel(30) });
-  assert.equal(game.totalStars(s, POKEDEX), 20);
-  const events = game.addTokens(s, 100_000_000, ctx(Math.random));
+  for (let i = 0; i < 2000; i++) {
+    const { species } = game.rollEncounter(s, POKEDEX, Math.random);
+    assert.ok(!species.legendary && !species.mythical, `${species.name} before 50 stars`);
+  }
+  // 49 Pokémon worth 4 each, plus the starter: 197 stars.
+  for (let i = 0; i < 49; i++) s.pets.push({ uid: "x" + i, speciesId: 6, xp: game.xpForLevel(36) });
+  assert.equal(game.totalStars(s, POKEDEX), 197);
+  let events = game.addTokens(s, 100_000_000, ctx(Math.random));
+  assert.equal(events.find((e) => e.type === "encounter-ready").options.length, 1);
+  // Evolving the Bulbasaur starter twice crosses 200.
+  events = game.addTokens(s, (game.xpForLevel(32) - game.equipped(s).xp) * settings.tokensPerXp, ctx(Math.random));
+  const stars = events.find((e) => e.type === "stars");
+  assert.equal(stars.to, 200);
+  assert.deepEqual(stars.unlocked, ["Choose 1 of 2 wild Pokémon"]);
+  events = game.addTokens(s, 100_000_000, ctx(Math.random));
   const choice = events.find((e) => e.type === "encounter-ready");
-  assert.equal(choice.options.length, 3);
-  assert.equal(new Set(choice.options.map((o) => o.speciesId)).size, 3);
+  assert.equal(choice.options.length, 2);
+  assert.equal(new Set(choice.options.map((o) => o.speciesId)).size, 2);
   const before = s.pets.length;
   assert.throws(() => game.chooseEncounter(s, choice.id, -1), /Not one of the choices/);
-  assert.equal(s.pendingEncounters[0].id, choice.id);
-  const [caught] = game.chooseEncounter(s, choice.id, choice.options[1].speciesId);
+  const [caught] = game.chooseEncounter(s, choice.id, choice.options[1].speciesId, { pokedex: POKEDEX });
   assert.equal(caught.speciesId, choice.options[1].speciesId);
   assert.equal(s.pets.length, before + 1);
-  assert.equal(s.pendingEncounters.length, 0);
+  assert.equal(game.totalStars(s, POKEDEX), 201);
   assert.throws(() => game.chooseEncounter(s, choice.id, choice.options[0].speciesId));
+});
+
+test("catching announces its star only when it unlocks a perk", () => {
+  const s = starter(1);
+  game.equipped(s).everstone = true; // keep evolution stars out of it
+  for (let i = 0; i < 12; i++) s.pets.push({ uid: "x" + i, speciesId: 6 });
+  assert.equal(game.totalStars(s, POKEDEX), 49);
+  game.addTokens(s, 200_000_000, ctx());
+  const [first, second] = s.pendingEncounters;
+  let events = game.chooseEncounter(s, first.id, first.options[0].speciesId, { pokedex: POKEDEX });
+  assert.deepEqual(events[1], { type: "stars", from: 49, to: 50, unlocked: ["Legendary and mythical Pokémon can appear"] });
+  events = game.chooseEncounter(s, second.id, second.options[0].speciesId, { pokedex: POKEDEX });
+  assert.equal(events.length, 1);
+});
+
+test("shiny encounters carry the odds they were rolled at", () => {
+  const s = starter(1);
+  const shiny = (perks) => game.rollEncounter(s, POKEDEX, () => 0, perks);
+  assert.equal(shiny(game.perksFor(0)).odds, 20);
+  assert.equal(shiny(game.perksFor(100)).odds, 16);
 });

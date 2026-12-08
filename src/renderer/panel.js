@@ -10,6 +10,7 @@ let tab = "agents";
 let bannerDismissed = new Set();
 let catchingEncounter = false;
 let encounterError = null;
+const STAR_RULES = "Each Pokémon you catch is worth 1 star, its first evolution +1 and its second evolution +2";
 
 function equippedPet() {
   return state.game.pets.find((p) => p.uid === state.game.equippedUid) ?? null;
@@ -37,7 +38,7 @@ function renderHeader() {
   const next = g.perks.next;
   $("stars").textContent = `★ ${g.stars}`;
   $("stars").title = next
-    ? `Trainer stars. ${next.stars - g.stars} more to unlock: ${next.label}.\nEach Pokémon earns a star at Lv 10, 20 and 30, and 2 for reaching its final evolution.`
+    ? `Trainer stars. ${next.stars - g.stars} more to unlock: ${next.label}.\n${STAR_RULES}.`
     : "Trainer stars. All perks unlocked.";
   $("encounter-text").title = `One wild Pokémon every ${fmtTokens(g.encounterEvery)} tokens`;
 }
@@ -358,13 +359,10 @@ function evolutionLine(p) {
 }
 
 function starHint(p) {
-  const nextLevel = [10, 20, 30].find((l) => p.level < l);
-  const final = p.nextEvolution.length === 0;
-  if (p.stars >= 5 || (!nextLevel && final)) return "All stars earned. Raise another Pokémon for more";
-  const parts = [];
-  if (nextLevel) parts.push(`next at Lv ${nextLevel}`);
-  if (!final && !p.everstone) parts.push("+2 for its final evolution");
-  return parts.join(", ");
+  if (p.stars >= p.maxStars) return "All stars earned. Catch and evolve others for more";
+  if (p.everstone) return "Holding an Everstone, so no evolution stars for now";
+  const gain = p.nextEvolutionStars;
+  return `+${gain} ${gain === 1 ? "star" : "stars"} when it evolves`;
 }
 
 function renderPartyDetail(p) {
@@ -393,7 +391,7 @@ function renderPartyDetail(p) {
       "div",
       { class: "field" },
       el("span", { class: "label" }, "Trainer stars", el("small", {}, starHint(p))),
-      el("span", { class: "pet-stars", title: `${p.stars} of 5` }, "★".repeat(p.stars) + "☆".repeat(5 - p.stars)),
+      el("span", { class: "pet-stars", title: `${p.stars} of ${p.maxStars}` }, "★".repeat(p.stars) + "☆".repeat(Math.max(0, p.maxStars - p.stars))),
     ),
     el("div", { class: "field" }, el("label", { class: "label", for: "party-nickname" }, "Nickname"), nick),
     p.forms.length > 1
@@ -461,7 +459,7 @@ function renderPartyProgress(g) {
   if (key === partyPerksKey) return;
   partyPerksKey = key;
   $("party-perks").replaceChildren(
-    el("div", { class: "perks-title" }, `★ ${g.stars} Trainer stars`, el("small", {}, "Each Pokémon: Lv 10, 20, 30 and +2 for a final evolution (5 max)")),
+    el("div", { class: "perks-title" }, `★ ${g.stars} Trainer stars`, el("small", {}, STAR_RULES)),
     ...g.perks.list.map((k) => el("div", { class: `perk${k.unlocked ? " on" : ""}` }, el("b", {}, `★ ${k.stars}`), el("span", {}, k.label))),
   );
 }
@@ -484,7 +482,8 @@ function renderParty() {
 
   const visible = g.pets
     .filter((p) => (!favoritesOnly || p.favorite) && (!term || [p.species, p.nickname].some((name) => normalizePartyName(name).includes(term))))
-    .sort((a, b) => (b.uid === g.equippedUid) - (a.uid === g.equippedUid) || b.level - a.level);
+    // The pet on the desktop first, then favorites, then by level.
+    .sort((a, b) => (b.uid === g.equippedUid) - (a.uid === g.equippedUid) || b.favorite - a.favorite || b.level - a.level);
   const matches = term ? `${visible.length} ${visible.length === 1 ? "match" : "matches"}` : "";
   const results = $("party-results");
   if (results.textContent !== matches) results.textContent = matches;

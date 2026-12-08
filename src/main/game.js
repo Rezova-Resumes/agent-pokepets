@@ -51,6 +51,7 @@ function newPet(state, speciesId, level, { rng, origin, shiny = false }) {
     shiny,
     favorite: false,
     everstone: false,
+    caughtAsId: speciesId, // evolution stars count from the form it joined as
     origin,
     caughtAt: Date.now(),
   };
@@ -110,24 +111,50 @@ function checkEvolution(state, pet, pokedex, events) {
 }
 
 // ---------- Trainer stars ----------
-// Stars reward raising many Pokémon rather than one: each Pokémon earns at most 5
-// (Lv 10, 20, 30, plus 2 for evolving into its final form).
-const STAR_LEVELS = [10, 20, 30];
-const FINAL_EVO_STARS = 2;
+// Stars reward collecting and evolving: every Pokémon is worth 1, its first evolution 1 more
+// and its second evolution 2 more (so a Charizard raised from Charmander is worth 4).
+const CATCH_STARS = 1;
+const EVO_STARS = [0, 1, 2]; // stars for reaching evolution stage 0 (base), 1, 2
 const PERKS = [
-  { stars: 5, id: "rare", label: "More Pokémon you haven't caught" },
-  { stars: 10, id: "choice2", label: "Choose 1 of 2 wild Pokémon" },
-  { stars: 20, id: "choice3", label: "Choose 1 of 3, and legendaries get likelier" },
-  { stars: 40, id: "shiny", label: "Shinies: 1 in 16 instead of 1 in 20" },
+  { stars: 50, id: "legendary", label: "Legendary and mythical Pokémon can appear" },
+  { stars: 100, id: "shiny", label: "Shinies: 1 in 16 instead of 1 in 20" },
+  { stars: 200, id: "choice2", label: "Choose 1 of 2 wild Pokémon" },
 ];
 
-/** Stars one Pokémon has earned. Level and evolution only go up, so stars are never lost. */
+const stageOf = (speciesId, pokedex) => formsOf(speciesId, pokedex).length - 1;
+const starsToStage = (stage) => EVO_STARS.slice(0, stage + 1).reduce((n, s) => n + s, 0);
+const furthestStage = (speciesId, pokedex, guard = 0) => {
+  const next = byId(pokedex, speciesId)?.evolvesTo ?? [];
+  if (!next.length || guard > 4) return stageOf(speciesId, pokedex);
+  return Math.max(...next.map((e) => furthestStage(e.id, pokedex, guard + 1)));
+};
+
+/**
+ * The form a pet joined as. Saves from before `caughtAsId` assume the form wild encounters and
+ * starters come in: the base of its line, or the stage after a baby (Pikachu, not Pichu).
+ */
+function caughtAs(pet, pokedex) {
+  const chain = formsOf(pet.speciesId, pokedex);
+  if (pet.caughtAsId != null && chain.includes(pet.caughtAsId)) return pet.caughtAsId;
+  return chain.length > 1 && byId(pokedex, chain[0])?.baby ? chain[1] : chain[0];
+}
+
+/** Stars one Pokémon has earned. Evolution only goes forward, so stars are never lost. */
 function petStars(pet, pokedex) {
-  const level = levelForXp(pet.xp);
-  const levelStars = STAR_LEVELS.filter((l) => level >= l).length;
-  const species = byId(pokedex, pet.speciesId);
-  const evolvedToFinal = species && species.evolvesFrom && species.evolvesTo.length === 0;
-  return levelStars + (evolvedToFinal ? FINAL_EVO_STARS : 0);
+  const from = stageOf(caughtAs(pet, pokedex), pokedex);
+  return CATCH_STARS + starsToStage(stageOf(pet.speciesId, pokedex)) - starsToStage(from);
+}
+
+/** The most stars this Pokémon can reach by evolving fully. */
+function petMaxStars(pet, pokedex) {
+  const from = stageOf(caughtAs(pet, pokedex), pokedex);
+  return CATCH_STARS + starsToStage(furthestStage(pet.speciesId, pokedex)) - starsToStage(from);
+}
+
+/** Stars its next evolution would add (0 when fully evolved). */
+function nextEvolutionStars(pet, pokedex) {
+  if (!(byId(pokedex, pet.speciesId)?.evolvesTo.length)) return 0;
+  return EVO_STARS[stageOf(pet.speciesId, pokedex) + 1] ?? 0;
 }
 
 function totalStars(state, pokedex) {
@@ -137,12 +164,16 @@ function totalStars(state, pokedex) {
 function perksFor(stars) {
   const has = (id) => stars >= PERKS.find((p) => p.id === id).stars;
   return {
-    rare: has("rare"),
-    choices: has("choice3") ? 3 : has("choice2") ? 2 : 1,
-    legendaryWeight: has("choice3") ? 0.35 : 0.12,
+    choices: has("choice2") ? 2 : 1,
+    legendaryWeight: has("legendary") ? 0.35 : 0, // locked until the perk
     shinyOdds: has("shiny") ? 1 / 16 : SHINY_ODDS,
     next: PERKS.find((p) => stars < p.stars) ?? null,
   };
+}
+
+function starsEvent(before, after) {
+  const unlocked = PERKS.filter((p) => before < p.stars && after >= p.stars);
+  return { type: "stars", from: before, to: after, unlocked: unlocked.map((p) => p.label) };
 }
 
 function encounterPool(pokedex, state, perks = perksFor(0)) {
@@ -152,9 +183,10 @@ function encounterPool(pokedex, state, perks = perksFor(0)) {
     .filter((p) => !p.evolvesFrom || byId(pokedex, p.evolvesFrom)?.baby)
     .map((p) => {
       let weight = p.legendary || p.mythical ? perks.legendaryWeight : 1;
-      if (!caught.has(p.id)) weight *= perks.rare ? 4 : 2; // nudge toward filling the Pokédex
+      if (!caught.has(p.id)) weight *= 2; // nudge toward filling the Pokédex
       return { p, weight };
-    });
+    })
+    .filter((x) => x.weight > 0);
 }
 
 function rollEncounter(state, pokedex, rng, perks = perksFor(0), exclude = new Set()) {
@@ -173,7 +205,7 @@ function rollEncounter(state, pokedex, rng, perks = perksFor(0), exclude = new S
   let level = rare ? 40 + Math.floor(rng() * 11) : 5 + Math.floor(rng() * 11);
   const firstEvo = Math.min(...species.evolvesTo.map((e) => e.level), Infinity);
   if (level >= firstEvo) level = Math.max(2, firstEvo - 1);
-  return { species, level, shiny: rng() < perks.shinyOdds };
+  return { species, level, shiny: rng() < perks.shinyOdds, odds: Math.round(1 / perks.shinyOdds) };
 }
 
 /**
@@ -207,7 +239,7 @@ function addTokens(state, tokens, { pokedex, settings, rng = Math.random }) {
     for (let i = 0; i < perks.choices; i++) {
       const o = rollEncounter(state, pokedex, rng, perks, seen);
       seen.add(o.species.id);
-      options.push({ speciesId: o.species.id, name: o.species.name, level: o.level, shiny: o.shiny });
+      options.push({ speciesId: o.species.id, name: o.species.name, level: o.level, shiny: o.shiny, ...(o.shiny ? { odds: o.odds } : {}) });
     }
     state.pendingEncounters ??= [];
     const id = `enc${milestone}`;
@@ -216,10 +248,7 @@ function addTokens(state, tokens, { pokedex, settings, rng = Math.random }) {
   }
   if (state.log.length > 200) state.log.splice(0, state.log.length - 200);
   const starsAfter = totalStars(state, pokedex);
-  if (starsAfter > starsBefore) {
-    const unlocked = PERKS.filter((p) => starsBefore < p.stars && starsAfter >= p.stars);
-    events.push({ type: "stars", from: starsBefore, to: starsAfter, unlocked: unlocked.map((p) => p.label) });
-  }
+  if (starsAfter > starsBefore) events.push(starsEvent(starsBefore, starsAfter));
   return events;
 }
 
@@ -227,18 +256,27 @@ function catchWild(state, o, milestone, rng) {
   const wild = newPet(state, o.speciesId, o.level, { rng, origin: "encounter", shiny: o.shiny });
   wild.metAtTokens = milestone;
   state.log.push({ type: "caught", uid: wild.uid, speciesId: o.speciesId, at: Date.now(), milestone });
-  return { type: "encounter", uid: wild.uid, speciesId: o.speciesId, name: o.name, level: o.level, shiny: o.shiny };
+  return { type: "encounter", uid: wild.uid, speciesId: o.speciesId, name: o.name, level: o.level, shiny: o.shiny, odds: o.odds };
 }
 
-/** Claims one of the saved options for an encounter. */
-function chooseEncounter(state, id, speciesId, { rng = Math.random } = {}) {
+/**
+ * Claims one of the saved options for an encounter. The catch's star is announced only when it
+ * unlocks a perk; the catch itself already gets a card.
+ */
+function chooseEncounter(state, id, speciesId, { rng = Math.random, pokedex } = {}) {
   const list = state.pendingEncounters ?? [];
   const i = list.findIndex((e) => e.id === id);
   if (i < 0) throw new Error("That encounter is gone");
   const o = list[i].options.find((x) => x.speciesId === speciesId);
   if (!o) throw new Error("Not one of the choices");
   const [{ milestone }] = list.splice(i, 1);
-  return [catchWild(state, o, milestone, rng)];
+  const before = pokedex ? totalStars(state, pokedex) : 0;
+  const events = [catchWild(state, o, milestone, rng)];
+  if (pokedex) {
+    const stars = starsEvent(before, totalStars(state, pokedex));
+    if (stars.unlocked.length) events.push(stars);
+  }
+  return events;
 }
 
 /** This species and every earlier stage of its line (base first), e.g. Charmander, Charmeleon, Charizard. */
@@ -270,10 +308,7 @@ function evolve(state, uid, targetId, { pokedex }) {
   applyEvolution(state, pet, targetId, pokedex, events);
   checkEvolution(state, pet, pokedex, events);
   const after = totalStars(state, pokedex);
-  if (after > before) {
-    const unlocked = PERKS.filter((p) => before < p.stars && after >= p.stars);
-    events.push({ type: "stars", from: before, to: after, unlocked: unlocked.map((p) => p.label) });
-  }
+  if (after > before) events.push(starsEvent(before, after));
   return events;
 }
 
@@ -324,6 +359,8 @@ module.exports = {
   formsOf,
   setForm,
   petStars,
+  petMaxStars,
+  nextEvolutionStars,
   totalStars,
   perksFor,
   chooseEncounter,
