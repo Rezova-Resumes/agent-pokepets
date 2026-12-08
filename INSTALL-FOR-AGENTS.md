@@ -77,13 +77,19 @@ has to right-click the app, choose **Open**, and confirm once.)
 **Windows (PowerShell):**
 ```powershell
 npm ci
-npm test                                        # expect: all tests pass, 0 fail
+node --test test/windows.test.js test/windows-installer.test.js
 npm run install-app:win                         # builds, installs to %LOCALAPPDATA%\Programs\Agent PokePets, adds Start Menu shortcut
 ```
 
-`install-app:win` stops any running instance, clears `ELECTRON_RUN_AS_NODE`, packages the app for
-your Windows architecture (`x64` or `arm64`), copies it to `%LOCALAPPDATA%\Programs\Agent PokePets`,
-and creates a Start Menu shortcut.
+Quit the installed app from its system tray menu before upgrading. `install-app:win` packages the
+app for your Windows architecture (`x64` or `arm64`), stages and verifies a copy, then swaps it into
+`%LOCALAPPDATA%\Programs\Agent PokePets` and updates the Start Menu shortcut. If the swap fails,
+the installer restores the previous app. Pokémon, settings, and hook configurations stay in place.
+
+Previous builds are kept in `%LOCALAPPDATA%\Programs\Agent PokePets Backups`. To restore the most
+recent one, quit the app and run `npm run install-app:win -- -Rollback`. Add `-BackupId <folder-name>`
+to choose an older backup, or use `npm run install-app:win -- -From <package-folder>` to install an
+already packaged build.
 
 ## 3. First launch
 
