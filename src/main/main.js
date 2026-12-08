@@ -14,7 +14,12 @@ const { SpriteCache } = require("./sprites");
 const hooksInstall = require("./hooks-install");
 const { trayImage } = require("./icons");
 
+const IS_MAC = process.platform === "darwin";
+const IS_WIN = process.platform === "win32";
+const APP_ID = "com.osirispatience.agent-pokepets";
+
 app.setName("Agent PokePets");
+if (IS_WIN) app.setAppUserModelId(APP_ID);
 if (process.env.POKEPETS_DATA_DIR) app.setPath("userData", process.env.POKEPETS_DATA_DIR);
 const DEBUG = process.env.POKEPETS_DEBUG === "1";
 
@@ -63,12 +68,15 @@ let petLayout = null; // { placement, petX, stage, bounds }
 
 const settings = () => settingsStore.data;
 const WAKE_FILE = path.join(hooksInstall.APP_DIR, "wake");
+const APP_PATH_FILE = path.join(hooksInstall.APP_DIR, "app-path");
 
 /** The hook script opens the app on a new agent prompt while this file exists. */
 function syncWakeFlag(on = settings().wakeWithAgents) {
   try {
     if (on) fs.writeFileSync(WAKE_FILE, "");
     else fs.rmSync(WAKE_FILE, { force: true });
+    // On Windows, hook.ps1 reads app-path to know which executable to launch when waking.
+    if (IS_WIN && app.isPackaged) fs.writeFileSync(APP_PATH_FILE, process.execPath);
   } catch {}
 }
 
@@ -231,6 +239,37 @@ function handleGameEvents(events) {
 
 // ---------- opening sessions ----------
 
+/** Brings the first matching Windows app window to the foreground (falls back to cwd). */
+function focusWindowsApp(processNames, fallbackCwd) {
+  const names = (Array.isArray(processNames) ? processNames : [processNames]).filter((n) => typeof n === "string" && /^[\w .()-]+$/.test(n));
+  if (!names.length) {
+    if (fallbackCwd && fs.existsSync(fallbackCwd)) shell.openPath(fallbackCwd);
+    return;
+  }
+  const psList = names.map((n) => `'${n.replace(/'/g, "''")}'`).join(",");
+  const script = [
+    "$sig = '[DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr h, int n); [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr h);'",
+    "$u = Add-Type -MemberDefinition $sig -Name WinFocus -Namespace PokePets -PassThru",
+    `foreach ($n in @(${psList})) {`,
+    "  $p = Get-Process -Name $n -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1",
+    "  if ($p) {",
+    "    if ($u::IsIconic($p.MainWindowHandle)) { [void]$u::ShowWindow($p.MainWindowHandle, 9) }",
+    "    [void]$u::SetForegroundWindow($p.MainWindowHandle)",
+    "    exit 0",
+    "  }",
+    "}",
+    "exit 1",
+  ].join("\n");
+  execFile(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script],
+    { windowsHide: true, timeout: 4000 },
+    (err) => {
+      if (err && fallbackCwd && fs.existsSync(fallbackCwd)) shell.openPath(fallbackCwd);
+    },
+  );
+}
+
 function openSession(id) {
   const s = sessions.find((x) => x.id === id);
   if (!s) return;
@@ -242,10 +281,19 @@ function openSession(id) {
   if (target.kind === "url") {
     shell.openExternal(target.url, { activate: true });
     // T3 switches threads without always raising its window, so bring it forward too.
-    if (target.url.startsWith("t3code://")) execFile("/usr/bin/open", ["-b", "com.t3tools.t3code"], () => {});
+    if (target.url.startsWith("t3code://")) {
+      if (IS_MAC) execFile("/usr/bin/open", ["-b", "com.t3tools.t3code"], () => {});
+      else if (IS_WIN) focusWindowsApp(["T3 Code (Beta)", "T3 Code"]);
+    }
+  } else if (target.kind === "app") {
+    if (IS_MAC && /^[\w.-]+$/.test(target.bundleId)) execFile("/usr/bin/open", ["-b", target.bundleId], () => {});
+    else if (IS_WIN && target.winProcess) focusWindowsApp(target.winProcess, s.cwd);
+    else if (s.cwd && fs.existsSync(s.cwd)) shell.openPath(s.cwd);
+  } else if (target.kind === "win-app" && IS_WIN) {
+    focusWindowsApp([target.winApp], s.cwd);
+  } else if (s.cwd && fs.existsSync(s.cwd)) {
+    shell.openPath(s.cwd);
   }
-  else if (target.kind === "app" && /^[\w.-]+$/.test(target.bundleId)) execFile("/usr/bin/open", ["-b", target.bundleId], () => {});
-  else if (s.cwd && fs.existsSync(s.cwd)) shell.openPath(s.cwd);
   if (panelWin?.isVisible()) panelWin.hide();
   refreshSessions();
 }
@@ -358,7 +406,8 @@ function createPet() {
     webPreferences: webPrefs(),
   });
   petWin.setAlwaysOnTop(true, "floating");
-  petWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  if (IS_MAC) petWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  else petWin.setVisibleOnAllWorkspaces(true);
   petWin.setIgnoreMouseEvents(true, { forward: true });
   petWin.loadFile(path.join(RENDERER, "pet.html"));
   petWin.webContents.on("did-finish-load", () => petWin?.webContents.send("pet-layout", petLayout));
@@ -379,13 +428,13 @@ function createPanel() {
     alwaysOnTop: true,
     fullscreenable: false,
     transparent: true,
-    vibrancy: "popover",
-    visualEffectState: "active",
+    ...(IS_MAC ? { vibrancy: "popover", visualEffectState: "active" } : {}),
     roundedCorners: true,
     webPreferences: webPrefs(),
   });
   panelWin.setAlwaysOnTop(true, "pop-up-menu");
-  panelWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  if (IS_MAC) panelWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  else panelWin.setVisibleOnAllWorkspaces(true);
   panelWin.loadFile(path.join(RENDERER, "panel.html"));
   panelWin.on("blur", () => {
     if (!DEBUG || !process.env.POKEPETS_KEEP_PANEL) panelWin?.hide();
@@ -422,7 +471,7 @@ function togglePanel(anchor, tab) {
   if (a) placePanel(a, { beside: fromPet });
   if (tab) panelWin.webContents.send("panel-tab", tab);
   panelWin.show();
-  app.focus({ steal: true });
+  if (IS_MAC) app.focus({ steal: true });
   panelWin.focus();
   broadcast();
 }
@@ -441,10 +490,12 @@ function setPetVisible(visible) {
 function updateTray(v) {
   if (!tray) return;
   const { counts } = v.summary;
-  const parts = [];
-  if (counts.waiting) parts.push(`${counts.waiting}!`);
-  if (counts.working) parts.push(String(counts.working));
-  tray.setTitle(parts.join(" "), { fontType: "monospacedDigit" });
+  if (IS_MAC) {
+    const parts = [];
+    if (counts.waiting) parts.push(`${counts.waiting}!`);
+    if (counts.working) parts.push(String(counts.working));
+    tray.setTitle(parts.join(" "), { fontType: "monospacedDigit" });
+  }
   tray.setToolTip(`${counts.working} working · ${counts.waiting} need you · ${counts.ready} ready`);
 }
 

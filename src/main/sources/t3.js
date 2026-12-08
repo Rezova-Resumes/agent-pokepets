@@ -3,7 +3,7 @@
 // This covers every agent T3 runs (Claude, Codex, Kiro, …) without hooks, and gives the
 // exact thread for click-to-open: t3code://threads/<environmentId>/<threadId>.
 
-const { execFile } = require("node:child_process");
+const { DatabaseSync } = require("node:sqlite");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
@@ -14,6 +14,7 @@ const DB = path.join(T3_HOME, "userdata", "statev2.sqlite");
 const ENV_FILE = path.join(T3_HOME, "userdata", "environment-id");
 
 const ACTIVE = ["queued", "preparing", "starting", "running", "waiting"];
+const baseName = (p) => String(p || "").split(/[/\\]/).filter(Boolean).pop() || "";
 
 function buildQuery(recentMinutes) {
   const minutes = Math.max(1, Math.floor(Number(recentMinutes) || 60));
@@ -77,7 +78,7 @@ function toSession(row, environmentId) {
     source: "t3",
     agent: agentName(row.provider),
     title: row.title || "Untitled thread",
-    project: row.project && row.project !== "No project" ? row.project : path.basename(row.cwd || "") || "",
+    project: row.project && row.project !== "No project" ? row.project : baseName(row.cwd),
     cwd: row.cwd || null,
     status,
     detail: plainText(row.lastMessage),
@@ -90,7 +91,7 @@ function toSession(row, environmentId) {
     reviewKey: `${row.runId}`,
     open: environmentId
       ? { kind: "url", url: `t3code://threads/${environmentId}/${row.threadId}` }
-      : { kind: "app", bundleId: "com.t3tools.t3code" },
+      : { kind: "app", bundleId: "com.t3tools.t3code", winProcess: ["T3 Code (Beta)", "T3 Code"] },
   };
 }
 
@@ -130,28 +131,20 @@ class T3Source extends EventEmitter {
       return;
     }
     this.inFlight = true;
-    const uri = `file:${this.db}?mode=ro`;
-    execFile(
-      "/usr/bin/sqlite3",
-      ["-readonly", "-json", "-cmd", ".timeout 1500", uri, buildQuery(this.recentMinutes)],
-      { timeout: 5000, maxBuffer: 4 * 1024 * 1024 },
-      (err, stdout) => {
-        this.inFlight = false;
-        if (err) {
-          this.emit("error", err);
-          return; // keep the last good list on a transient error (e.g. database busy)
-        }
-        let rows = [];
-        try {
-          rows = stdout.trim() ? JSON.parse(stdout) : [];
-        } catch (e) {
-          this.emit("error", e);
-          return;
-        }
-        const env = this.environmentId();
-        this.#update(rows.map((r) => toSession(r, env)), true);
-      },
-    );
+    let db = null;
+    try {
+      db = new DatabaseSync(this.db, { readOnly: true, timeout: 500 });
+      const rows = db.prepare(buildQuery(this.recentMinutes)).all();
+      const env = this.environmentId();
+      this.#update(rows.map((r) => toSession(r, env)), true);
+    } catch (err) {
+      this.emit("error", err); // keep the last good list on a transient error (e.g. database busy)
+    } finally {
+      try {
+        db?.close();
+      } catch {}
+      this.inFlight = false;
+    }
   }
 
   #update(sessions, available) {

@@ -12,8 +12,10 @@ const crypto = require("node:crypto");
 
 const HOME = os.homedir();
 const APP_DIR = path.join(HOME, ".agent-pokepets");
-const HOOK_PATH = path.join(APP_DIR, "hook.sh");
-const MARKER = "/.agent-pokepets/hook.sh";
+const IS_WIN = process.platform === "win32";
+const hookFileName = (platform = process.platform) => (platform === "win32" ? "hook.ps1" : "hook.sh");
+const HOOK_PATH = path.join(APP_DIR, hookFileName());
+const MARKER_RE = /[\\/]\.agent-pokepets[\\/]hook\.(?:sh|ps1)\b/i;
 const AGENTPET_MARKER = "/AgentPet.app/";
 const DEFAULT_PORT = 47621;
 
@@ -23,25 +25,36 @@ const TARGETS = {
     events: ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure", "SessionEnd"],
   },
   codex: {
-    file: path.join(HOME, ".codex", "hooks.json"),
+    file: path.join(process.env.CODEX_HOME?.trim() || path.join(HOME, ".codex"), "hooks.json"),
     events: ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "Stop"],
   },
 };
 
-const quote = (p) => `'${p.replace(/'/g, `'\\''`)}'`;
-const commandFor = (agent) => `${quote(HOOK_PATH)} ${agent}`;
+const isOurHook = (cmd) => MARKER_RE.test(String(cmd ?? ""));
+const quotePosix = (p) => `'${p.replace(/'/g, `'\\''`)}'`;
+const quoteWin = (p) => `"${p.replace(/"/g, '""')}"`;
+function commandFor(agent, { platform = process.platform, hookPath } = {}) {
+  const target = hookPath ?? path.join(APP_DIR, hookFileName(platform));
+  if (platform === "win32") {
+    return `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ${quoteWin(target)} ${agent}`;
+  }
+  return `${quotePosix(target)} ${agent}`;
+}
 
 /** Creates ~/.agent-pokepets with the hook script, port and a random token. */
-function ensureAppDir({ port = DEFAULT_PORT, source = path.join(__dirname, "..", "..", "assets", "hook.sh") } = {}) {
-  fs.mkdirSync(APP_DIR, { recursive: true, mode: 0o700 });
-  const tokenFile = path.join(APP_DIR, "token");
+function ensureAppDir({ port = DEFAULT_PORT, source, platform = process.platform, appDir = APP_DIR } = {}) {
+  const scriptName = hookFileName(platform);
+  const srcPath = source ?? path.join(__dirname, "..", "..", "assets", scriptName);
+  const dstPath = path.join(appDir, scriptName);
+  fs.mkdirSync(appDir, { recursive: true, mode: 0o700 });
+  const tokenFile = path.join(appDir, "token");
   if (!fs.existsSync(tokenFile)) fs.writeFileSync(tokenFile, crypto.randomBytes(24).toString("hex"), { mode: 0o600 });
-  fs.writeFileSync(path.join(APP_DIR, "port"), String(port));
-  const script = fs.readFileSync(source, "utf8");
-  if (!fs.existsSync(HOOK_PATH) || fs.readFileSync(HOOK_PATH, "utf8") !== script) {
-    fs.writeFileSync(HOOK_PATH, script, { mode: 0o755 });
+  fs.writeFileSync(path.join(appDir, "port"), String(port));
+  const script = fs.readFileSync(srcPath, "utf8");
+  if (!fs.existsSync(dstPath) || fs.readFileSync(dstPath, "utf8") !== script) {
+    fs.writeFileSync(dstPath, script, platform === "win32" ? undefined : { mode: 0o755 });
   }
-  return { token: fs.readFileSync(tokenFile, "utf8").trim(), port };
+  return { token: fs.readFileSync(tokenFile, "utf8").trim(), port, hookPath: dstPath };
 }
 
 function readJson(file) {
@@ -81,17 +94,18 @@ function stripHandlers(hooks, predicate) {
 }
 
 /** Returns a new config with our hooks present exactly once per event. Pure. */
-function withOurHooks(config, agent, { removeAgentPet = false } = {}) {
-  let hooks = stripHandlers(config.hooks, (c) => c.includes(MARKER) || (removeAgentPet && c.includes(AGENTPET_MARKER)));
+function withOurHooks(config, agent, { removeAgentPet = false, platform = process.platform, hookPath } = {}) {
+  let hooks = stripHandlers(config.hooks, (c) => isOurHook(c) || (removeAgentPet && c.includes(AGENTPET_MARKER)));
   hooks = { ...hooks };
+  const cmd = commandFor(agent, { platform, hookPath });
   for (const event of TARGETS[agent].events) {
-    hooks[event] = [...(hooks[event] ?? []), { hooks: [{ type: "command", command: commandFor(agent), async: true, timeout: 5 }] }];
+    hooks[event] = [...(hooks[event] ?? []), { hooks: [{ type: "command", command: cmd, async: true, timeout: 5 }] }];
   }
   return { ...config, hooks };
 }
 
 function withoutOurHooks(config) {
-  const hooks = stripHandlers(config.hooks, (c) => c.includes(MARKER));
+  const hooks = stripHandlers(config.hooks, isOurHook);
   const next = { ...config, hooks };
   if (Object.keys(hooks).length === 0) delete next.hooks;
   return next;
@@ -109,7 +123,7 @@ function status() {
     );
     result[agent] = {
       file: t.file,
-      installed: commands.some((c) => c.includes(MARKER)),
+      installed: commands.some(isOurHook),
       agentPet: commands.some((c) => c.includes(AGENTPET_MARKER)),
     };
   }
@@ -136,7 +150,22 @@ function uninstall() {
   return status();
 }
 
-module.exports = { ensureAppDir, install, uninstall, status, stripHandlers, withOurHooks, withoutOurHooks, APP_DIR, DEFAULT_PORT, TARGETS };
+module.exports = {
+  ensureAppDir,
+  install,
+  uninstall,
+  status,
+  stripHandlers,
+  withOurHooks,
+  withoutOurHooks,
+  commandFor,
+  isOurHook,
+  hookFileName,
+  APP_DIR,
+  HOOK_PATH,
+  DEFAULT_PORT,
+  TARGETS,
+};
 
 if (require.main === module) {
   const [cmd, ...flags] = process.argv.slice(2);

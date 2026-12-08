@@ -25,8 +25,8 @@ Tokens are counted the way T3 Code's usage page counts them: fresh input + cache
 
 - Thread cards stack above the pet, like ChatGPT pets: working (spinner), needs you (amber), ready for review (green check). Click a card to open the thread; hover a finished one for × to dismiss. Hover the pet to see up to 6.
 - Near the top of the screen the cards flip below the pet.
-- Click the pet for the agent list, party and settings. Drag it anywhere; it walks in the direction you carry it and lands with a bounce. Control-Option-P hides or shows it.
-- Click the menu-bar Poké Ball for the same panel; right-click for the menu.
+- Click the pet for the agent list, party and settings. Drag it anywhere; it walks in the direction you carry it and lands with a bounce. Control-Option-P (macOS) or Ctrl+Alt+P (Windows) hides or shows it.
+- Click the menu-bar (macOS) or system-tray (Windows) Poké Ball for the same panel; right-click for the menu.
 
 ## Install
 
@@ -37,9 +37,11 @@ Handing this to someone else's coding agent? Point it at [INSTALL-FOR-AGENTS.md]
 ```sh
 npm install
 npm test
-npm start                                  # uses ~/Library/Application Support/Agent PokePets
+npm start                                  # macOS: ~/Library/Application Support/Agent PokePets
+                                           # Windows: %APPDATA%\Agent PokePets
 POKEPETS_DATA_DIR=/tmp/pp POKEPETS_DEBUG=1 npm start   # throwaway data, adds "Add tokens" buttons
 npm run package && cp -R "dist/Agent PokePets-darwin-arm64/Agent PokePets.app" ~/Applications/
+npm run install-app:win                    # Windows: packages and installs to %LOCALAPPDATA%\Programs\Agent PokePets
 ```
 
 Hooks: `npm run hooks:install` (add `-- --remove-agentpet` to drop AgentPet's), `npm run hooks:uninstall`. Every change backs up the file next to it as `*.pokepets-backup-<time>`.

@@ -1,6 +1,6 @@
 :root {
   color-scheme: light dark;
-  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", "Helvetica Neue", sans-serif;
   --fg: #1d1d1f;
   --fg-2: rgba(29, 29, 31, 0.62);
   --muted: rgba(29, 29, 31, 0.4);
@@ -9,6 +9,8 @@
   --card-hover: rgba(255, 255, 255, 0.95);
   --chip: rgba(0, 0, 0, 0.05);
   --bubble-bg: rgba(255, 255, 255, 0.96);
+  --panel-bg: rgba(246, 246, 248, 0.96);
+  --panel-border: rgba(0, 0, 0, 0.12);
   --accent: #e3350d;
   --blue: #2f7cf6;
   --amber: #f59e0b;
@@ -25,6 +27,8 @@
     --card-hover: rgba(255, 255, 255, 0.12);
     --chip: rgba(255, 255, 255, 0.08);
     --bubble-bg: rgba(40, 40, 44, 0.96);
+    --panel-bg: rgba(30, 30, 34, 0.96);
+    --panel-border: rgba(255, 255, 255, 0.12);
   }
 }
 * {

@@ -21,9 +21,10 @@ const DAY_RETENTION = 45;
 function defaultRoots() {
   const home = os.homedir();
   const claudeHome = process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(home, ".claude");
+  const codexHome = process.env.CODEX_HOME?.trim() || path.join(home, ".codex");
   return [
     { provider: "claude", dir: path.join(claudeHome, "projects") },
-    { provider: "codex", dir: path.join(home, ".codex", "sessions") },
+    { provider: "codex", dir: path.join(codexHome, "sessions") },
   ];
 }
 
@@ -174,7 +175,8 @@ class UsageTracker extends EventEmitter {
           continue;
         }
         carry = text.slice(lastNl + 1);
-        for (const line of text.slice(0, lastNl).split("\n")) {
+        for (const rawLine of text.slice(0, lastNl).split("\n")) {
+          const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
           if (line.length === 0) continue;
           const records = provider === "claude" ? parseClaudeLine(line) : parseCodexLine(line, entry.state);
           for (const r of records) this.#credit(entry, r, credited, rereadCutoff);

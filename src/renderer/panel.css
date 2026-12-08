@@ -10,6 +10,18 @@ body {
   display: flex;
   flex-direction: column;
 }
+/* Non-macOS windows lack native vibrancy, so paint a rounded surface on #app. */
+html:not([data-platform="darwin"]) #app {
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+html:not([data-platform="darwin"]) main,
+html:not([data-platform="darwin"]) .overlay {
+  scrollbar-width: thin;
+  scrollbar-color: var(--muted) transparent;
+}
 
 /* ---- trainer header ---- */
 #trainer {

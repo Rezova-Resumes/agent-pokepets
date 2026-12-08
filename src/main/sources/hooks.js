@@ -24,6 +24,35 @@ const TERMINAL_NAMES = {
   "dev.zed.Zed": "Zed",
 };
 
+const WIN_TERMINAL_NAMES = {
+  WindowsTerminal: "Windows Terminal",
+  Code: "VS Code",
+  Cursor: "Cursor",
+  "wezterm-gui": "WezTerm",
+  alacritty: "Alacritty",
+  Warp: "Warp",
+  Zed: "Zed",
+  kitty: "kitty",
+  ConEmu64: "ConEmu",
+  ConEmu: "ConEmu",
+  Hyper: "Hyper",
+  Tabby: "Tabby",
+  mintty: "Git Bash",
+  pwsh: "PowerShell",
+  powershell: "PowerShell",
+  cmd: "Command Prompt",
+};
+
+const TERM_PROGRAM_TO_WIN_APP = {
+  vscode: "Code",
+  wezterm: "wezterm-gui",
+  warpterminal: "Warp",
+  hyper: "Hyper",
+  tabby: "Tabby",
+  mintty: "mintty",
+  zed: "Zed",
+};
+
 function statusFor(agent, event, payload) {
   switch (event) {
     case "SessionStart":
@@ -48,7 +77,7 @@ function statusFor(agent, event, payload) {
   }
 }
 
-const base = (p) => String(p).split("/").filter(Boolean).pop() || String(p);
+const base = (p) => String(p).split(/[/\\]/).filter(Boolean).pop() || String(p);
 const clip = (t, n = 70) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
 
 /** A short progress line for the current tool call, like "Running npm test". */
@@ -129,6 +158,8 @@ class HookSource extends EventEmitter {
           bundleId: req.headers["x-bundle-id"] || "",
           termProgram: req.headers["x-term-program"] || "",
           codexHome: req.headers["x-codex-home"] || "",
+          wtSession: req.headers["x-wt-session"] || "",
+          winApp: req.headers["x-win-app"] || "",
         },
       });
     });
@@ -169,12 +200,23 @@ class HookSource extends EventEmitter {
     const prev = this.sessions.get(id);
     const prompt = event === "UserPromptSubmit" && typeof payload.prompt === "string" ? payload.prompt : null;
     const bundleId = env.bundleId || prev?.open?.bundleId || "";
+    const inferredWinApp =
+      env.winApp ||
+      (env.wtSession ? "WindowsTerminal" : "") ||
+      TERM_PROGRAM_TO_WIN_APP[String(env.termProgram || "").toLowerCase()] ||
+      prev?.open?.winApp ||
+      "";
+    const open = bundleId
+      ? { kind: "app", bundleId }
+      : inferredWinApp
+        ? { kind: "win-app", winApp: inferredWinApp }
+        : { kind: "none" };
     const session = {
       id,
       source: agent,
       agent,
       title: prompt ? prompt.replace(/\s+/g, " ").slice(0, 90) : (prev?.title ?? `${agent === "codex" ? "Codex" : "Claude"} session`),
-      project: path.basename(cwd) || prev?.project || "",
+      project: (cwd ? base(cwd) : "") || prev?.project || "",
       cwd: cwd || prev?.cwd || null,
       status: status ?? prev?.status ?? "idle",
       detail: detail ?? prev?.detail ?? null,
@@ -184,8 +226,8 @@ class HookSource extends EventEmitter {
       subagent: false,
       parentId: null,
       reviewKey: status === "ready" ? `${id}:${now}` : prev?.reviewKey ?? null,
-      host: TERMINAL_NAMES[bundleId] || env.termProgram || "Terminal",
-      open: bundleId ? { kind: "app", bundleId } : { kind: "none" },
+      host: TERMINAL_NAMES[bundleId] || WIN_TERMINAL_NAMES[inferredWinApp] || env.termProgram || "Terminal",
+      open,
     };
     if (prompt || status === "working") session.reviewKey = null;
     this.sessions.set(id, session);
@@ -215,10 +257,18 @@ class HookSource extends EventEmitter {
   }
 }
 
+function normalizePathForCompare(p, { caseInsensitive = process.platform === "win32" } = {}) {
+  const s = String(p || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  return caseInsensitive || /^[a-zA-Z]:\//.test(s) ? s.toLowerCase() : s;
+}
+
 /** T3 runs Codex with CODEX_HOME inside ~/.t3; its own bundle id identifies T3-launched Claude. */
-function defaultIsT3Hosted(env) {
-  const t3Home = path.join(os.homedir(), ".t3");
-  return env.bundleId === "com.t3tools.t3code" || (env.codexHome && env.codexHome.startsWith(t3Home));
+function defaultIsT3Hosted(env, { t3Home = process.env.T3CODE_HOME || path.join(os.homedir(), ".t3") } = {}) {
+  if (env.bundleId === "com.t3tools.t3code") return true;
+  if (!env.codexHome) return false;
+  const homeNorm = normalizePathForCompare(t3Home);
+  const codexNorm = normalizePathForCompare(env.codexHome);
+  return codexNorm === homeNorm || codexNorm.startsWith(`${homeNorm}/`);
 }
 
 module.exports = { HookSource, statusFor, defaultIsT3Hosted, toolDetail };

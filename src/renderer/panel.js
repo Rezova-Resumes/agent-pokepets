@@ -1,5 +1,7 @@
 "use strict";
 const api = window.pokepets;
+const IS_MAC = api.platform === "darwin";
+document.documentElement.dataset.platform = api.platform ?? "darwin";
 const { el, fmtTokens, ago, agentInfo, STATUS, setSprite } = PP;
 const $ = (id) => document.getElementById(id);
 
@@ -369,7 +371,7 @@ function renderSettings() {
     el(
       "div",
       { class: "settings-group" },
-      field("Show pet", "Control-Option-P toggles it", toggle(s.petVisible, (v) => set({ petVisible: v }))),
+      field("Show pet", IS_MAC ? "Control-Option-P toggles it" : "Ctrl+Alt+P toggles it", toggle(s.petVisible, (v) => set({ petVisible: v }))),
       field("Size", null, seg(s.petSize, [["small", "S"], ["medium", "M"], ["large", "L"]], (v) => set({ petSize: v }))),
       field(
         "Motion",
@@ -397,7 +399,7 @@ function renderSettings() {
       field("Codex (terminal & app)", null, toggle(s.sources.codex, (v) => set({ sources: { codex: v } }))),
       field("Show subagent threads", "Delegated and helper threads, hidden by default", toggle(s.showSubagents, (v) => set({ showSubagents: v }))),
       field("Keep finished agents for", "Minutes, unless you open or dismiss them", numberField(s.readyRetentionMin, { min: 5, step: 5, onchange: (v) => set({ readyRetentionMin: v }) })),
-      field("Notifications", "macOS alerts for agents that need you, encounters and evolutions", toggle(s.notifications, (v) => set({ notifications: v }))),
+      field("Notifications", IS_MAC ? "macOS alerts for agents that need you, encounters and evolutions" : "Desktop notifications for agents that need you, encounters and evolutions", toggle(s.notifications, (v) => set({ notifications: v }))),
     ),
     el("div", { class: "settings-title" }, "Progress"),
     el(
