@@ -169,7 +169,7 @@ function renderNotice() {
     // The rest of the app works without it; only Quick Chat needs the stored sign-in.
     // A sign-in that can't be decrypted won't unlock by asking again: only Connect again
     // (in Settings) helps.
-    if (c.readIssue === "unreadable") return stack(c.error, el("button", { type: "button", onclick: () => qc.openSettings() }, "Settings"));
+    if (c.readIssue === "unreadable") return stack(c.error ?? "Your T3 Code sign-in couldn't be read on this Mac. Connect again in Settings.", el("button", { type: "button", onclick: () => qc.openSettings() }, "Settings"));
     const again = el("button", { type: "button", disabled: unlocking ? "" : null, onclick: () => unlock() }, c.status === "locked" ? "Unlock" : "Try again");
     return stack(c.error ?? "Your T3 Code sign-in is locked in the macOS Keychain.", again, el("button", { type: "button", class: "secondary", onclick: () => qc.openSettings() }, "Settings"));
   }

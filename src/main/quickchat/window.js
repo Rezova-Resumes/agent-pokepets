@@ -33,7 +33,7 @@ class ComposerWindow {
    * @param {(win) => void} [o.onCreate]
    * @param {(height: number) => void} [o.beforePlace]  Called before placing, with the window height.
    * @param {() => void} [o.onHide]
-   * @param {() => Promise<boolean>} [o.isFrontmost]  Whether this app is in front (default: lsappinfo).
+   * @param {() => Promise<string|null>} [o.frontmost]  The frontmost app's bundle id (default: lsappinfo).
    */
   constructor(o) {
     Object.assign(this, o);
@@ -195,20 +195,25 @@ class ComposerWindow {
   }
 
   /**
-   * Keeps it open while something else briefly has focus (see focus-hold.js). Returns release().
-   * On release it's focused again if this app is still in front, or hidden if you've moved on.
+   * Keeps it open while something else briefly has focus (see focus-hold.js). Returns
+   * release({ behind }); `behind` is passed for a hold that ran a macOS prompt. On release it's
+   * focused again if this app is in front, or hidden if you've moved on.
    */
   hold() {
     const release = this.focusHold.acquire();
-    return () => {
+    return ({ behind = null } = {}) => {
       const blurred = release();
       if (!blurred || this.headless) return Promise.resolve("kept");
       return settleAfterHold({
         blurred,
+        behind,
         isVisible: () => this.isVisible(),
         isFocused: () => this.win.isFocused(),
-        isFrontmost: () => (this.isFrontmost ? this.isFrontmost() : focus.isFrontmost(this.ownBundleIds)),
+        isHeld: () => this.focusHold.held,
+        frontmost: () => (this.frontmost ? this.frontmost() : focus.frontmostRaw()),
+        ownIds: this.ownBundleIds,
         focus: () => this.win.focus(),
+        reactivate: () => this.#focus(),
         hide: () => this.hide({ restoreFocus: false }),
       });
     };

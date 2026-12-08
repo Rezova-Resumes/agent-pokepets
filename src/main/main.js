@@ -28,7 +28,7 @@ const { watchPetWindow, reloadAfterCrash, ensurePetShown, reopenAction } = requi
 const t3Server = require("./t3/server");
 const { QuickChat } = require("./quickchat/controller");
 const { ComposerWindow, INSET: COMPOSER_INSET } = require("./quickchat/window");
-const { isFrontmost: isAppFrontmost } = require("./quickchat/focus");
+const { frontmostRaw: frontmostApp, appBehind } = require("./quickchat/focus");
 const { FocusHold, settleAfterHold } = require("./focus-hold");
 const { planVertical } = require("./quickchat/placement");
 const { Helper, helperPath } = require("./native");
@@ -674,8 +674,9 @@ function createPanel() {
   // also restores them on its own after a timeout.
   panelWin.on("blur", () => {
     endShortcutRecording();
+    if (DEBUG && process.env.POKEPETS_KEEP_PANEL) return;
     if (panelHold.absorbBlur()) return;
-    if (!pendingSessionOpens && (!DEBUG || !process.env.POKEPETS_KEEP_PANEL)) panelWin?.hide();
+    if (!pendingSessionOpens) panelWin?.hide();
   });
   panelWin.on("focus", () => panelHold.focused());
   panelWin.on("hide", endShortcutRecording);
@@ -1266,20 +1267,24 @@ function ensurePetVisible() {
 // The read is synchronous and comes first in `fn` (before any await), so only that part is
 // held: network calls after it aren't. If the read returned at once, no prompt was shown and
 // the hold ends on the next tick. If it blocked, the hold lasts a moment longer to take the
-// queued blur, then the window is focused again if Agent PokePets is still in front, or hidden
-// if you've moved to another app (see focus-hold.js). It never takes focus from another app.
+// queued blur. Then the window is focused again if Agent PokePets is in front, or brought back
+// if macOS handed activation to the app that was behind it (this app has no Dock icon); if
+// you've moved to another app it's hidden (see focus-hold.js). It never takes focus from an
+// app you chose.
 // `statuses`: the sign-in states in which `fn` reads the Keychain.
 const KEYCHAIN_PROMPT_MS = 150; // a read that took longer waited on a prompt
 const KEYCHAIN_SETTLE_MS = 750; // room for AppKit to deliver the blur queued while it waited
 function throughKeychainPrompt(hold, statuses, fn) {
   if (!statuses.includes(t3Connection.view().status)) return fn();
   const release = hold();
+  // Started before the read, so it sees the app order from before any prompt.
+  const behind = HEADLESS ? null : appBehind().catch(() => null);
   const started = Date.now();
   try {
     return fn();
   } finally {
     const prompted = Date.now() - started >= KEYCHAIN_PROMPT_MS;
-    setTimeout(release, prompted ? KEYCHAIN_SETTLE_MS : 0);
+    setTimeout(() => release({ behind: prompted ? behind : null }), prompted ? KEYCHAIN_SETTLE_MS : 0);
   }
 }
 function holdComposer() {
@@ -1287,15 +1292,22 @@ function holdComposer() {
 }
 function holdPanel() {
   const release = panelHold.acquire();
-  return () => {
+  return ({ behind = null } = {}) => {
     const blurred = release();
     if (!blurred || HEADLESS || !panelWin || panelWin.isDestroyed()) return;
     settleAfterHold({
       blurred,
+      behind,
       isVisible: () => Boolean(panelWin && !panelWin.isDestroyed() && panelWin.isVisible()),
       isFocused: () => panelWin.isFocused(),
-      isFrontmost: () => isAppFrontmost(OWN_BUNDLE_IDS),
+      isHeld: () => panelHold.held,
+      frontmost: () => frontmostApp(),
+      ownIds: OWN_BUNDLE_IDS,
       focus: () => panelWin.focus(),
+      reactivate: () => {
+        app.focus({ steal: true });
+        panelWin.focus();
+      },
       hide: () => {
         if (!pendingSessionOpens && (!DEBUG || !process.env.POKEPETS_KEEP_PANEL)) panelWin.hide();
       },

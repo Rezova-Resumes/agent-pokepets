@@ -587,22 +587,50 @@ test("focus hold: holds nest, and only the last release reports an absorbed blur
   assert.equal(c(), false);
 });
 
-test("focus hold: after a prompt it refocuses only if the app is still in front, else hides", async () => {
+test("focus hold: after a prompt it refocuses only when that can't take focus from an app you chose", async () => {
+  const OWN = ["com.osirispatience.agent-pokepets"];
   const run = async (o) => {
     const calls = [];
-    const base = { blurred: true, isVisible: () => true, isFocused: () => false, isFrontmost: async () => true, focus: () => calls.push("focus"), hide: () => calls.push("hide") };
-    const r = await settleAfterHold({ ...base, ...o });
+    const fronts = [...(o.fronts ?? ["com.osirispatience.agent-pokepets"])];
+    const base = {
+      blurred: true,
+      isVisible: () => true,
+      isFocused: () => false,
+      frontmost: async () => (fronts.length > 1 ? fronts.shift() : fronts[0]),
+      ownIds: OWN,
+      focus: () => calls.push("focus"),
+      reactivate: () => calls.push("reactivate"),
+      hide: () => calls.push("hide"),
+      sleep: async () => calls.push("wait"),
+    };
+    const { fronts: _f, ...rest } = o;
+    const r = await settleAfterHold({ ...base, ...rest });
     return [r, calls];
   };
+  // macOS gave activation back to us.
   assert.deepEqual(await run({}), ["refocused", ["focus"]]);
-  assert.deepEqual(await run({ isFrontmost: async () => false }), ["hidden", ["hide"]], "you moved to another app: no focus stealing");
+  // macOS handed it to the app that was behind us (no Dock icon): brought back.
+  assert.deepEqual(await run({ fronts: ["com.google.Chrome"], behind: Promise.resolve("com.google.Chrome") }), ["reactivated", ["reactivate"]]);
+  // SecurityAgent still closing: looks again before deciding.
+  assert.deepEqual(await run({ fronts: ["com.apple.SecurityAgent", "com.osirispatience.agent-pokepets"] }), ["refocused", ["wait", "focus"]]);
+  // You switched to another app: hidden, no focus taken.
+  assert.deepEqual(await run({ fronts: ["com.apple.Terminal"], behind: Promise.resolve("com.google.Chrome") }), ["hidden", ["hide"]]);
+  // No prompt ran (a file sheet): the app behind isn't considered.
+  assert.deepEqual(await run({ fronts: ["com.google.Chrome"] }), ["hidden", ["hide"]]);
+  // Screen locked, or it can't be told.
+  assert.deepEqual(await run({ fronts: ["com.apple.loginwindow"], behind: Promise.resolve("com.google.Chrome") }), ["hidden", ["hide"]]);
   const failing = async () => {
     throw new Error("lsappinfo failed");
   };
-  assert.deepEqual(await run({ isFrontmost: failing }), ["hidden", ["hide"]]);
+  assert.deepEqual(await run({ frontmost: failing, behind: Promise.resolve(null) }), ["hidden", ["hide"]]);
+  // Nothing to do.
   assert.deepEqual(await run({ blurred: false }), ["kept", []], "nothing was swallowed");
   assert.deepEqual(await run({ isFocused: () => true }), ["kept", []]);
   assert.deepEqual(await run({ isVisible: () => false }), ["kept", []]);
+  // A new hold started while it was checking (a file sheet, another unlock): left alone.
+  let held = false;
+  const r = await run({ isHeld: () => held, frontmost: async () => ((held = true), "com.apple.Terminal") });
+  assert.deepEqual(r, ["kept", []]);
 });
 
 test("pet: a window whose page crashed past its limit is replaced, not left blank", () => {

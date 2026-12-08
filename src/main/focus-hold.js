@@ -49,24 +49,48 @@ class FocusHold {
   }
 }
 
+// System UI that's in front only briefly while a prompt closes: worth looking again shortly.
+const TRANSIENT_IDS = new Set(["com.apple.SecurityAgent", "com.apple.LocalAuthentication.UIAgent"]);
+
 /**
- * After a hold that absorbed a blur: if this app is still in front (the prompt was answered and
- * macOS gave focus back), focus the window again. If you moved to another app meanwhile, do what
- * the blur would have done and hide it. Never takes focus from another app.
- * @returns {Promise<"kept" | "refocused" | "hidden">}
+ * After a hold that absorbed a blur, decides what the window does, without ever taking focus
+ * from an app you chose:
+ *  - this app is in front (macOS gave it back when the prompt closed): focus the window again;
+ *  - the app in front is `behind`, the regular app that was just behind this one before the
+ *    prompt. This app has no Dock icon, so when a prompt closes macOS may hand activation to
+ *    that app instead. You were answering our prompt, so this app is activated again;
+ *  - anything else (you moved to another app, the screen locked, or it can't be told): hide it,
+ *    as the blur would have.
+ * Gives up if a new hold started meanwhile or focus came back on its own.
+ * @param {object} o
+ * @param {Promise<string|null>|null} [o.behind]  Only for holds that ran a prompt.
+ * @returns {Promise<"kept" | "refocused" | "reactivated" | "hidden">}
  */
-async function settleAfterHold({ blurred, isVisible, isFocused, isFrontmost, focus, hide }) {
-  if (!blurred || !isVisible() || isFocused()) return "kept";
-  const front = await Promise.resolve()
-    .then(isFrontmost)
-    .catch(() => false);
-  if (!isVisible() || isFocused()) return "kept";
-  if (front) {
+async function settleAfterHold({ blurred, isVisible, isFocused, isHeld = () => false, frontmost, ownIds = [], behind = null, focus, reactivate, hide, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), retries = 3, retryMs = 200 }) {
+  const settled = () => !isVisible() || isFocused() || isHeld();
+  if (!blurred || settled()) return "kept";
+  const read = () =>
+    Promise.resolve()
+      .then(frontmost)
+      .catch(() => null);
+  let front = await read();
+  for (let i = 0; i < retries && TRANSIENT_IDS.has(front); i++) {
+    if (settled()) return "kept";
+    await sleep(retryMs);
+    front = await read();
+  }
+  const prior = behind ? await Promise.resolve(behind).catch(() => null) : null;
+  if (settled()) return "kept";
+  if (front && ownIds.includes(front)) {
     focus();
     return "refocused";
+  }
+  if (front && prior && front === prior && !ownIds.includes(prior)) {
+    reactivate();
+    return "reactivated";
   }
   hide();
   return "hidden";
 }
 
-module.exports = { FocusHold, settleAfterHold };
+module.exports = { FocusHold, settleAfterHold, TRANSIENT_IDS };

@@ -38,10 +38,26 @@ async function isFrontmost(ownIds = []) {
   return Boolean(id && ownIds.includes(id));
 }
 
+/**
+ * The regular app just behind this one: the first of lsappinfo's visible process list, which
+ * leaves out menu bar (UIElement) apps like this one. That's the app macOS activates when a
+ * system prompt over this app closes. The lsappinfo process starts at once, so calling this
+ * right before a synchronous Keychain read captures the order from before any prompt.
+ */
+function appBehind() {
+  const script = 'a=$(/usr/bin/lsappinfo visibleProcessList | /usr/bin/sed -nE "s/^ASN:(0x[0-9a-fA-F]+-0x[0-9a-fA-F]+)-.*/\\1/p"); [ -n "$a" ] && exec /usr/bin/lsappinfo info -only bundleid "$a"';
+  return new Promise((resolve) =>
+    execFile("/bin/sh", ["-c", script], { timeout: 1500 }, (err, stdout) => {
+      const id = err ? null : (/"CFBundleIdentifier"="([^"]+)"/.exec(String(stdout))?.[1] ?? null);
+      resolve(id && BUNDLE_ID.test(id) ? id : null);
+    }),
+  );
+}
+
 /** Brings an app back to the front. Ignores ids that don't look like bundle ids. */
 function activate(bundleId) {
   if (!bundleId || !BUNDLE_ID.test(bundleId)) return Promise.resolve(false);
   return new Promise((resolve) => execFile("/usr/bin/open", ["-b", bundleId], { timeout: 3000 }, (err) => resolve(!err)));
 }
 
-module.exports = { frontmostBundleId, isFrontmost, activate, asnArg, BUNDLE_ID };
+module.exports = { frontmostBundleId, frontmostRaw, isFrontmost, appBehind, activate, asnArg, BUNDLE_ID };
