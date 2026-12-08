@@ -857,12 +857,14 @@ function trayMenu() {
 }
 
 function quitItems() {
+  // Shows the Quit shortcut next to the item it does the same thing as.
+  const accelerator = shortcutManager?.activeAccelerator("quit") ?? undefined;
   return settings().wakeWithAgents && PROFILE.manageHooks
     ? [
-        { label: "Quit (wakes when an agent starts)", click: () => app.quit() },
+        { label: "Quit (wakes when an agent starts)", accelerator, click: () => app.quit() },
         { label: "Quit until I reopen it", click: () => quitUntilReopened() },
       ]
-    : [{ label: "Quit Agent PokePets", click: () => app.quit() }];
+    : [{ label: "Quit Agent PokePets", accelerator, click: () => app.quit() }];
 }
 
 function createTray() {
@@ -1524,7 +1526,7 @@ app.whenReady().then(async () => {
     globalShortcut,
     dev: DEV,
     onChange: broadcast,
-    handlers: { togglePet: () => setPetVisible(!settings().petVisible), quickChat: toggleQuickChat, appshot: () => appshots.trigger({ source: "shortcut" }).catch((err) => console.error("[appshots]", err.message)) },
+    handlers: { togglePet: () => setPetVisible(!settings().petVisible), quickChat: toggleQuickChat, appshot: () => appshots.trigger({ source: "shortcut" }).catch((err) => console.error("[appshots]", err.message)), quit: () => app.quit() },
     available: (def) => def.needs !== "appshots" || appshots.enabled,
   });
   // A shortcut added by an update starts on its fallback if a running app uses its default

@@ -20,6 +20,9 @@ const SHORTCUTS = [
   { id: "quickChat", label: "Quick Chat", accelerator: "Alt+Space", fallback: "Control+Alt+Q" },
   // Takes an Appshot. Registered only while Appshots is on in Settings.
   { id: "appshot", label: "Appshot", accelerator: "Control+Alt+A", needs: "appshots" },
+  // Quits the app (the app has no Dock icon or app menu, so ⌘Q never reaches it). Shift is added
+  // because ⌃⌥Q is Quick Chat's fallback.
+  { id: "quit", label: "Quit Agent PokePets", accelerator: "Control+Alt+Shift+Q" },
 ];
 
 /**
