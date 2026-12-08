@@ -113,10 +113,11 @@ test("known apps are named only when running and using that combo", () => {
 });
 
 test("defaults keep Control-Option-P on in production and off in development", () => {
-  assert.deepEqual(sc.defaultShortcutSettings(), { togglePet: { enabled: true, accelerator: "Control+Alt+P" }, quickChat: { enabled: true, accelerator: "Alt+Space" }, appshot: { enabled: true, accelerator: "Control+Alt+A" } });
-  assert.deepEqual(sc.defaultShortcutSettings({ dev: true }), { togglePet: { enabled: false, accelerator: "Control+Alt+P" }, quickChat: { enabled: false, accelerator: "Alt+Space" }, appshot: { enabled: false, accelerator: "Control+Alt+A" } });
+  const QUIT = "Control+Alt+Shift+Q";
+  assert.deepEqual(sc.defaultShortcutSettings(), { togglePet: { enabled: true, accelerator: "Control+Alt+P" }, quickChat: { enabled: true, accelerator: "Alt+Space" }, appshot: { enabled: true, accelerator: "Control+Alt+A" }, quit: { enabled: true, accelerator: QUIT } });
+  assert.deepEqual(sc.defaultShortcutSettings({ dev: true }), { togglePet: { enabled: false, accelerator: "Control+Alt+P" }, quickChat: { enabled: false, accelerator: "Alt+Space" }, appshot: { enabled: false, accelerator: "Control+Alt+A" }, quit: { enabled: false, accelerator: QUIT } });
   // Older settings files have no shortcuts at all: they get the existing ⌃⌥P behaviour.
-  assert.deepEqual(sc.cleanShortcutSettings(undefined), { togglePet: { enabled: true, accelerator: "Control+Alt+P" }, quickChat: { enabled: true, accelerator: "Alt+Space" }, appshot: { enabled: true, accelerator: "Control+Alt+A" } });
+  assert.deepEqual(sc.cleanShortcutSettings(undefined), { togglePet: { enabled: true, accelerator: "Control+Alt+P" }, quickChat: { enabled: true, accelerator: "Alt+Space" }, appshot: { enabled: true, accelerator: "Control+Alt+A" }, quit: { enabled: true, accelerator: QUIT } });
   // Bad stored values fall back to the default combo but keep the on/off choice.
   assert.deepEqual(sc.cleanShortcutSettings({ togglePet: { enabled: false, accelerator: "Command+Space" } }).togglePet, { enabled: false, accelerator: "Control+Alt+P" });
   assert.deepEqual(sc.cleanShortcutSettings({ togglePet: { enabled: "yes", accelerator: "option+ctrl+k" } }).togglePet, { enabled: true, accelerator: "Control+Alt+K" });
@@ -133,6 +134,26 @@ test("updateShortcut records, toggles, resets and rejects bad combos", () => {
   assert.throws(() => sc.updateShortcut(cur, "togglePet", { keys: { code: "Space", metaKey: true } }), /Spotlight/);
   assert.throws(() => sc.updateShortcut(cur, "togglePet", { keys: { code: "KeyP" } }), /Control, Option or Command/);
   assert.throws(() => sc.updateShortcut(cur, "nope", { enabled: true }), /Unknown shortcut/);
+});
+
+test("Quit is ⌃⌥⇧Q, clear of every other default and fallback, and runs its handler", () => {
+  const quit = sc.SHORTCUTS.find((s) => s.id === "quit");
+  assert.equal(quit.accelerator, "Control+Alt+Shift+Q");
+  assert.equal(sc.displayAccelerator(quit.accelerator), "⌃⌥⇧Q");
+  assert.equal(sc.validateAccelerator(quit.accelerator).ok, true);
+  const others = sc.SHORTCUTS.filter((s) => s.id !== "quit").flatMap((s) => [s.accelerator, s.fallback].filter(Boolean));
+  assert.ok(!others.includes(quit.accelerator), "doesn't clash with Quick Chat's ⌃⌥Q fallback or any default");
+  // A user already on Quick Chat's fallback keeps both.
+  const loaded = sc.cleanShortcutSettings({ quickChat: { enabled: true, accelerator: "Control+Alt+Q" } });
+  assert.deepEqual([loaded.quickChat.enabled, loaded.quit.enabled], [true, true]);
+  const gs = fakeGlobalShortcut();
+  let quits = 0;
+  const m = new sc.ShortcutManager({ globalShortcut: gs, handlers: { quit: () => quits++ }, listApps: async () => [] });
+  m.apply(loaded);
+  gs.registered.get("Control+Alt+Shift+Q")();
+  assert.equal(quits, 1);
+  assert.equal(m.activeAccelerator("quit"), "Control+Alt+Shift+Q");
+  assert.equal(m.view().find((v) => v.id === "quit").label, "Quit Agent PokePets");
 });
 
 const TWO = [
@@ -178,8 +199,8 @@ test("manager registers enabled shortcuts and reports state", () => {
   let toggles = 0;
   const m = new sc.ShortcutManager({ globalShortcut: gs, handlers: { togglePet: () => toggles++ }, listApps: async () => [] });
   m.apply(sc.defaultShortcutSettings());
-  assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P", "Alt+Space", "Control+Alt+A"]);
-  m.apply({ ...sc.defaultShortcutSettings(), quickChat: { enabled: false, accelerator: "Alt+Space" }, appshot: { enabled: false, accelerator: "Control+Alt+A" } });
+  assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P", "Alt+Space", "Control+Alt+A", "Control+Alt+Shift+Q"]);
+  m.apply({ ...sc.defaultShortcutSettings(), quickChat: { enabled: false, accelerator: "Alt+Space" }, appshot: { enabled: false, accelerator: "Control+Alt+A" }, quit: { enabled: false, accelerator: "Control+Alt+Shift+Q" } });
   assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P"]);
   gs.registered.get("Control+Alt+P")();
   assert.equal(toggles, 1);
@@ -187,7 +208,7 @@ test("manager registers enabled shortcuts and reports state", () => {
   assert.equal(m.activeAccelerator("togglePet"), "Control+Alt+P");
 
   // Changing the combo releases the old one.
-  const qcOff = { quickChat: { enabled: false, accelerator: "Alt+Space" }, appshot: { enabled: false, accelerator: "Control+Alt+A" } };
+  const qcOff = { quickChat: { enabled: false, accelerator: "Alt+Space" }, appshot: { enabled: false, accelerator: "Control+Alt+A" }, quit: { enabled: false, accelerator: "Control+Alt+Shift+Q" } };
   m.apply({ togglePet: { enabled: true, accelerator: "Control+Alt+K" }, ...qcOff });
   assert.deepEqual([...gs.registered.keys()], ["Control+Alt+K"]);
 
@@ -218,7 +239,7 @@ test("suspending releases shortcuts while recording and restores them after", ()
   m.suspend(true);
   assert.equal(gs.registered.size, 0);
   m.suspend(false);
-  assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P", "Alt+Space", "Control+Alt+A"]);
+  assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P", "Alt+Space", "Control+Alt+A", "Control+Alt+Shift+Q"]);
   m.stop();
   assert.equal(gs.registered.size, 0);
 });
@@ -232,7 +253,7 @@ test("shortcuts come back on their own if recording never ends", async () => {
   assert.equal(gs.registered.size, 0);
   await new Promise((r) => setTimeout(r, 60));
   assert.equal(m.suspended, false);
-  assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P", "Alt+Space", "Control+Alt+A"]);
+  assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P", "Alt+Space", "Control+Alt+A", "Control+Alt+Shift+Q"]);
   assert.equal(changes, 1);
   // Ending it normally cancels the timer.
   m.suspend(true);
@@ -269,18 +290,18 @@ test("a shortcut whose feature is off isn't registered and says so", () => {
   let appshotsOn = false;
   const m = new sc.ShortcutManager({ globalShortcut: gs, handlers: {}, listApps: async () => ["com.openai.chat"], available: (def) => def.needs !== "appshots" || appshotsOn });
   m.apply(sc.defaultShortcutSettings());
-  assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P", "Alt+Space"]);
+  assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P", "Alt+Space", "Control+Alt+Shift+Q"]);
   const shot = m.view().find((v) => v.id === "appshot");
   assert.equal(shot.state, "unavailable");
   assert.equal(shot.needs, "appshots");
   assert.deepEqual(shot.conflicts, []);
   appshotsOn = true;
   m.apply(sc.defaultShortcutSettings());
-  assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P", "Alt+Space", "Control+Alt+A"]);
+  assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P", "Alt+Space", "Control+Alt+A", "Control+Alt+Shift+Q"]);
   const on = m.view().find((v) => v.id === "appshot");
   assert.equal(on.state, "active");
   assert.equal(on.needs, null);
   appshotsOn = false;
   m.apply(sc.defaultShortcutSettings());
-  assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P", "Alt+Space"], "released when Appshots turns off");
+  assert.deepEqual([...gs.registered.keys()], ["Control+Alt+P", "Alt+Space", "Control+Alt+Shift+Q"], "released when Appshots turns off");
 });

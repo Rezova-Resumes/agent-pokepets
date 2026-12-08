@@ -32,6 +32,7 @@ Tokens are counted the way T3 Code's usage page counts them: fresh input + cache
 - Near the top of the screen the cards flip below the pet.
 - Click the pet for the agent list, party and settings. Drag it anywhere; it walks in the direction you carry it and lands with a bounce. Control-Option-P (macOS) or Ctrl+Alt+P (Windows) hides or shows it. Change the shortcut in Settings ? Keyboard shortcuts.
 - Click the menu-bar (macOS) or system-tray (Windows) Poké Ball for the same panel; right-click for the menu.
+- Control-Option-Shift-Q (macOS) or Ctrl+Alt+Shift+Q (Windows) quits the app, the same as **Quit** in that menu. Change or turn it off in Settings → Keyboard shortcuts.
 
 ## Quick Chat
 
