@@ -61,7 +61,7 @@ function watchPetWindow(win, { wanted, fallbackMs = SHOW_FALLBACK_MS, graceMs = 
  * @param {{ isCurrent: () => boolean, max?: number, windowMs?: number, delayMs?: number, timers?: { setTimeout: typeof setTimeout, clearTimeout: typeof clearTimeout }, now?: () => number, log?: (msg: string) => void }} o
  * @returns {{ onGone: (details: { reason?: string } | undefined) => boolean }} onGone says whether a reload was scheduled
  */
-function reloadAfterCrash(win, { isCurrent, max = 3, windowMs = 60_000, delayMs = 300, timers = { setTimeout, clearTimeout }, now = Date.now, log = () => {} }) {
+function reloadAfterCrash(win, { isCurrent, onGiveUp = () => {}, max = 3, windowMs = 60_000, delayMs = 300, timers = { setTimeout, clearTimeout }, now = Date.now, log = () => {} }) {
   const crashes = [];
   let timer = null;
   const onGone = (details) => {
@@ -71,6 +71,10 @@ function reloadAfterCrash(win, { isCurrent, max = 3, windowMs = 60_000, delayMs 
     crashes.push(t);
     if (crashes.length > max) {
       log(`renderer crashed ${crashes.length} times in ${Math.round(windowMs / 1000)} s (${details?.reason ?? "unknown"}); not reloading again`);
+      if (timer) timers.clearTimeout(timer);
+      timer = null;
+      // Lets the caller close the window, so it can be made afresh (with a fresh budget) later.
+      onGiveUp();
       return false;
     }
     if (timer) timers.clearTimeout(timer);

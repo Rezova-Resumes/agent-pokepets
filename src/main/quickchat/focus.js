@@ -19,13 +19,23 @@ function asnArg(asn) {
   return m ? `${m[1]}-0x${m[2]}` : null;
 }
 
-/** The frontmost app's bundle id, or null. `ownIds` are this app's ids, which are skipped. */
-async function frontmostBundleId({ ownIds = [] } = {}) {
+async function frontmostRaw() {
   const asn = asnArg(await run("/usr/bin/lsappinfo", ["front"]));
   if (!asn) return null;
   const info = await run("/usr/bin/lsappinfo", ["info", "-only", "bundleid", asn]);
-  const id = /"CFBundleIdentifier"="([^"]+)"/.exec(info)?.[1] ?? null;
+  return /"CFBundleIdentifier"="([^"]+)"/.exec(info)?.[1] ?? null;
+}
+
+/** The frontmost app's bundle id, or null. `ownIds` are this app's ids, which are skipped. */
+async function frontmostBundleId({ ownIds = [] } = {}) {
+  const id = await frontmostRaw();
   return id && BUNDLE_ID.test(id) && !SKIP.has(id) && !ownIds.includes(id) ? id : null;
+}
+
+/** Whether one of `ownIds` (this app) is the frontmost app. False if that can't be told. */
+async function isFrontmost(ownIds = []) {
+  const id = await frontmostRaw();
+  return Boolean(id && ownIds.includes(id));
 }
 
 /** Brings an app back to the front. Ignores ids that don't look like bundle ids. */
@@ -34,4 +44,4 @@ function activate(bundleId) {
   return new Promise((resolve) => execFile("/usr/bin/open", ["-b", bundleId], { timeout: 3000 }, (err) => resolve(!err)));
 }
 
-module.exports = { frontmostBundleId, activate, asnArg, BUNDLE_ID };
+module.exports = { frontmostBundleId, isFrontmost, activate, asnArg, BUNDLE_ID };

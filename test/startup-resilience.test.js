@@ -19,6 +19,7 @@ const { CredentialStore } = require("../src/main/t3/credentials");
 const { simulatedKeychain } = require("../src/main/t3/test-keychain");
 const { QuickChat } = require("../src/main/quickchat/controller");
 const { watchPetWindow, reloadAfterCrash, ensurePetShown, reopenAction } = require("../src/main/pet-visibility");
+const { FocusHold, settleAfterHold } = require("../src/main/focus-hold");
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pp-startup-test-"));
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -296,8 +297,14 @@ test("a sign-in for another T3 install says so and is left for Connect again to 
     s.conn.init();
     assert.equal(s.conn.unlock(), false);
     assert.equal(s.conn.view().status, "signed-out");
-    assert.match(s.conn.view().error, /different T3 Code install/);
+    assert.match(s.conn.view().error, /different T3 Code install or an older version/);
     assert.ok(fs.existsSync(s.file));
+    // Signing out from there says why it couldn't be ended, not that the Keychain refused.
+    const r = await s.conn.disconnect();
+    assert.equal(r.revoked, false);
+    assert.match(s.conn.view().error, /different T3 Code install/);
+    assert.doesNotMatch(s.conn.view().error, /Keychain/);
+    assert.equal(fs.existsSync(s.file), false, "signed out here, as asked");
   } finally {
     await s.done();
   }
@@ -529,4 +536,71 @@ test("pet: a crash reload never touches a window that's been replaced or closed"
   win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
   win.destroy();
   assert.equal(timers.pending.size, 0, "closing clears it");
+});
+
+test("pet: when crash reloads give up, the window is handed back so it can be made afresh", () => {
+  const win = new FakeWindow();
+  win.webContents.reload = () => {};
+  const timers = fakeTimers();
+  let gaveUp = 0;
+  let petWin = win;
+  win.on("closed", () => (petWin = null));
+  reloadAfterCrash(win, {
+    isCurrent: () => petWin === win,
+    onGiveUp: () => {
+      gaveUp++;
+      win.destroy(); // what main.js does
+    },
+    timers,
+    now: () => 0,
+  });
+  for (let i = 0; i < 3; i++) {
+    win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+    timers.fire();
+  }
+  assert.equal(gaveUp, 0);
+  win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  assert.equal(gaveUp, 1);
+  assert.equal(petWin, null);
+  // Reopening the app (or Show pet, unlock, wake) then makes a new window.
+  let created = 0;
+  assert.equal(ensurePetShown({ wanted: () => true, getWin: () => petWin, create: () => created++ }), "created");
+  assert.equal(created, 1);
+});
+
+// ---------- keeping a window open through a Keychain prompt ----------
+
+test("focus hold: holds nest, and only the last release reports an absorbed blur", () => {
+  const h = new FocusHold();
+  assert.equal(h.absorbBlur(), false, "no hold: the blur acts as usual");
+  const a = h.acquire();
+  const b = h.acquire();
+  assert.equal(h.absorbBlur(), true);
+  assert.equal(a(), null, "another hold remains");
+  assert.equal(h.held, true);
+  assert.equal(a(), null, "releasing twice does nothing");
+  assert.equal(b(), true);
+  assert.equal(h.held, false);
+  const c = h.acquire();
+  h.absorbBlur();
+  h.focused(); // focus came back during the hold
+  assert.equal(c(), false);
+});
+
+test("focus hold: after a prompt it refocuses only if the app is still in front, else hides", async () => {
+  const run = async (o) => {
+    const calls = [];
+    const base = { blurred: true, isVisible: () => true, isFocused: () => false, isFrontmost: async () => true, focus: () => calls.push("focus"), hide: () => calls.push("hide") };
+    const r = await settleAfterHold({ ...base, ...o });
+    return [r, calls];
+  };
+  assert.deepEqual(await run({}), ["refocused", ["focus"]]);
+  assert.deepEqual(await run({ isFrontmost: async () => false }), ["hidden", ["hide"]], "you moved to another app: no focus stealing");
+  const failing = async () => {
+    throw new Error("lsappinfo failed");
+  };
+  assert.deepEqual(await run({ isFrontmost: failing }), ["hidden", ["hide"]]);
+  assert.deepEqual(await run({ blurred: false }), ["kept", []], "nothing was swallowed");
+  assert.deepEqual(await run({ isFocused: () => true }), ["kept", []]);
+  assert.deepEqual(await run({ isVisible: () => false }), ["kept", []]);
 });

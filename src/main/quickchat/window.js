@@ -8,6 +8,7 @@
 
 const focus = require("./focus");
 const { placeComposer } = require("./placement");
+const { FocusHold, settleAfterHold } = require("../focus-hold");
 
 // The card is 360 wide. The window adds a 16-point transparent margin, wider than the card's
 // shadow reaches (2 + 8 points), so the shadow fades out before the window edge instead of being
@@ -32,9 +33,11 @@ class ComposerWindow {
    * @param {(win) => void} [o.onCreate]
    * @param {(height: number) => void} [o.beforePlace]  Called before placing, with the window height.
    * @param {() => void} [o.onHide]
+   * @param {() => Promise<boolean>} [o.isFrontmost]  Whether this app is in front (default: lsappinfo).
    */
   constructor(o) {
     Object.assign(this, o);
+    this.focusHold = new FocusHold();
     this.win = null;
     this.previousApp = null;
     this.closeTimer = null;
@@ -81,8 +84,10 @@ class ComposerWindow {
     win.webContents.on("will-navigate", (e) => e.preventDefault());
     // Clicking another app hides it; the draft stays. Focus stays where you clicked.
     win.on("blur", () => {
-      if (!process.env.POKEPETS_KEEP_COMPOSER && !this.holdOpen) this.hide({ restoreFocus: false });
+      if (process.env.POKEPETS_KEEP_COMPOSER || this.focusHold.absorbBlur()) return;
+      this.hide({ restoreFocus: false });
     });
+    win.on("focus", () => this.focusHold.focused());
     win.on("closed", () => {
       if (this.win === win) this.win = null;
     });
@@ -189,16 +194,35 @@ class ComposerWindow {
     this.#place({ keepSide: true });
   }
 
+  /**
+   * Keeps it open while something else briefly has focus (see focus-hold.js). Returns release().
+   * On release it's focused again if this app is still in front, or hidden if you've moved on.
+   */
+  hold() {
+    const release = this.focusHold.acquire();
+    return () => {
+      const blurred = release();
+      if (!blurred || this.headless) return Promise.resolve("kept");
+      return settleAfterHold({
+        blurred,
+        isVisible: () => this.isVisible(),
+        isFocused: () => this.win.isFocused(),
+        isFrontmost: () => (this.isFrontmost ? this.isFrontmost() : focus.isFrontmost(this.ownBundleIds)),
+        focus: () => this.win.focus(),
+        hide: () => this.hide({ restoreFocus: false }),
+      });
+    };
+  }
+
   /** Shows the file picker as a sheet on the composer, keeping it open meanwhile. */
   async pickFiles(dialog, options) {
     if (!this.isVisible()) return [];
-    this.holdOpen = true;
+    const release = this.hold();
     try {
       const r = await dialog.showOpenDialog(this.win, options);
       return r.canceled ? [] : r.filePaths;
     } finally {
-      this.holdOpen = false;
-      if (this.isVisible() && !this.headless) this.win.focus();
+      release();
     }
   }
 

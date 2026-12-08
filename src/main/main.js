@@ -28,6 +28,8 @@ const { watchPetWindow, reloadAfterCrash, ensurePetShown, reopenAction } = requi
 const t3Server = require("./t3/server");
 const { QuickChat } = require("./quickchat/controller");
 const { ComposerWindow, INSET: COMPOSER_INSET } = require("./quickchat/window");
+const { isFrontmost: isAppFrontmost } = require("./quickchat/focus");
+const { FocusHold, settleAfterHold } = require("./focus-hold");
 const { planVertical } = require("./quickchat/placement");
 const { Helper, helperPath } = require("./native");
 const { Appshots, appBundle, pngSize } = require("./appshots");
@@ -106,6 +108,8 @@ if (!app.requestSingleInstanceLock()) {
 
 const POKEDEX = require("../../data/pokedex.json");
 const RENDERER = path.join(__dirname, "..", "renderer");
+// This app's bundle ids (installed, dev build, and plain Electron for `npm start`).
+const OWN_BUNDLE_IDS = ["com.osirispatience.agent-pokepets", "com.osirispatience.agent-pokepets.dev", "com.github.Electron"];
 
 const DEFAULT_SETTINGS = {
   petSize: "medium",
@@ -150,7 +154,7 @@ let sessions = [];
 let sessionOpenError = null;
 let sessionOpenAttempt = 0;
 let pendingSessionOpens = 0;
-let panelHeld = false; // keeps Settings open through a Keychain prompt (throughKeychainPrompt)
+const panelHold = new FocusHold(); // keeps Settings open through a Keychain prompt (throughKeychainPrompt)
 let quitting = false;
 app.on("before-quit", () => {
   quitting = true;
@@ -616,9 +620,16 @@ function createPet() {
   petWin.webContents.on("did-start-loading", abortDrag);
   petWin.webContents.on("render-process-gone", abortDrag);
   // A crashed pet would leave an empty window until the app restarts, so it reloads, a few
-  // times at most.
+  // times at most. After that the window is closed, so opening the app again, Show pet or the
+  // next unlock or wake makes a fresh one.
   const win = petWin;
-  reloadAfterCrash(win, { isCurrent: () => petWin === win && !quitting, log: (msg) => console.error("[pet]", msg) });
+  reloadAfterCrash(win, {
+    isCurrent: () => petWin === win && !quitting,
+    onGiveUp: () => {
+      if (petWin === win && !quitting && !win.isDestroyed()) win.destroy();
+    },
+    log: (msg) => console.error("[pet]", msg),
+  });
   // Shown once it has painted, with fallbacks for when that event never comes (screen locked
   // or display asleep at launch). Never shows a pet you hid.
   watchPetWindow(petWin, { wanted: () => Boolean(settingsStore?.data.petVisible), log: (msg) => console.error("[pet]", msg) });
@@ -663,8 +674,10 @@ function createPanel() {
   // also restores them on its own after a timeout.
   panelWin.on("blur", () => {
     endShortcutRecording();
-    if (!pendingSessionOpens && !panelHeld && (!DEBUG || !process.env.POKEPETS_KEEP_PANEL)) panelWin?.hide();
+    if (panelHold.absorbBlur()) return;
+    if (!pendingSessionOpens && (!DEBUG || !process.env.POKEPETS_KEEP_PANEL)) panelWin?.hide();
   });
+  panelWin.on("focus", () => panelHold.focused());
   panelWin.on("hide", endShortcutRecording);
   panelWin.webContents.on("did-start-navigation", endShortcutRecording);
   panelWin.webContents.on("render-process-gone", (_e, details) => {
@@ -755,8 +768,9 @@ function registerQuickChatIpc() {
         return { ok: false, error: err.message };
       }
     });
-  qc("qc-load", (opts) => throughKeychainPrompt(holdComposer, () => quickChat.load({ refresh: opts?.refresh === true })));
-  qc("qc-unlock", () => throughKeychainPrompt(holdComposer, () => quickChat.unlock()));
+  // Quick Chat only reads a locked sign-in on load; an unavailable one waits for Try again.
+  qc("qc-load", (opts) => throughKeychainPrompt(holdComposer, ["locked"], () => quickChat.load({ refresh: opts?.refresh === true })));
+  qc("qc-unlock", () => throughKeychainPrompt(holdComposer, ["locked", "unavailable"], () => quickChat.unlock()));
   qc("qc-threads", (projectId, opts) => quickChat.threads(String(projectId ?? ""), { refresh: opts?.refresh === true }));
   qc("qc-remember", (choice) => quickChat.remember(choice && typeof choice === "object" ? choice : {}));
   qc("qc-submit", (choice) => quickChat.submit(choice && typeof choice === "object" ? choice : {}));
@@ -983,7 +997,7 @@ function registerIpc() {
   handle("t3-cancel-connect", () => t3Connection.cancelConnect());
   // Unlock / Try again in Settings: reads the stored sign-in from the Keychain (may prompt).
   handle("t3-unlock", () =>
-    throughKeychainPrompt(holdPanel, () => {
+    throughKeychainPrompt(holdPanel, ["locked", "unavailable"], () => {
       t3Connection.unlock({ retry: true });
     }),
   );
@@ -1247,25 +1261,37 @@ function ensurePetVisible() {
 
 // Reading a locked T3 sign-in can bring up a macOS Keychain prompt, which takes focus while the
 // main thread waits for it. The blur that causes is handled once the prompt is answered, and
-// would close the window you pressed Unlock in. So that window is kept open until just after.
-async function throughKeychainPrompt(hold, fn) {
-  const status = t3Connection.view().status;
-  if (status !== "locked" && status !== "unavailable") return fn();
-  hold(true);
+// would close the window you pressed Unlock in. So that window is kept open until just after,
+// then focused again only if Agent PokePets is still in front (see focus-hold.js).
+// `statuses`: the sign-in states in which `fn` reads the Keychain.
+async function throughKeychainPrompt(hold, statuses, fn) {
+  if (!statuses.includes(t3Connection.view().status)) return fn();
+  const release = hold();
   try {
     return await fn();
   } finally {
-    setTimeout(() => hold(false), 1000);
+    setTimeout(release, 1000);
   }
 }
-function holdComposer(on) {
-  if (!composer) return;
-  composer.holdOpen = on;
-  if (!on && !HEADLESS && composer.isVisible()) composer.win?.focus();
+function holdComposer() {
+  return composer ? composer.hold() : () => {};
 }
-function holdPanel(on) {
-  panelHeld = on;
-  if (!on && !HEADLESS && panelWin?.isVisible()) panelWin.focus();
+function holdPanel() {
+  const release = panelHold.acquire();
+  return () => {
+    const blurred = release();
+    if (!blurred || HEADLESS || !panelWin || panelWin.isDestroyed()) return;
+    settleAfterHold({
+      blurred,
+      isVisible: () => Boolean(panelWin && !panelWin.isDestroyed() && panelWin.isVisible()),
+      isFocused: () => panelWin.isFocused(),
+      isFrontmost: () => isAppFrontmost(OWN_BUNDLE_IDS),
+      focus: () => panelWin.focus(),
+      hide: () => {
+        if (!pendingSessionOpens) panelWin.hide();
+      },
+    });
+  };
 }
 
 /** Opening the app while it runs: bring the pet back if hidden or missing, then show the agent list. */
@@ -1385,7 +1411,7 @@ app.whenReady().then(async () => {
     preload: path.join(__dirname, "quickchat-preload.js"),
     html: path.join(RENDERER, "quickchat.html"),
     anchor: () => (settings().petVisible ? composerAnchor() : null),
-    ownBundleIds: ["com.osirispatience.agent-pokepets", "com.osirispatience.agent-pokepets.dev", "com.github.Electron"],
+    ownBundleIds: OWN_BUNDLE_IDS,
     headless: HEADLESS,
     // Cards above the pet, composer below it, for as long as it's open.
     beforePlace: (height) => settings().petVisible && applyQuickChatLayout(height, quickChatLayout ? undefined : { from: settings().petAnchor ?? petLayout?.anchor }),
