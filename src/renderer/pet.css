@@ -270,6 +270,9 @@ body.dragging #tray {
 .card .line.tick {
   animation: tick 260ms ease;
 }
+.card .line.open-error {
+  white-space: normal;
+}
 @keyframes tick {
   from {
     opacity: 0;
@@ -283,6 +286,21 @@ body.dragging #tray {
   color: var(--muted);
   font-size: 11px;
   white-space: nowrap;
+}
+.card .meta-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.card .meta-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.card .subagents {
+  color: var(--fg-2);
+  font-size: 10px;
 }
 .card .agents {
   display: flex;
@@ -307,6 +325,45 @@ body.dragging #tray {
 .card:hover .go {
   width: 10px;
   opacity: 1;
+}
+.encounter-card {
+  --encounter-color: light-dark(#a9311e, #ffad9b);
+  --encounter-wash: color-mix(in srgb, var(--encounter-color) 13%, var(--card-bg));
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  width: 100%;
+  min-height: 53px;
+  border: 1px solid color-mix(in srgb, var(--encounter-color) 40%, var(--card-ring));
+  background: color-mix(in srgb, var(--encounter-color) 6%, var(--card-bg));
+  box-shadow: var(--card-shadow);
+  text-align: left;
+}
+.encounter-card:hover {
+  background: color-mix(in srgb, var(--encounter-color) 10%, var(--card-bg-hover));
+  box-shadow: var(--card-shadow-hover);
+}
+.encounter-card:focus-visible {
+  outline: 2px solid var(--encounter-color);
+  outline-offset: 2px;
+}
+.encounter-card:disabled {
+  cursor: wait;
+}
+.encounter-card .glyph {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  background: var(--encounter-wash);
+}
+.encounter-card[data-status="event"] .glyph::before {
+  animation: none;
+}
+.encounter-action {
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--encounter-wash);
+  color: var(--encounter-color);
+  font-size: 11.5px;
+  font-weight: 650;
 }
 .card .x {
   position: absolute;
@@ -341,7 +398,7 @@ body.dragging #tray {
   border-radius: 999px;
   background: var(--card-bg);
   box-shadow: var(--card-shadow), 0 0 0 0.5px var(--card-ring);
-  color: var(--fg-2);
+  color: var(--tone, var(--fg-2));
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
@@ -350,7 +407,7 @@ body.dragging #tray {
 }
 .more:hover {
   transform: translateY(-1px) scale(1.03);
-  color: var(--fg);
+  color: var(--tone, var(--fg));
 }
 
 /* ---------------- pet ---------------- */

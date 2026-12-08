@@ -1,9 +1,19 @@
 # Agent PokePets hook (Windows). Forwards the hook event (stdin JSON) to the running app.
 # It never blocks or fails the agent: short timeouts, no output, always exit 0.
 # If the app isn't running and "Wake with agents" is on, a new prompt or session opens it.
-param([string]$Agent = "claude")
+param([string]$Agent = "claude", [string]$Event = "")
 
 $ErrorActionPreference = "SilentlyContinue"
+function Finish-Hook {
+  if ($Agent -eq "antigravity") {
+    switch ($Event) {
+      "PreToolUse" { '{"decision":"allow"}' }
+      "Stop" { '{"decision":"stop"}' }
+      default { '{}' }
+    }
+  }
+  exit 0
+}
 try {
   $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
   $dir = Join-Path $homeDir ".agent-pokepets"
@@ -21,7 +31,7 @@ try {
   $ms.Dispose()
 
   if (-not (Test-Path -LiteralPath $tokenFile)) {
-    exit 0
+    Finish-Hook
   }
 
   $appPathFile = Join-Path $dir "app-path"
@@ -31,8 +41,9 @@ try {
   function Try-WakeApp([byte[]]$rawBytes) {
     if (-not $wakeEnabled -or -not $appPath -or -not (Test-Path -LiteralPath $appPath)) { return }
     $text = [System.Text.Encoding]::UTF8.GetString($rawBytes)
-    if ($text -match '"(UserPromptSubmit|SessionStart)"') {
+    if (($Agent -eq "antigravity" -and $Event -eq "PreInvocation") -or $text -match '"(UserPromptSubmit|SessionStart)"') {
       $workDir = Split-Path -Parent $appPath
+      Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
       Start-Process -FilePath $appPath -WorkingDirectory $workDir | Out-Null
     }
   }
@@ -44,7 +55,7 @@ try {
     $running = Get-Process -Name $procName -ErrorAction SilentlyContinue
     if (-not $running) {
       Try-WakeApp $bytes
-      exit 0
+      Finish-Hook
     }
   }
 
@@ -102,6 +113,7 @@ try {
   Add-SafeHeader $req "X-Bundle-Id" $env:__CFBundleIdentifier
   Add-SafeHeader $req "X-Term-Program" $env:TERM_PROGRAM
   Add-SafeHeader $req "X-Codex-Home" $env:CODEX_HOME
+  Add-SafeHeader $req "X-Codex-Originator" $env:CODEX_INTERNAL_ORIGINATOR_OVERRIDE
   Add-SafeHeader $req "X-Wt-Session" $env:WT_SESSION
   Add-SafeHeader $req "X-Win-App" $winApp
 
@@ -128,4 +140,4 @@ try {
 } catch {
   # Never fail or block the agent.
 }
-exit 0
+Finish-Hook

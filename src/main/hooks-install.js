@@ -1,9 +1,11 @@
 "use strict";
 // Installs Agent PokePets hooks into Claude Code (~/.claude/settings.json) and Codex
-// (~/.codex/hooks.json), and optionally removes AgentPet's hooks. Other hooks are untouched.
+// (~/.codex/hooks.json), or Antigravity (~/.gemini/config/hooks.json).
+// Claude/Codex setup can also remove AgentPet's hooks.
 // Every write is preceded by a timestamped backup next to the original file.
 //
-// CLI: node src/main/hooks-install.js install [--remove-agentpet] | uninstall | status
+// CLI: node src/main/hooks-install.js install [--remove-agentpet | --antigravity]
+//      node src/main/hooks-install.js uninstall [--antigravity] | status
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -19,15 +21,20 @@ const HOOK_PATH = path.join(APP_DIR, hookFileName());
 const MARKER_RE = /[\\/]\.agent-pokepets[\\/]hook\.(?:sh|ps1)\b/i;
 const AGENTPET_MARKER = "/AgentPet.app/";
 const DEFAULT_PORT = 47621;
+const ANTIGRAVITY_FILE = path.join(HOME, ".gemini", "config", "hooks.json");
+const ANTIGRAVITY_NAME = "agent-pokepets";
+const ANTIGRAVITY_EVENTS = ["SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "Stop"];
 
 const TARGETS = {
   claude: {
     file: path.join(process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(HOME, ".claude"), "settings.json"),
-    events: ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure", "SessionEnd"],
+    events: ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Notification", "Elicitation", "ElicitationResult", "SubagentStart", "SubagentStop", "Stop", "StopFailure", "SessionEnd"],
   },
   codex: {
     file: path.join(process.env.CODEX_HOME?.trim() || path.join(HOME, ".codex"), "hooks.json"),
-    events: ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "Stop"],
+    events: ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "SubagentStart", "SubagentStop", "PostModelRequest", "Stop", "Interrupt", "SessionEnd"],
+    // Codex runs these synchronously and clamps them to 3s, so omit `async` and cap the timeout.
+    syncEvents: { SessionEnd: 3 },
   },
 };
 
@@ -47,26 +54,64 @@ function commandFor(agent, { platform = process.platform, hookPath, powershellPa
   return `${quotePosix(target)} ${agent}`;
 }
 
-function writePort(port, { appDir = APP_DIR } = {}) {
-  fs.mkdirSync(appDir, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(path.join(appDir, "port"), String(port));
+const antigravityCommand = (event) => `${commandFor("antigravity")} ${event}`;
+
+function ownsAntigravityDefinition(definition) {
+  if (!definition || typeof definition !== "object" || Array.isArray(definition)) return false;
+  const { enabled, ...events } = definition;
+  const entries = Object.entries(events);
+  return (enabled === undefined || typeof enabled === "boolean") &&
+    entries.length > 0 && entries.every(([event, handlers]) =>
+      ANTIGRAVITY_EVENTS.includes(event) && Array.isArray(handlers) && handlers.length > 0 &&
+      handlers.every((handler) => event.endsWith("ToolUse")
+        ? handler?.matcher === "ask_question" && Array.isArray(handler.hooks) && handler.hooks.length > 0 &&
+          handler.hooks.every((hook) => hook?.command === antigravityCommand(event))
+        : handler?.command === antigravityCommand(event)),
+    );
 }
 
-/** Creates ~/.agent-pokepets with the hook script, port and a random token. */
-function ensureAppDir({ port = DEFAULT_PORT, source, platform = process.platform, appDir = APP_DIR } = {}) {
-  const scriptName = hookFileName(platform);
-  const srcPath = source ?? path.join(__dirname, "..", "..", "assets", scriptName);
-  const dstPath = path.join(appDir, scriptName);
-  fs.mkdirSync(appDir, { recursive: true, mode: 0o700 });
-  const tokenFile = path.join(appDir, "token");
-  if (!fs.existsSync(tokenFile)) fs.writeFileSync(tokenFile, crypto.randomBytes(24).toString("hex"), { mode: 0o600 });
-  const portFile = path.join(appDir, "port");
-  if (!fs.existsSync(portFile)) fs.writeFileSync(portFile, String(port));
-  const script = fs.readFileSync(srcPath, "utf8");
-  if (!fs.existsSync(dstPath) || fs.readFileSync(dstPath, "utf8") !== script) {
-    fs.writeFileSync(dstPath, script, platform === "win32" ? undefined : { mode: 0o755 });
+function withAntigravityHooks(config) {
+  const previous = config[ANTIGRAVITY_NAME];
+  if (Object.hasOwn(config, ANTIGRAVITY_NAME) && !ownsAntigravityDefinition(previous)) {
+    throw new Error("The Antigravity hook name agent-pokepets is already in use.");
   }
-  return { token: fs.readFileSync(tokenFile, "utf8").trim(), port, hookPath: dstPath };
+  const definition = previous?.enabled === undefined ? {} : { enabled: previous.enabled };
+  for (const event of ANTIGRAVITY_EVENTS) {
+    const hook = { type: "command", command: antigravityCommand(event), timeout: 2 };
+    definition[event] = event.endsWith("ToolUse") ? [{ matcher: "ask_question", hooks: [hook] }] : [hook];
+  }
+  return { ...config, [ANTIGRAVITY_NAME]: definition };
+}
+
+function withoutAntigravityHooks(config) {
+  if (!ownsAntigravityDefinition(config[ANTIGRAVITY_NAME])) return config;
+  const next = { ...config };
+  delete next[ANTIGRAVITY_NAME];
+  return next;
+}
+
+/**
+ * Creates the app's hook directory (~/.agent-pokepets for the installed app) with a random
+ * token, the port and, for production, the hook script. Other profiles pass their own `dir`
+ * and `writeScript: false`, so they never replace the script the installed hooks run.
+ */
+function ensureAppDir({ dir = APP_DIR, port = DEFAULT_PORT, writeScript = true, source, platform = process.platform } = {}) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tokenFile = path.join(dir, "token");
+  if (!fs.existsSync(tokenFile)) fs.writeFileSync(tokenFile, crypto.randomBytes(24).toString("hex"), { mode: 0o600 });
+  if (!fs.existsSync(path.join(dir, "port"))) writePort(dir, port);
+  if (writeScript) {
+    const scriptName = hookFileName(platform);
+    const target = path.join(dir, scriptName);
+    const script = fs.readFileSync(source ?? path.join(__dirname, "..", "..", "assets", scriptName), "utf8");
+    if (!fs.existsSync(target) || fs.readFileSync(target, "utf8") !== script) fs.writeFileSync(target, script, { mode: 0o755 });
+  }
+  return { token: fs.readFileSync(tokenFile, "utf8").trim(), port };
+}
+
+/** Records the port the hook server actually got (it may be random). */
+function writePort(dir, port) {
+  fs.writeFileSync(path.join(dir, "port"), String(port));
 }
 
 function readJson(file) {
@@ -76,6 +121,29 @@ function readJson(file) {
     if (err.code === "ENOENT") return {};
     throw new Error(`Can't parse ${file}: ${err.message}`);
   }
+}
+
+const isObject = (value) => value && typeof value === "object" && !Array.isArray(value);
+
+function readHookConfig({ file, events }) {
+  const config = readJson(file);
+  if (!isObject(config) || (config.hooks != null && !isObject(config.hooks))) {
+    throw new Error(`Expected a JSON object for the settings and hooks in ${file}.`);
+  }
+  for (const event of events) {
+    if (config.hooks?.[event] != null && !Array.isArray(config.hooks[event])) {
+      throw new Error(`Expected an array for the ${event} hooks in ${file}.`);
+    }
+  }
+  return config;
+}
+
+function readAntigravityConfig() {
+  const config = readJson(ANTIGRAVITY_FILE);
+  if (!config || typeof config !== "object" || Array.isArray(config)) {
+    throw new Error("Antigravity hooks.json must contain a JSON object.");
+  }
+  return config;
 }
 
 function writeJsonWithBackup(file, data) {
@@ -111,7 +179,11 @@ function withOurHooks(config, agent, { removeAgentPet = false, platform = proces
   hooks = { ...hooks };
   const cmd = commandFor(agent, { platform, hookPath });
   for (const event of TARGETS[agent].events) {
-    hooks[event] = [...(hooks[event] ?? []), { hooks: [{ type: "command", command: cmd, async: true, timeout: 5 }] }];
+    const syncTimeout = TARGETS[agent].syncEvents?.[event];
+    const handler = syncTimeout !== undefined
+      ? { type: "command", command: cmd, timeout: syncTimeout }
+      : { type: "command", command: cmd, async: true, timeout: event === "Interrupt" ? 2 : 5 };
+    hooks[event] = [...(hooks[event] ?? []), { hooks: [handler] }];
   }
   return { ...config, hooks };
 }
@@ -126,38 +198,70 @@ function withoutOurHooks(config) {
 function status() {
   const result = {};
   for (const [agent, t] of Object.entries(TARGETS)) {
-    let config = {};
     try {
-      config = readJson(t.file);
-    } catch {}
-    const commands = Object.values(config.hooks ?? {}).flatMap((groups) =>
-      (Array.isArray(groups) ? groups : []).flatMap((g) => (g?.hooks ?? []).map((h) => String(h?.command ?? ""))),
-    );
-    result[agent] = {
-      file: t.file,
-      installed: commands.some(isOurHook),
-      agentPet: commands.some((c) => c.includes(AGENTPET_MARKER)),
+      const config = readHookConfig(t);
+      const commands = Object.values(config.hooks ?? {}).flatMap((groups) =>
+        (Array.isArray(groups) ? groups : []).flatMap((g) => (Array.isArray(g?.hooks) ? g.hooks : []).map((h) => String(h?.command ?? ""))),
+      );
+      result[agent] = {
+        file: t.file,
+        installed: commands.some(isOurHook),
+        agentPet: commands.some((c) => c.includes(AGENTPET_MARKER)),
+      };
+    } catch (err) {
+      result[agent] = { file: t.file, installed: false, error: err.message };
+    }
+  }
+  try {
+    const config = readAntigravityConfig();
+    const definition = config[ANTIGRAVITY_NAME];
+    const installed = ownsAntigravityDefinition(definition);
+    result.antigravity = {
+      file: ANTIGRAVITY_FILE,
+      installed,
+      disabled: installed && definition.enabled === false,
+      conflict: Object.hasOwn(config, ANTIGRAVITY_NAME) && !installed,
     };
+  } catch (err) {
+    result.antigravity = { file: ANTIGRAVITY_FILE, installed: false, error: err.message };
   }
   return result;
 }
 
-function install({ removeAgentPet = false } = {}) {
-  ensureAppDir();
-  for (const [agent, t] of Object.entries(TARGETS)) {
-    const before = readJson(t.file);
+function install({ removeAgentPet = false, antigravity = false } = {}) {
+  if (antigravity) {
+    const before = readAntigravityConfig();
+    const after = withAntigravityHooks(before);
+    ensureAppDir();
+    if (JSON.stringify(before) !== JSON.stringify(after)) writeJsonWithBackup(ANTIGRAVITY_FILE, after);
+    return status();
+  }
+  // Check both files before installing into either one.
+  const changes = Object.entries(TARGETS).map(([agent, target]) => {
+    const before = readHookConfig(target);
     const after = withOurHooks(before, agent, { removeAgentPet });
-    if (JSON.stringify(before) !== JSON.stringify(after)) writeJsonWithBackup(t.file, after);
+    return { file: target.file, before, after };
+  });
+  ensureAppDir();
+  for (const { file, before, after } of changes) {
+    if (JSON.stringify(before) !== JSON.stringify(after)) writeJsonWithBackup(file, after);
   }
   return status();
 }
 
-function uninstall() {
-  for (const t of Object.values(TARGETS)) {
-    if (!fs.existsSync(t.file)) continue;
-    const before = readJson(t.file);
-    const after = withoutOurHooks(before);
-    if (JSON.stringify(before) !== JSON.stringify(after)) writeJsonWithBackup(t.file, after);
+function uninstall({ antigravity = false } = {}) {
+  if (antigravity) {
+    const before = readAntigravityConfig();
+    const after = withoutAntigravityHooks(before);
+    if (before !== after) writeJsonWithBackup(ANTIGRAVITY_FILE, after);
+    return status();
+  }
+  const changes = Object.values(TARGETS).filter(({ file }) => fs.existsSync(file)).map((target) => {
+    const before = readHookConfig(target);
+    return { file: target.file, before, after: withoutOurHooks(before) };
+  });
+  for (const { file, before, after } of changes) {
+    if (JSON.stringify(before) !== JSON.stringify(after)) writeJsonWithBackup(file, after);
   }
   return status();
 }
@@ -171,6 +275,8 @@ module.exports = {
   stripHandlers,
   withOurHooks,
   withoutOurHooks,
+  withAntigravityHooks,
+  withoutAntigravityHooks,
   commandFor,
   windowsPowerShellPath,
   isOurHook,
@@ -183,7 +289,8 @@ module.exports = {
 
 if (require.main === module) {
   const [cmd, ...flags] = process.argv.slice(2);
+  const antigravity = flags.includes("--antigravity");
   const out =
-    cmd === "install" ? install({ removeAgentPet: flags.includes("--remove-agentpet") }) : cmd === "uninstall" ? uninstall() : status();
+    cmd === "install" ? install({ antigravity, removeAgentPet: flags.includes("--remove-agentpet") }) : cmd === "uninstall" ? uninstall({ antigravity }) : status();
   console.log(JSON.stringify(out, null, 2));
 }

@@ -1,6 +1,8 @@
 # Agent PokePets
 
-A desktop Pokémon that watches your coding agents, modeled on ChatGPT/Codex pets. It sits on your desktop, shows whether agents are working, need you, or are ready for review, and opens the exact thread when you click. It levels up from the tokens your agents burn.
+A desktop Pokémon that watches your coding agents, modeled on ChatGPT/Codex pets. It sits on your desktop, shows whether agents are working, need you, or are ready for review, and opens the thread or its app when you click. It levels up from the tokens your agents burn.
+
+Agent PokePets runs on macOS and Windows 10/11.
 
 ## What it reads
 
@@ -8,15 +10,16 @@ A desktop Pokémon that watches your coding agents, modeled on ChatGPT/Codex pet
 | --- | --- | --- |
 | T3 Code threads (any agent T3 runs) | T3's state database, read-only, every 2 s | The exact thread (`t3code://threads/<env>/<thread>`) |
 | Claude Code outside T3 | Hooks in `~/.claude/settings.json` | The terminal app it runs in |
-| Codex outside T3 | Hooks in `~/.codex/hooks.json` (approve them once in Codex's hook settings) | The app it runs in |
-| Tokens | `~/.claude/projects` and `~/.codex/sessions` transcripts | |
+| Codex outside T3 | Hooks in `~/.codex/hooks.json` (approve them once in Codex's hook settings) | The exact Codex Desktop thread, or the terminal app for CLI sessions |
+| Antigravity outside T3 | Opt-in hooks in `~/.gemini/config/hooks.json` | Antigravity, or the terminal app for CLI sessions when detected |
+| Tokens | `~/.claude/projects`, `~/.codex/sessions`, Antigravity (`~/.gemini/antigravity/brain`, `~/.gemini/antigravity-cli/brain`, `~/.t3/userdata/providers/antigravity`), and Kiro (`~/.kiro/sessions`) transcripts | |
 
 Tokens are counted the way T3 Code's usage page counts them: fresh input + cache reads + cache writes + output, with Claude's repeated content blocks and Codex's repeated or forked events removed. Only usage after the first launch counts.
 
 ## Game
 
 - Pick a starter. The pet on your desktop earns 1 XP per 25,000 tokens. Level = ∛XP, so Lv 16 ≈ 102M tokens and Lv 36 ≈ 1.17B.
-- A wild Pokémon appears and is caught every 100M tokens, from all nine generations (the 974 with PMD sprites). 1 in 20 is shiny.
+- A wild encounter is saved every 100M tokens, from all nine generations (the 974 with PMD sprites). Click **Catch** on its card to watch the catch, or **Choose** if you have multiple Pokémon to pick from. 1 in 20 is shiny.
 - The desktop pet uses Pokémon Mystery Dungeon sprites and acts out what your agents are doing: idles and glances around while they work, hops when one needs you or finishes, winces when a run fails, naps a minute after everything stops, looks at your cursor, and walks the way you drag it.
 - Level evolutions happen at their game level. Stone, trade and friendship evolutions use fixed levels (28, 34, 22). Branches like Eevee wait for you to pick. An Everstone stops evolution.
 - Thresholds are adjustable in Settings.
@@ -24,9 +27,46 @@ Tokens are counted the way T3 Code's usage page counts them: fresh input + cache
 ## Use
 
 - Thread cards stack above the pet, like ChatGPT pets: working (spinner), needs you (amber), ready for review (green check). Click a card to open the thread; hover a finished one for × to dismiss. Hover the pet to see up to 6.
+- Ready cards clear automatically when Codex Desktop or T3 records that you have seen that specific reply. On Windows, Pok?Pets relies on T3?s read mark because it cannot tell whether T3 was in the foreground. Claude Code outside T3 keeps its Ready card until you open or dismiss it, or continue the conversation.
+- A parent card shows its active subagent count under the timestamp. The **Show subagent threads** setting also shows linked T3 workers as individual threads.
 - Near the top of the screen the cards flip below the pet.
-- Click the pet for the agent list, party and settings. Drag it anywhere; it walks in the direction you carry it and lands with a bounce. Control-Option-P (macOS) or Ctrl+Alt+P (Windows) hides or shows it.
+- Click the pet for the agent list, party and settings. Drag it anywhere; it walks in the direction you carry it and lands with a bounce. Control-Option-P (macOS) or Ctrl+Alt+P (Windows) hides or shows it. Change the shortcut in Settings ? Keyboard shortcuts.
 - Click the menu-bar (macOS) or system-tray (Windows) Poké Ball for the same panel; right-click for the menu.
+
+## Quick Chat
+
+Press Option-Space (Control-Option-Q if ChatGPT, Codex or Raycast was running when you first got this version) to open a small composer attached to the pet. Press it again, or Escape, to close it; your draft stays in memory (never on disk) and focus goes back to the app you were in. It needs the T3 Code sign-in below.
+
+- It opens under the pet, centered on it, with the thread cards above the pet. If the screen is short there, the pet moves up a little (or the card stack gets shorter) until Quick Chat closes; that temporary spot is never saved, and dragging the pet meanwhile sets a new one. Only on a very small display does it go beside the pet.
+- Type and press Return to send; Shift-Return adds a line. The model picker sits next to Send; your model and thinking effort are remembered.
+- A fresh Quick Chat goes to a new thread in No project (T3's scratch folder) with Approval required. The options button (⌘,) shows the project, thread, thinking effort, runtime mode and other model options. ⌘1–5 open the pickers directly; arrows, typing to filter, Return and Escape work inside them.
+- Anything that isn't the default (another project, an existing thread, a higher mode) shows as an amber pill above the text box, with × to undo it, and a dot on the options button.
+- Only modes your T3 sign-in allows are offered. A message to an existing thread is always queued: a running agent is never steered or interrupted. Threads that run with more access than your sign-in has are shown but can't be picked.
+- Each send happens once. While one is in flight Send is disabled. If T3's answer is lost, sending the same message again reuses its request id, so T3 doesn't start a second agent.
+- Images: paste, drop, or click + (⌘O). PNG, JPEG, GIF and WebP, up to 8 per message and 10 MB each; larger screenshots are shrunk to fit. Thumbnails appear above the controls; click one or press Delete to remove it. Images are uploaded to T3 only when you press Send, and closing Quick Chat discards them (your text stays).
+- Images to an existing thread ask first: T3 sends them right away, which steers the agent if it's running, and that send can't be retried safely. New threads with images are as retry-safe as text.
+- The new thread shows up as a working card on the pet straight away.
+- Change or turn off the shortcut in Settings → Keyboard shortcuts. Development builds start with it off.
+- `npm run screens:quickchat` renders it in light and dark mode with long names, checks the layout and saves screenshots to `dist/quickchat-screens`.
+
+### Appshots
+
+An Appshot is a picture of one app window, added to Quick Chat as an image. It's off until you turn it on in Settings → Appshots (macOS 14 or later).
+
+- Take one by pressing both Command keys together (Command+Command), or with Control-Option-A. If Quick Chat is closed, it captures the front window of the app in front; if Quick Chat is open, it captures the app you were in before opening it. Only that one window is captured, never the whole screen.
+- It shows up in Quick Chat like a pasted image: a placeholder while capturing, then a thumbnail you can click to remove. Nothing is sent until you press Send, and closing Quick Chat discards it. It's kept in memory only, never written to disk or logged.
+- Turning Appshots on asks macOS for Screen Recording. Command+Command also needs Input Monitoring, asked for when you turn it on; the helper watches only modifier keys. Settings shows whether each is allowed, with a button to the right System Settings pane. macOS may need the app to be quit and reopened after you allow one.
+- ChatGPT also uses Command+Command. If it's running the first time you turn Appshots on, Command+Command starts off and Control-Option-A is the way to take one; you can turn it on later.
+- Turning Appshots off stops the native helper and releases Control-Option-A.
+
+## T3 Code sign-in
+
+Settings → T3 Code sign-in → Connect opens T3 Code's approval page in your browser. There you pick what Agent PokePets may do, from Read only to Full access; Approval required is the safest level that can still start threads. T3 enforces that level on every thread the app starts, so the app can't raise it. The sign-in lasts 30 days. Disconnect ends it on T3's side too.
+
+- The app only connects to T3 at the address in `~/.t3/userdata/server-runtime.json` (or `$T3CODE_HOME`), only over http on 127.0.0.1, localhost or [::1], and only if T3's sign-in metadata matches that address. The sign-in uses PKCE, a random state and T3's issuer check, on a one-time listener on 127.0.0.1.
+- The token stays in the main process. It's stored encrypted in the profile's data folder as `t3-auth.bin`, with the key in the login Keychain under the profile's app name, so the installed app and dev builds sign in separately. macOS may ask once for Keychain access after you install a new build.
+- `npm run verify:keychain` checks this against the real Keychain: dev and packaged test profiles each get their own key and can't decrypt each other's data. It never starts the installed profile and removes the Keychain items it creates.
+- Nothing polls T3 for this. Projects, threads and models are fetched when needed and cached for 10 minutes.
 
 ## Install
 
@@ -37,13 +77,103 @@ Handing this to someone else's coding agent? Point it at [INSTALL-FOR-AGENTS.md]
 ```sh
 npm install
 npm test
-npm start                                  # macOS: ~/Library/Application Support/Agent PokePets
-                                           # Windows: %APPDATA%\Agent PokePets
+npm run e2e                                # launches a throwaway dev build; needs a desktop session
+npm start                                  # "Agent PokePets Dev": its own data, hook dir and port
 POKEPETS_DATA_DIR=/tmp/pp POKEPETS_DEBUG=1 npm start   # throwaway data, adds "Add tokens" buttons
-npm run package && cp -R "dist/Agent PokePets-darwin-arm64/Agent PokePets.app" ~/Applications/
-npm run install-app:win                    # Windows: packages and installs to %LOCALAPPDATA%\Programs\Agent PokePets
+POKEPETS_HEADLESS=1 ...                    # invisible, click-through windows that never take focus (for agents and scripts)
+npm run install-app                        # package, sign and install in /Applications, staged; keeps the old app (see Signing)
+npm run install-app:win                    # Windows: installs to %LOCALAPPDATA%\Programs\Agent PokePets
 ```
 
-Hooks: `npm run hooks:install` (add `-- --remove-agentpet` to drop AgentPet's), `npm run hooks:uninstall`. Every change backs up the file next to it as `*.pokepets-backup-<time>`.
+Development builds never share state with the installed app:
+
+| | Installed app | `npm start` | `POKEPETS_DATA_DIR=<dir>` |
+| --- | --- | --- | --- |
+| Saves, settings, usage | `Application Support/Agent PokePets` | `Application Support/Agent PokePets Dev` | `<dir>` |
+| Hook dir, port | `~/.agent-pokepets`, 47621 | `~/.agent-pokepets-dev`, 47622 | `<dir>/app-dir`, random |
+| Claude/Codex hooks, login item | Managed | Never touched | Never touched |
+
+The app name also keys Electron's Keychain storage, so credentials added later stay separate. The hook script always reports to the installed app, so only it installs hooks; terminal sessions show up in dev builds only through T3. A dev build refuses to start if `POKEPETS_DATA_DIR` points at the installed app's data.
+
+Global shortcuts start off in `npm start` builds and are saved separately from the installed app's. If you turn one on while the installed app uses the same combo, both respond to it; Settings warns about this, so pick a different combo for the dev build.
+
+### Native helper
+
+`native/helper/main.swift` is a small Swift program, `pokepets-helper`, for the few things Electron can't do: report and (only when you turn a feature on) request the Input Monitoring and Screen Recording permissions, notice Command+Command with a listen-only tap on modifier keys, and capture one window to memory. The app starts it only while a feature needs it and talks to it with JSON lines on stdin/stdout (`src/main/native.js`); it exits when the app does. It has no dependencies; building it needs the Xcode command line tools (`xcode-select --install`). `npm run package` builds it into `dist/helper/` and puts it in the app's `Contents/Resources`.
+
+macOS ties those permissions to an app's code signature. An ad hoc signature changes with every build, so permissions granted to one build don't carry over to the next. So both the released app and a separate dev app for testing are signed with local self-signed certificates (see [Signing](#signing)). For testing permission features, use the dev app:
+
+```sh
+npm run package:dev                        # dist/Agent PokePets Dev-darwin-arm64/Agent PokePets Dev.app
+npm run probe:dev-permissions              # what it can do, launched as macOS would launch it
+npm run probe:dev-permissions -- --request # also shows macOS's permission prompts
+npm run probe:dev-permissions -- --live    # then press both Command keys over a window: a real Appshot, never sent
+```
+
+On macOS 14, asking for Screen Recording shows a prompt but doesn't add the app to System Settings → Privacy & Security → Screen & System Audio Recording, so add it there with **+** (Settings → Appshots says so and has a **Show in Finder** button). Permissions follow the signing identity, not the build: in testing, both Input Monitoring and Screen Recording stayed on across rebuilds and restarts of the dev app.
+
+It has its own bundle id (`com.osirispatience.agent-pokepets.dev`), name, data (`Application Support/Agent PokePets Dev App`), hook dir (`~/.agent-pokepets-devapp`), port 47623, Keychain item and permissions, and like `npm start` it never touches hooks or the login item. `scripts/sign-dev.mjs` signs it with the dev identity and refuses anything but the dev app.
+
+### Signing
+
+Two local self-signed code-signing identities, one per app, each in its own keychain (never the login keychain, never trusted system-wide, private key created non-exportable). Each signs only its own bundle id, with its own certificate, and the result is checked against its exact designated requirement, which is what macOS ties permissions to.
+
+Identities are per Mac and live only on it: nothing about them is in the repository. Each folder holds the keychain, its random password, the certificate and `identity.json`, which records the certificate's SHA-1; all readable only by you.
+
+| | Release (installed app) | Dev app |
+|---|---|---|
+| Identity | "Agent PokePets Release (Local)" | "Agent PokePets Local" |
+| Folder | `~/Library/Application Support/Agent PokePets Release Signing/` | `~/Library/Application Support/Agent PokePets Dev Signing/` |
+| Bundle id | `com.osirispatience.agent-pokepets` | `com.osirispatience.agent-pokepets.dev` |
+| Signed by | `npm run release -- prepare`, `npm run install-app`, `scripts/sign-release.mjs` | `npm run package:dev` (`scripts/sign-dev.mjs`) |
+
+```sh
+npm run setup:signing -- release           # once per Mac (or dev): create this Mac's identity
+npm run setup:signing -- release --show    # what this Mac signs with
+npm run setup:signing -- release --adopt   # record an identity made before identity.json existed
+```
+
+Signing adds the keychain to the search list for a few seconds and puts the exact previous list back. Passwords reach `security` on stdin, never its command line, and are redacted from errors. Release builds check the app, the zip and the dmg for keychains, keys and the keychain password before anything is committed. Don't export, upload or commit the keys; delete an identity by deleting its folder (and then grant permissions again after the next build).
+
+### Installing a build
+
+`npm run install-app` (or `node scripts/install-app.mjs install --from dist/release/<v>/Agent-PokePets-<v>-arm64.zip`) installs a release-signed build in `/Applications` without deleting anything:
+
+1. checks the build: bundle id, no dev marker, valid signatures with this Mac's release identity, no signing material; a zip must match the `SHA256SUMS` beside it
+2. copies it to a hidden staging folder in `/Applications` and checks the copy
+3. pauses "Wake with agents" and quits the running app gracefully (never force-quits; if it doesn't quit, nothing changes)
+4. backs up the app's data folder, `~/.agent-pokepets` and the agents' hook configs, and checks every copy
+5. moves the old app into the backup and the new one into place, checks it, and reopens it if it was running; if anything fails, the old app goes back
+
+Backups are in `~/Library/Application Support/Agent PokePets Backups/<time>/` and are never deleted automatically. `npm run install-app:status` lists them; `npm run install-app:rollback [-- <time>]` puts the previous app back (data is left alone; its copy is in the backup's `data/`).
+
+The first release signed this way replaces an ad-hoc-signed install, so grant Input Monitoring and Screen Recording once more; later releases signed with the same identity keep them. On macOS 14, add the app with **+** in Screen & System Audio Recording if it isn't listed.
+
+## Release
+
+Everything runs locally; there's no CI.
+
+```sh
+npm run release -- prepare patch --dry-run   # full build and checks, nothing committed or published
+npm run release -- prepare minor             # on a clean, up-to-date main: bump, test, build, tag locally
+npm run release -- prepare minor --beta      # 0.2.0-beta.1; again with "patch --beta" for beta.2
+npm run release -- publish 0.2.0             # asks you to type the version, then publishes
+npm run release -- abort 0.2.0               # drops an unpublished prepared release
+npm run package && npm run sign:release && npm run verify:upgrade   # rehearse an upgrade on a copy of your data
+```
+
+`prepare` runs `npm ci`, the unit and e2e tests, builds the native helper from source, and packages the app with only its runtime files (`package.json`, `src/`, `data/`, `assets/hook.sh`; see `scripts/lib/package-policy.mjs`) plus the helper. It signs it with the release identity and checks the version, bundle id, the exact signature (designated requirement) of the app and its helper, and that the helper is the one just built. It also checks that `app.asar` holds exactly the tracked, allowed files, unchanged and with nothing that looks like a credential. It then starts the app in a throwaway profile, builds `Agent-PokePets-<v>-arm64.zip` and `.dmg`, and writes `SHA256SUMS` and release notes to `dist/release/<v>/`. Finally it commits `Release v<v>` and tags it, both locally only. If it fails or you press Ctrl-C before the commit, it undoes its changes; after that, or if it was killed, run `abort`.
+
+`publish` re-checks the files against their checksums, that the repo is private, and asks you to type the version. It pushes the release commit and tag in one atomic push and creates a **draft** release. Then it uploads the files, downloads them again to compare checksums, and only then publishes the draft (as a prerelease for betas). If anything fails, such as the network, run `publish` again: it skips what's already done, replaces half-uploaded or mismatched files, and never makes a second release.
+
+`abort` removes only what `prepare` made: the annotated tag (checked by its message and commit), the release commit when it only changes the version and sits directly on `origin/main` on no other branch, the version bump, and `dist/release/<v>`. Anything else makes it stop without changing anything.
+
+Releases keep the bundle id and app name, so saves and settings carry over when the new app replaces the old one in Applications. `npm run verify:upgrade` checks that on a copy of your data: it runs the packaged build on copies of your save files and checks every Pokémon, XP, the Pokédex, settings, usage history and the hook folder survive, without touching the originals. The app is signed with a local self-signed certificate and not notarized, so macOS may ask you to confirm the first launch in System Settings → Privacy & Security.
+
+Install hooks from Settings or with `npm run hooks:install`. Both keep existing AgentPet hooks. To explicitly replace AgentPet's hooks, run `npm run hooks:install -- --remove-agentpet`. Remove Agent PokePets hooks with `npm run hooks:uninstall`. Every change backs up the file next to it as `*.pokepets-backup-<time>`.
+
+If you installed Codex hooks before Failed cards supported usage limits, run `npm run hooks:install` again to add the new hook. Review and trust it in Codex if prompted.
+
+Enable Antigravity in **Settings → Hooks → Antigravity → Install**, or run `npm run hooks:install -- --antigravity`. To remove it, use the same Settings row or run `npm run hooks:uninstall -- --antigravity`. The [Antigravity hooks](https://antigravity.google/docs/hooks/) report work, explicit agent questions, and how a turn ended. Completed cards stay until opened, dismissed, or expired. The hooks don't report other approval dialogs, whether a conversation was read, or token totals.
 
 Party/panel sprites come from [PokeAPI/sprites](https://github.com/PokeAPI/sprites); desktop pet sprites come from [PMD SpriteCollab](https://github.com/PMDCollab/SpriteCollab) (CC BY-NC 4.0, credit to its artists). Both are downloaded on first use. Pokémon is © Nintendo, Game Freak and The Pokémon Company. This is a personal project; don't redistribute it with the sprites.

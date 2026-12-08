@@ -37,13 +37,14 @@ class JsonStore {
     this.timer = null;
   }
 
-  save() {
-    clearTimeout(this.timer);
-    this.timer = null;
+  save(data = this.data) {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const tmp = `${this.file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.data));
+    fs.writeFileSync(tmp, JSON.stringify(data));
     renameWithRetry(tmp, this.file);
+    this.data = data;
+    clearTimeout(this.timer);
+    this.timer = null;
   }
 
   saveSoon(delayMs = 1500) {

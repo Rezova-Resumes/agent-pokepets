@@ -1,5 +1,5 @@
 "use strict";
-// Receives Claude Code and Codex hook events for sessions run outside T3 (terminals, IDEs).
+// Receives Claude Code, Codex and Antigravity events for sessions run outside T3.
 // The hook script (assets/hook.sh) POSTs the hook's stdin JSON here with a few env values.
 // Events from T3-hosted agents carry T3CODE_THREAD_ID; they only enrich the T3 row.
 
@@ -8,9 +8,20 @@ const path = require("node:path");
 const os = require("node:os");
 const { EventEmitter } = require("node:events");
 const { plainText } = require("./t3");
+const { BUNDLE_ID: ANTIGRAVITY_BUNDLE_ID, normalizeAntigravityHook } = require("./antigravity");
+const { usesCodexAutoReview } = require("./codex-approval");
+const { isTerminalUsageLimit, retryDetail, failureDetail } = require("./usage-limit");
 
 const MAX_BODY = 256 * 1024;
 const STALE_MS = 3 * 3600 * 1000;
+const CODEX_DESKTOP_BUNDLE_ID = "com.openai.codex";
+const CODEX_THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const CLAUDE_ATTENTION = new Set(["permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input"]);
+const ELICITATION_NOTICES = new Set(["elicitation_dialog", "elicitation_url_dialog"]);
+const TOOL_RESULTS = new Set(["PostToolUse", "PostToolUseFailure"]);
+const TERMINAL_STATUSES = new Set(["ready", "error", "stopped"]);
+const TURN_END_EVENTS = new Set(["Stop", "StopFailure", "Interrupt"]);
+const AGENT_LABELS = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
 
 const TERMINAL_NAMES = {
   "com.apple.Terminal": "Terminal",
@@ -59,20 +70,32 @@ function statusFor(agent, event, payload) {
     case "SessionStart":
       return "idle";
     case "UserPromptSubmit":
+    case "PreInvocation":
     case "PreToolUse":
     case "PostToolUse":
-    case "SubagentStart":
+    case "PostToolUseFailure":
+    case "ElicitationResult":
       return "working";
     case "PermissionRequest":
+    case "Elicitation":
       return "waiting";
     case "Notification":
-      // Claude: permission_prompt / elicitation need you; idle_prompt means it's done and waiting.
+      if (agent !== "claude") return null;
       if (payload.notification_type === "idle_prompt") return "ready";
-      return "waiting";
+      return CLAUDE_ATTENTION.has(payload.notification_type) ? "waiting" : null;
+    case "PostModelRequest":
+      if (agent !== "codex") return null;
+      if (payload.status === "failed") {
+        return isTerminalUsageLimit({ error: payload.error, code: payload.error_code ?? payload.codex_error_info }) ? "error" : "working";
+      }
+      if (payload.status === "completed") return "working";
+      return null;
     case "Stop":
       return "ready";
     case "StopFailure":
       return "error";
+    case "Interrupt":
+      return "stopped";
     default:
       return null;
   }
@@ -105,6 +128,29 @@ function toolDetail(payload) {
   return `Using ${name.replace(/[_-]+/g, " ")}`;
 }
 
+function eventDetail(agent, event, payload, status) {
+  if (event === "PermissionRequest" && payload.tool_name === "ask_question") return "Waiting for your answer";
+  if (event === "PreToolUse" || event === "PermissionRequest") return toolDetail(payload);
+  if (event === "PostToolUseFailure") return clip(`${payload.tool_name || "Tool"} failed`);
+  if (event === "Elicitation") return "MCP server requested input";
+  if (event === "StopFailure") return payload.failure_reason ?? failureDetail(agent, payload);
+  if (event === "PostModelRequest") {
+    if (status === "error") return failureDetail(agent, payload);
+    if (payload.status === "failed") return retryDetail(payload.error);
+    return null;
+  }
+  if (typeof payload.last_assistant_message === "string") return plainText(payload.last_assistant_message.slice(0, 400));
+  return null;
+}
+
+function reportedId(value) {
+  return typeof value === "string" && value ? value : null;
+}
+
+function inputRequestId(payload) {
+  return reportedId(payload.elicitation_id) ?? reportedId(payload.mcp_server_name);
+}
+
 class HookSource extends EventEmitter {
   constructor({ port, token, isT3Hosted }) {
     super();
@@ -113,6 +159,7 @@ class HookSource extends EventEmitter {
     this.isT3Hosted = isT3Hosted ?? (() => false);
     this.sessions = new Map();
     this.t3Details = new Map(); // T3 thread id -> { detail, status, at }
+    this.children = new Map(); // parent card id -> workers by provider and agent id
     this.server = null;
     this.lastEventAt = null;
     this.recent = [];
@@ -174,14 +221,17 @@ class HookSource extends EventEmitter {
           return raw;
         }
       };
+      const agent = url.searchParams.get("agent") ?? "claude";
+      if (!Object.hasOwn(AGENT_LABELS, agent)) return;
       this.ingest({
-        agent: url.searchParams.get("agent") === "codex" ? "codex" : "claude",
+        agent,
         payload,
         env: {
           t3ThreadId: hdr("x-t3-thread"),
           bundleId: hdr("x-bundle-id"),
           termProgram: hdr("x-term-program"),
           codexHome: hdr("x-codex-home"),
+          codexOriginator: hdr("x-codex-originator"),
           wtSession: hdr("x-wt-session"),
           winApp: hdr("x-win-app"),
         },
@@ -191,38 +241,77 @@ class HookSource extends EventEmitter {
 
   /** Exposed for tests. */
   ingest({ agent, payload, env }) {
-    const event = payload.hook_event_name;
+    if (agent === "antigravity") payload = normalizeAntigravityHook(payload);
+    const event = payload?.hook_event_name;
     if (typeof event !== "string") return;
-    this.lastEventAt = Date.now();
-    const status = statusFor(agent, event, payload);
-    const detail =
-      toolDetail(payload) ??
-      (typeof payload.last_assistant_message === "string" ? plainText(payload.last_assistant_message.slice(0, 400)) : null);
+    const now = Date.now();
+    this.lastEventAt = now;
+    const sessionId = reportedId(payload.session_id);
+    const id = env.t3ThreadId ? `t3:${env.t3ThreadId}` : sessionId ? `${agent}:${sessionId}` : null;
+    if (!id || (!env.t3ThreadId && this.isT3Hosted(env))) return;
+    const workerId = reportedId(payload.agent_id);
+    if (event === "SubagentStart" || event === "SubagentStop") {
+      if (workerId) this.#recordWorker(id, `${agent}:${workerId}`, event, reportedId(payload.turn_id), now);
+      return;
+    }
+    // Worker tool and model hooks can carry the parent session id. They don't complete or block the parent.
+    if (workerId && (event === "PostModelRequest" || this.children.get(id)?.has(`${agent}:${workerId}`))) return;
+
+    const autoReview = agent === "codex" && event === "PermissionRequest" && usesCodexAutoReview(payload, env.codexHome);
+    const status = autoReview ? "working" : statusFor(agent, event, payload);
+    if (!status && event !== "SessionEnd") return;
+    let detail = autoReview ? "Automatic permission review" : eventDetail(agent, event, payload, status);
 
     if (env.t3ThreadId) {
-      this.t3Details.set(env.t3ThreadId, { detail, status, at: Date.now() });
+      if (event === "SessionEnd" || event === "Interrupt" || status === "error") this.#finishWorkers(id, now);
+      this.t3Details.set(env.t3ThreadId, { detail, status, at: now });
       this.emit("change");
       return;
     }
-    if (this.isT3Hosted(env)) return; // T3's database already lists it
 
-    const sessionId = String(payload.session_id || "");
-    if (!sessionId) return;
-    const id = `${agent}:${sessionId}`;
-    this.recent.push({ at: Date.now(), agent, event, id });
+    this.recent.push({ at: now, agent, event, id });
     if (this.recent.length > 50) this.recent.shift();
+    const prev = this.sessions.get(id);
     if (event === "SessionEnd") {
-      // A finished session stays until it's reviewed; anything else just ends.
-      const prev = this.sessions.get(id);
-      if (prev?.status === "ready") prev.ended = true;
-      else this.sessions.delete(id);
+      this.#finishWorkers(id, now);
+      if (prev?.status !== "ready" && prev?.status !== "error") this.sessions.delete(id);
       this.emit("change");
       return;
     }
-    const now = Date.now();
+    const turnId = reportedId(payload.turn_id);
+    const toolId = reportedId(payload.tool_use_id);
+    const sameTurn = turnId && turnId === prev?.turnId;
+    const differentTurn = turnId && prev?.turnId && !sameTurn;
+    const turnEnded = TURN_END_EVENTS.has(event) || (event === "PostModelRequest" && status === "error");
+    if (event === "SessionStart" && payload.source === "compact" && prev) return;
+    if (event === "Notification" && status === "ready" && prev?.status !== "working") return;
+    if (event === "Notification" && prev?.status === "waiting") return;
+    if (event === "PostModelRequest" && status === "working") {
+      if (!prev || prev.status !== "working" || differentTurn) return;
+      if (payload.status === "failed" && !detail) detail = prev.detail;
+    }
+    if (TOOL_RESULTS.has(event) || event === "ElicitationResult") {
+      if (!prev || TERMINAL_STATUSES.has(prev.status) || differentTurn) return;
+      if (event === "ElicitationResult") {
+        if (prev.wait?.kind !== "elicitation" || (prev.wait.id && inputRequestId(payload) !== prev.wait.id)) return;
+      } else {
+        if ((prev.wait && prev.wait.kind !== "tool") || (prev.wait?.id && toolId !== prev.wait.id)) return;
+        if (prev.toolId && toolId && prev.toolId !== toolId) return;
+      }
+    }
+    if (event === "PreToolUse" && prev?.status === "waiting" && (prev.wait?.kind !== "tool" || !prev.wait.id || prev.wait.id !== toolId)) return;
+    if (sameTurn && TERMINAL_STATUSES.has(prev.status) && (event === "PreToolUse" || status === "waiting")) return;
+    if (turnEnded && (differentTurn || (prev?.status === "stopped" && !turnId))) return;
+    if (turnEnded && prev?.status === "stopped" && sameTurn) return;
+    if (event === "PostModelRequest" && status === "error" && prev?.status === "error" && sameTurn) return;
+    if (event === "Stop" && turnId && prev?.completedTurnId === turnId) return;
+    if (agent === "antigravity" && TURN_END_EVENTS.has(event) && prev?.status === status) return;
+    if (event === "Interrupt" || status === "error") this.#finishWorkers(id, now);
+
     const cwd = typeof payload.cwd === "string" ? payload.cwd : "";
-    const prev = this.sessions.get(id);
-    const prompt = event === "UserPromptSubmit" && typeof payload.prompt === "string" ? payload.prompt : null;
+    const startsWork = event === "UserPromptSubmit" ||
+      (agent === "antigravity" && event === "PreInvocation" && (!prev || TERMINAL_STATUSES.has(prev.status)));
+    const prompt = startsWork && typeof payload.prompt === "string" ? payload.prompt : null;
     const bundleId = env.bundleId || prev?.open?.bundleId || "";
     const inferredWinApp =
       env.winApp ||
@@ -230,30 +319,48 @@ class HookSource extends EventEmitter {
       TERM_PROGRAM_TO_WIN_APP[String(env.termProgram || "").toLowerCase()] ||
       prev?.open?.winApp ||
       "";
-    const open = bundleId
-      ? { kind: "app", bundleId }
-      : inferredWinApp
-        ? { kind: "win-app", winApp: inferredWinApp }
-        : { kind: "none" };
+    const desktopCodex = agent === "codex" && (
+      env.codexOriginator === "Codex Desktop" ||
+      env.bundleId === CODEX_DESKTOP_BUNDLE_ID ||
+      (!env.codexOriginator && !env.bundleId && !env.termProgram && !env.winApp && !env.wtSession && prev?.host === "Codex")
+    );
+    let open = bundleId ? { kind: "app", bundleId } : inferredWinApp ? { kind: "win-app", winApp: inferredWinApp } : { kind: "none" };
+    if (desktopCodex) {
+      open = CODEX_THREAD_ID.test(sessionId)
+        ? { kind: "url", url: `codex://threads/${sessionId}` }
+        : { kind: "app", bundleId: CODEX_DESKTOP_BUNDLE_ID };
+    }
+    const desktopAntigravity = agent === "antigravity" && (!payload.cli || !bundleId);
+    if (desktopAntigravity) open = { kind: "app", bundleId: ANTIGRAVITY_BUNDLE_ID };
+    const completedTurnId = event === "Stop" ? turnId : null;
+    const finished = status === "ready" || status === "error";
+    const waiting = status === "waiting";
+    const elicitation = event === "Elicitation" || ELICITATION_NOTICES.has(payload.notification_type);
+    const waitKind = elicitation ? "elicitation" : payload.notification_type === "agent_needs_input" ? "agent" : "tool";
+    const wait = waiting ? { kind: waitKind, id: elicitation ? inputRequestId(payload) : toolId } : null;
     const session = {
       id,
       source: agent,
       agent,
-      title: prompt ? prompt.replace(/\s+/g, " ").slice(0, 90) : (prev?.title ?? `${agent === "codex" ? "Codex" : "Claude"} session`),
-      project: (cwd ? base(cwd) : "") || prev?.project || "",
+      title: prompt ? prompt.replace(/\s+/g, " ").slice(0, 90) : (prev?.title ?? `${AGENT_LABELS[agent]} session`),
+      project: base(cwd) || prev?.project || "",
       cwd: cwd || prev?.cwd || null,
-      status: status ?? prev?.status ?? "idle",
-      detail: detail ?? prev?.detail ?? null,
-      startedAt: prev?.startedAt ?? now,
+      status,
+      detail,
+      turnId: turnId ?? (event === "UserPromptSubmit" ? null : prev?.turnId ?? null),
+      toolId: event === "PreToolUse" || event === "PermissionRequest" ? toolId : null,
+      wait,
+      startedAt: startsWork ? now : prev?.startedAt ?? now,
       updatedAt: now,
-      finishedAt: status === "ready" ? now : null,
+      finishedAt: finished ? now : null,
       subagent: false,
       parentId: null,
-      reviewKey: status === "ready" ? `${id}:${now}` : prev?.reviewKey ?? null,
-      host: TERMINAL_NAMES[bundleId] || WIN_TERMINAL_NAMES[inferredWinApp] || env.termProgram || "Terminal",
+      reviewKey: finished ? `${id}:${completedTurnId ?? now}` : null,
+      completedTurnId,
+      codexThreadId: desktopCodex && CODEX_THREAD_ID.test(sessionId) ? sessionId : null,
+      host: desktopCodex || desktopAntigravity ? AGENT_LABELS[agent] : TERMINAL_NAMES[bundleId] || WIN_TERMINAL_NAMES[inferredWinApp] || env.termProgram || "Terminal",
       open,
     };
-    if (prompt || status === "working") session.reviewKey = null;
     this.sessions.set(id, session);
     this.emit("change");
   }
@@ -267,6 +374,27 @@ class HookSource extends EventEmitter {
     return d && Date.now() - d.at < 10 * 60_000 ? d : null;
   }
 
+  subagents(parentId) {
+    return [...(this.children.get(parentId) ?? [])].filter(([, worker]) => worker.active).map(([id]) => id);
+  }
+
+  #recordWorker(parentId, workerId, event, turnId, now) {
+    const workers = this.children.get(parentId) ?? new Map();
+    const prev = workers.get(workerId);
+    const active = event === "SubagentStart";
+    if (active && prev && !prev.started && turnId === prev.turnId) return; // stop arrived first
+    workers.set(workerId, { active, started: active || Boolean(prev?.started), turnId, at: now });
+    this.children.set(parentId, workers);
+    if (active !== Boolean(prev?.active)) this.emit("change");
+  }
+
+  #finishWorkers(parentId, now) {
+    for (const worker of this.children.get(parentId)?.values() ?? []) {
+      worker.active = false;
+      worker.at = now;
+    }
+  }
+
   #sweep() {
     const cutoff = Date.now() - STALE_MS;
     let changed = false;
@@ -277,6 +405,14 @@ class HookSource extends EventEmitter {
       }
     }
     for (const [id, d] of this.t3Details) if (d.at < cutoff) this.t3Details.delete(id);
+    for (const [parentId, workers] of this.children) {
+      for (const [workerId, worker] of workers) {
+        if (worker.at >= cutoff) continue;
+        workers.delete(workerId);
+        changed ||= worker.active;
+      }
+      if (!workers.size) this.children.delete(parentId);
+    }
     if (changed) this.emit("change");
   }
 }
@@ -295,4 +431,4 @@ function defaultIsT3Hosted(env, { t3Home = process.env.T3CODE_HOME || path.join(
   return codexNorm === homeNorm || codexNorm.startsWith(`${homeNorm}/`);
 }
 
-module.exports = { HookSource, statusFor, defaultIsT3Hosted, toolDetail };
+module.exports = { HookSource, CODEX_THREAD_ID, statusFor, defaultIsT3Hosted, toolDetail };

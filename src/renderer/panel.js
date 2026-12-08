@@ -7,8 +7,9 @@ const $ = (id) => document.getElementById(id);
 
 let state = null;
 let tab = "agents";
-let selectedUid = null;
 let bannerDismissed = new Set();
+let catchingEncounter = false;
+let encounterError = null;
 
 function equippedPet() {
   return state.game.pets.find((p) => p.uid === state.game.equippedUid) ?? null;
@@ -41,21 +42,43 @@ function renderHeader() {
   $("encounter-text").title = `One wild Pokémon every ${fmtTokens(g.encounterEvery)} tokens`;
 }
 
-function renderEncounterChoice(banner) {
+async function catchEncounter(id, speciesId) {
+  if (catchingEncounter) return;
+  catchingEncounter = true;
+  encounterError = null;
+  renderEncounterBanner();
+  try {
+    await api.chooseEncounter(id, speciesId);
+  } catch {
+    encounterError = id;
+  } finally {
+    catchingEncounter = false;
+    renderEncounterBanner();
+  }
+}
+
+function renderEncounterBanner() {
+  const banner = $("encounter-banner");
   const pending = state.game.pendingEncounters[0];
-  if (!pending) return false;
-  banner.classList.remove("hidden");
+  banner.classList.toggle("hidden", !pending);
+  if (!pending) return;
+  const { id, options } = pending;
+  const single = options.length === 1;
   banner.replaceChildren(
-    el("p", {}, `${pending.options.length} wild Pokémon appeared! Catch one:`),
-    el(
+    el("p", {}, single ? "Wild Pokémon is waiting" : `${options.length} wild Pokémon appeared! Catch one:`),
+    single ? el("button", {
+      class: "btn primary",
+      disabled: catchingEncounter,
+      onclick: () => catchEncounter(id, options[0].speciesId),
+    }, "Catch") : el(
       "div",
       { class: "wild-choices" },
-      pending.options.map((o) => {
+      options.map((o) => {
         const img = el("img", { alt: "", draggable: "false", class: "sprite-px" });
         setSprite(img, o.speciesId, { animated: false, shiny: o.shiny });
         return el(
           "button",
-          { class: "wild", onclick: () => api.chooseEncounter(pending.id, o.speciesId) },
+          { class: "wild", disabled: catchingEncounter, onclick: () => catchEncounter(id, o.speciesId) },
           o.shiny ? el("span", { class: "shiny" }, "✨") : null,
           img,
           el("span", { class: "n" }, o.name),
@@ -63,14 +86,13 @@ function renderEncounterChoice(banner) {
         );
       }),
     ),
+    ...(encounterError === id ? [el("small", { role: "alert", class: "more-pending" }, "Couldn’t start the catch. Try again.")] : []),
     ...(state.game.pendingEncounters.length > 1 ? [el("small", { class: "more-pending" }, `${state.game.pendingEncounters.length - 1} more waiting`)] : []),
   );
-  return true;
 }
 
-function renderBanner() {
+function renderEvolutionBanner() {
   const banner = $("evolve-banner");
-  if (renderEncounterChoice(banner)) return;
   const pet = state.game.pets.find((p) => p.awaitingChoice && !p.everstone && !bannerDismissed.has(p.uid));
   if (!pet) {
     banner.classList.add("hidden");
@@ -83,59 +105,68 @@ function renderBanner() {
       "div",
       { class: "choices" },
       pet.options.map((o) => el("button", { class: "btn primary", onclick: () => api.evolve(pet.uid, o.id) }, o.name)),
-      el("button", { class: "btn", onclick: () => (bannerDismissed.add(pet.uid), renderBanner()) }, "Not now"),
+      el("button", { class: "btn", onclick: () => (bannerDismissed.add(pet.uid), renderEvolutionBanner()) }, "Not now"),
     ),
   );
 }
 
 // ---------- agents ----------
 
-function sessionRow(s, isChild) {
-  const st = STATUS[s.status] ?? STATUS.idle;
-  const a = agentInfo(s.agent);
-  const host = s.source === "t3" ? "T3" : s.host || "Terminal";
-  const finished = s.status === "ready" || s.status === "error";
+function buildSessionRow(id) {
+  const open = () => api.openSession(id).catch(() => {}); // the error is in state
   return el(
     "div",
     {
-      class: `session${isChild ? " sub-agent" : ""}`,
+      class: "session",
       role: "button",
       tabindex: "0",
-      dataset: { status: s.status },
-      style: `--dot:${st.color}`,
-      title: s.open?.kind === "url" ? "Open this thread in T3 Code" : `Open ${host}`,
-      onclick: () => api.openSession(s.id),
-      onkeydown: (e) => e.key === "Enter" && api.openSession(s.id),
+      dataset: { key: `session:${id}` },
+      onclick: open,
+      onkeydown: (e) => e.target === e.currentTarget && e.key === "Enter" && open(),
     },
     el("span", { class: "status-dot" }),
     el(
       "div",
       { class: "body" },
-      el("div", { class: "title" }, s.title),
+      el("div", { class: "title" }),
       el(
         "div",
         { class: "sub" },
-        el("span", { class: "agent-tag", style: `background:${a.color}` }, a.label),
-        el("span", {}, [host, s.project].filter(Boolean).join(" · ")),
-        s.subagent ? el("span", {}, "· subagent") : null,
+        el("span", { class: "agent-tag" }),
+        el("span", { class: "host" }),
+        el("span", { class: "worker-label" }, "· subagent"),
       ),
-      s.detail ? el("div", { class: "detail" }, s.detail) : null,
+      el("div", { class: "detail" }),
     ),
-    el("span", { class: "when" }, ago(s.status === "working" ? s.startedAt : s.updatedAt)),
-    finished
-      ? el(
-          "button",
-          {
-            class: "dismiss",
-            onclick: (e) => {
-              e.stopPropagation();
-              api.dismissSession(s.id);
-            },
-          },
-          "Dismiss",
-        )
-      : null,
+    el("span", { class: "when" }),
+    el("button", {
+      class: "dismiss",
+      onclick: (e) => {
+        e.stopPropagation();
+        api.dismissSession(id);
+      },
+    }, "Dismiss"),
   );
+}
+
+function updateSessionRow(row, s, isChild) {
+  const host = s.source === "t3" ? "T3" : s.host || "Terminal";
+  row.classList.toggle("sub-agent", isChild);
+  row.dataset.status = s.status;
+  row.style.setProperty("--dot", (STATUS[s.status] ?? STATUS.idle).color);
+  row.title = s.open?.kind === "url" ? `Open this thread in ${s.source === "t3" ? "T3 Code" : host}` : `Open ${host}`;
+  row.querySelector(".title").textContent = s.title ?? "";
+  const agent = agentInfo(s.agent);
+  const tag = row.querySelector(".agent-tag");
+  tag.style.background = agent.color;
+  tag.textContent = agent.label;
+  row.querySelector(".host").textContent = [host, s.project].filter(Boolean).join(" · ");
+  row.querySelector(".worker-label").hidden = !s.subagent;
+  const detail = row.querySelector(".detail");
+  detail.classList.toggle("hidden", !s.detail);
+  detail.textContent = s.detail ?? "";
+  row.querySelector(".when").textContent = ago(s.status === "working" ? s.startedAt : s.updatedAt);
+  row.querySelector(".dismiss").classList.toggle("hidden", s.status !== "ready" && s.status !== "error");
 }
 
 function renderAgents() {
@@ -147,21 +178,14 @@ function renderAgents() {
   badge.textContent = active ? String(active) : "";
   badge.classList.toggle("alert", counts.waiting > 0);
 
-  if (sessions.length === 0) {
-    root.replaceChildren(
-      el(
-        "div",
-        { class: "empty" },
-        el("b", {}, "All quiet"),
-        "Start an agent in T3 Code, Claude Code or Codex and it shows up here. Click a row to jump to it.",
-      ),
-    );
-    return;
-  }
-  const ids = new Set(sessions.map((s) => s.id));
+  const current = new Map(Array.from(root.children, (node) => [node.dataset.key, node]));
+  const focused = root.contains(document.activeElement) ? document.activeElement : null;
+  const focusedRow = focused?.closest(".session");
+  const focusedIndex = focusedRow ? Array.from(root.querySelectorAll(".session")).indexOf(focusedRow) : -1;
+  const byId = new Map(sessions.map((s) => [s.id, s]));
   const children = new Map();
   for (const s of sessions) {
-    if (s.parentId && ids.has(s.parentId)) {
+    if (s.parentId && byId.has(s.parentId)) {
       if (!children.has(s.parentId)) children.set(s.parentId, []);
       children.get(s.parentId).push(s);
     }
@@ -174,39 +198,152 @@ function renderAgents() {
   ];
   const groupOf = (s) => (s.status === "ready" || s.status === "error" ? "finished" : s.status);
   const nodes = [];
+  const addRow = (s, isChild) => {
+    const row = current.get(`session:${s.id}`) ?? buildSessionRow(s.id);
+    updateSessionRow(row, s, isChild);
+    nodes.push(row);
+  };
   for (const [key, label] of groups) {
-    const rows = sessions.filter((s) => groupOf(s) === key && !(s.parentId && ids.has(s.parentId) && groupOf(sessions.find((p) => p.id === s.parentId)) === key));
+    const rows = sessions.filter((s) => groupOf(s) === key && !(s.parentId && byId.has(s.parentId) && groupOf(byId.get(s.parentId)) === key));
     if (!rows.length) continue;
-    nodes.push(
-      el(
-        "div",
-        { class: "group-title" },
-        el("span", {}, `${label} · ${rows.length}`),
-        key === "finished" ? el("button", { onclick: () => api.clearFinished() }, "Clear all") : null,
-      ),
+    const group = current.get(`group:${key}`) ?? el(
+      "div",
+      { class: "group-title", dataset: { key: `group:${key}` } },
+      el("span"),
+      key === "finished" ? el("button", { onclick: () => api.clearFinished() }, "Clear all") : null,
     );
+    group.firstElementChild.textContent = `${label} · ${rows.length}`;
+    nodes.push(group);
     for (const s of rows) {
-      nodes.push(sessionRow(s, false));
-      for (const c of children.get(s.id) ?? []) if (groupOf(c) === key) nodes.push(sessionRow(c, true));
+      addRow(s, false);
+      for (const c of children.get(s.id) ?? []) if (groupOf(c) === key) addRow(c, true);
     }
   }
-  root.replaceChildren(...nodes);
+  if (sessions.length === 0) {
+    nodes.push(current.get("empty") ?? el(
+      "div",
+      { class: "empty", dataset: { key: "empty" } },
+      el("b", {}, "All quiet"),
+      "Start an agent in T3 Code, Claude Code or Codex and it shows up here. Click a row to jump to it.",
+    ));
+  }
+
+  const keep = new Set(nodes);
+  for (const node of current.values()) if (!keep.has(node)) node.remove();
+  let next = root.firstElementChild;
+  for (const node of nodes) {
+    // State-preserving moves keep focused controls attached when their rows reorder.
+    if (!node.parentNode) root.insertBefore(node, next);
+    else if (node !== next) root.moveBefore(node, next);
+    next = node.nextElementSibling;
+  }
+
+  if (!focused || (root.contains(focused) && !focused.classList.contains("hidden"))) return;
+  const remaining = root.querySelectorAll(".session");
+  const neighbor = remaining[Math.min(focusedIndex, remaining.length - 1)];
+  const fallback = keep.has(focusedRow) ? focusedRow : neighbor ?? document.querySelector('[data-tab="agents"]');
+  fallback.focus();
 }
 
 // ---------- party ----------
 
-function monCard(p, { onclick, selected, equipped }) {
-  const img = el("img", { alt: "", draggable: "false", class: "sprite-px" });
+let selectedUid = null;
+let favoritesOnly = false;
+let partyGridKey = null;
+let partyDetailKey = null;
+let partyPerksKey = null;
+const savingFavorites = new Set();
+const normalizePartyName = (name) => (name ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+function partyError(message) {
+  const error = $("party-error");
+  error.textContent = message;
+  error.classList.toggle("hidden", !message);
+}
+
+async function saveFavorite(p, button) {
+  if (savingFavorites.has(p.uid)) return;
+  savingFavorites.add(p.uid);
+  button.setAttribute("aria-busy", "true");
+  partyError("");
+  const favorite = !p.favorite;
+  try {
+    await api.updatePet(p.uid, { favorite });
+    // The save has succeeded. Reflect it immediately while the next state broadcast arrives.
+    const current = state.game.pets.find((pet) => pet.uid === p.uid);
+    if (current) current.favorite = favorite;
+  } catch {
+    partyError("Couldn’t save favorite. Try again.");
+  } finally {
+    savingFavorites.delete(p.uid);
+    button.removeAttribute("aria-busy");
+    if (tab === "party") renderParty();
+  }
+}
+
+function partyHeartIcon() {
+  return $("party-heart-icon").content.cloneNode(true);
+}
+
+function monCard(p, { selected, equipped }) {
+  const img = el("img", { alt: "", draggable: "false", class: "sprite-px", loading: "lazy" });
   setSprite(img, p.formId, { animated: false, shiny: p.shiny });
-  return el(
+  const card = el(
     "button",
-    { class: `mon${selected ? " selected" : ""}`, onclick },
+    {
+      type: "button",
+      class: "mon",
+      "aria-pressed": String(selected),
+      dataset: { uid: p.uid, action: "select" },
+      onclick: () => {
+        selectedUid = p.uid;
+        renderParty();
+      },
+    },
     equipped ? el("span", { class: "flag" }, "Out") : null,
-    p.shiny ? el("span", { class: "shiny", title: "Shiny" }, "✨") : null,
     img,
     el("span", { class: "n" }, p.name),
-    el("span", { class: "l" }, `Lv ${p.level}`),
+    el("span", { class: "l" }, `Lv ${p.level}`, p.shiny ? el("span", { title: "Shiny", "aria-label": "Shiny" }, " ✨") : null),
   );
+  const favorite = el(
+    "button",
+    {
+      type: "button",
+      class: "party-heart",
+      "aria-label": `Favorite ${p.name}`,
+      "aria-pressed": String(p.favorite),
+      "aria-busy": savingFavorites.has(p.uid) ? "true" : null,
+      title: p.favorite ? "Remove from favorites" : "Add to favorites",
+      dataset: { uid: p.uid, action: "favorite" },
+      onclick: () => saveFavorite(p, favorite),
+    },
+    partyHeartIcon(),
+  );
+  return el("li", { class: "party-card" }, card, favorite);
+}
+
+function partyButton(uid, action) {
+  return $("party-grid").querySelector(`[data-uid="${CSS.escape(uid)}"][data-action="${action}"]`);
+}
+
+function renderPartyGrid(pets, selected, equippedUid) {
+  const key = JSON.stringify([selected?.uid, equippedUid, pets.map((p) => [
+    p.uid, p.name, p.level, p.formId, p.shiny, p.favorite, savingFavorites.has(p.uid),
+  ])]);
+  if (key === partyGridKey) return;
+  partyGridKey = key;
+
+  const collection = $("party-collection");
+  const grid = $("party-grid");
+  const scrollTop = collection.scrollTop;
+  const active = document.activeElement;
+  const focused = grid.contains(active) ? active.dataset : null;
+  grid.replaceChildren(...pets.map((p) => monCard(p, { selected: p.uid === selected?.uid, equipped: p.uid === equippedUid })));
+  collection.scrollTop = scrollTop;
+  if (focused) {
+    const button = partyButton(focused.uid, focused.action) ?? $("party-favorites");
+    button.focus({ preventScroll: true });
+  }
 }
 
 function evolutionLine(p) {
@@ -230,35 +367,16 @@ function starHint(p) {
   return parts.join(", ");
 }
 
-function renderParty() {
-  const root = $("tab-party");
-  if (root.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
-  const g = state.game;
-  if (!g.pets.length) {
-    root.replaceChildren(el("div", { class: "empty" }, el("b", {}, "No Pokémon yet"), "Pick a starter to begin."));
-    return;
-  }
-  if (!g.pets.some((p) => p.uid === selectedUid)) selectedUid = g.equippedUid;
-  const sorted = [...g.pets].sort((a, b) => (b.uid === g.equippedUid) - (a.uid === g.equippedUid) || b.level - a.level);
-  const grid = el(
-    "div",
-    { class: "party-grid" },
-    sorted.map((p) =>
-      monCard(p, {
-        selected: p.uid === selectedUid,
-        equipped: p.uid === g.equippedUid,
-        onclick: () => {
-          selectedUid = p.uid;
-          renderParty();
-        },
-      }),
-    ),
-  );
-  const p = g.pets.find((x) => x.uid === selectedUid);
-  const nick = el("input", { type: "text", value: p.nickname ?? "", placeholder: p.species, maxlength: "24", style: "flex:1" });
-  const saveNick = () => api.updatePet(p.uid, { nickname: nick.value });
-  nick.addEventListener("keydown", (e) => e.key === "Enter" && (saveNick(), nick.blur()));
-  nick.addEventListener("blur", saveNick);
+function renderPartyDetail(p) {
+  const nick = el("input", { id: "party-nickname", type: "text", value: p.nickname ?? "", placeholder: p.species, maxlength: "24" });
+  nick.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) nick.blur();
+  });
+  nick.addEventListener("blur", () => {
+    if (nick.value.trim() !== (p.nickname ?? "")) {
+      api.updatePet(p.uid, { nickname: nick.value });
+    }
+  });
   const everstone = el("input", { type: "checkbox", class: "switch", checked: p.everstone });
   everstone.addEventListener("change", () => api.updatePet(p.uid, { everstone: everstone.checked }));
 
@@ -277,7 +395,7 @@ function renderParty() {
       el("span", { class: "label" }, "Trainer stars", el("small", {}, starHint(p))),
       el("span", { class: "pet-stars", title: `${p.stars} of 5` }, "★".repeat(p.stars) + "☆".repeat(5 - p.stars)),
     ),
-    el("div", { class: "field" }, el("span", { class: "label" }, "Nickname"), nick),
+    el("div", { class: "field" }, el("label", { class: "label", for: "party-nickname" }, "Nickname"), nick),
     p.forms.length > 1
       ? el(
           "div",
@@ -300,155 +418,569 @@ function renderParty() {
       el("span", { class: "label" }, "Everstone", el("small", {}, "Keeps it from evolving")),
       everstone,
     ),
-    el(
-      "div",
-      { class: "actions" },
-      p.uid === g.equippedUid
-        ? el("button", { class: "btn", disabled: true }, "On your desktop")
-        : el("button", { class: "btn primary", onclick: () => api.equip(p.uid) }, "Put on desktop"),
-      ...(p.awaitingChoice && !p.everstone ? p.options.map((o) => el("button", { class: "btn primary", onclick: () => api.evolve(p.uid, o.id) }, `Evolve → ${o.name}`)) : []),
-    ),
+    p.awaitingChoice && !p.everstone
+      ? el("div", { class: "actions" }, p.options.map((o) => el("button", { class: "btn primary", onclick: () => api.evolve(p.uid, o.id) }, `Evolve → ${o.name}`)))
+      : null,
   );
-  root.replaceChildren(
-    grid,
-    detail,
-    el(
-      "div",
-      { class: "perks" },
-      el("div", { class: "perks-title" }, `★ ${g.stars} Trainer stars`, el("small", {}, "Each Pokémon: Lv 10, 20, 30 and +2 for a final evolution (5 max)")),
-      g.perks.list.map((k) => el("div", { class: `perk${k.unlocked ? " on" : ""}` }, el("b", {}, `★ ${k.stars}`), el("span", {}, k.label))),
-    ),
-    el("div", { class: "dex-line" }, `Pokédex ${g.dexCaught} / ${g.dexTotal} · ${fmtTokens(g.lifetimeTokens)} tokens since you started · Only the pet on your desktop earns XP`),
+  $("party-detail").replaceChildren(detail);
+}
+
+function renderPartySummary(p, equippedUid) {
+  $("party-summary").classList.toggle("hidden", !p);
+  const details = $("party-details");
+  details.classList.toggle("hidden", !p);
+  if (!p) return;
+
+  const sprite = $("party-summary-sprite");
+  const opts = { animated: false, shiny: p.shiny };
+  if (sprite.dataset.want !== `${p.formId}:${JSON.stringify(opts)}`) setSprite(sprite, p.formId, opts);
+  $("party-summary-name").textContent = p.name;
+  $("party-summary-meta").textContent = `${p.nickname ? `${p.species} · ` : ""}Lv ${p.level}`;
+
+  const equip = $("party-equip");
+  const onDesktop = p.uid === equippedUid;
+  const shouldRestoreFocus = onDesktop && document.activeElement === equip;
+  equip.dataset.uid = p.uid;
+  equip.disabled = onDesktop;
+  equip.classList.toggle("primary", !onDesktop);
+  equip.textContent = onDesktop ? "On your desktop" : "Put on desktop";
+  if (shouldRestoreFocus) partyButton(p.uid, "select")?.focus({ preventScroll: true });
+
+  // Leave an in-progress nickname edit intact when usage or sessions update.
+  if (!details.open || (document.activeElement?.id === "party-nickname" && details.dataset.uid === p.uid)) return;
+  const key = JSON.stringify(p);
+  if (key === partyDetailKey) return;
+  partyDetailKey = key;
+  details.dataset.uid = p.uid;
+  renderPartyDetail(p);
+}
+
+function renderPartyProgress(g) {
+  $("party-dex").textContent = `Pokédex ${g.dexCaught} / ${g.dexTotal} · ${fmtTokens(g.lifetimeTokens)} tokens since you started · Only the pet on your desktop earns XP`;
+  const key = JSON.stringify([g.stars, g.perks.list]);
+  if (key === partyPerksKey) return;
+  partyPerksKey = key;
+  $("party-perks").replaceChildren(
+    el("div", { class: "perks-title" }, `★ ${g.stars} Trainer stars`, el("small", {}, "Each Pokémon: Lv 10, 20, 30 and +2 for a final evolution (5 max)")),
+    ...g.perks.list.map((k) => el("div", { class: `perk${k.unlocked ? " on" : ""}` }, el("b", {}, `★ ${k.stars}`), el("span", {}, k.label))),
   );
 }
+
+function renderParty() {
+  const g = state.game;
+  const hasPets = g.pets.length > 0;
+  $("party-start").classList.toggle("hidden", hasPets);
+  $("party-content").classList.toggle("hidden", !hasPets);
+  if (!hasPets) return;
+
+  const query = $("party-query");
+  const term = normalizePartyName(query.value.trim());
+  const favoriteCount = g.pets.filter((p) => p.favorite).length;
+  $("party-clear").classList.toggle("hidden", !query.value);
+  $("party-all").setAttribute("aria-pressed", String(!favoritesOnly));
+  $("party-favorites").setAttribute("aria-pressed", String(favoritesOnly));
+  $("party-all-count").textContent = g.pets.length;
+  $("party-favorite-count").textContent = favoriteCount;
+
+  const visible = g.pets
+    .filter((p) => (!favoritesOnly || p.favorite) && (!term || [p.species, p.nickname].some((name) => normalizePartyName(name).includes(term))))
+    .sort((a, b) => (b.uid === g.equippedUid) - (a.uid === g.equippedUid) || b.level - a.level);
+  const matches = term ? `${visible.length} ${visible.length === 1 ? "match" : "matches"}` : "";
+  const results = $("party-results");
+  if (results.textContent !== matches) results.textContent = matches;
+
+  if (!g.pets.some((p) => p.uid === selectedUid)) selectedUid = g.equippedUid;
+  const selected = visible.find((p) => p.uid === selectedUid) ?? visible[0];
+  const noFavorites = favoritesOnly && favoriteCount === 0;
+  $("party-empty").classList.toggle("hidden", Boolean(selected));
+  if (!selected) {
+    $("party-empty-title").textContent = noFavorites ? "No favorites yet" : "No Pokémon found";
+    $("party-empty-help").textContent = noFavorites
+      ? "Tap a heart in All to save a favorite."
+      : (favoritesOnly ? "Try another name or search in All." : "Try a different species or nickname.");
+  }
+  renderPartyGrid(visible, selected, g.equippedUid);
+  renderPartySummary(selected, g.equippedUid);
+  renderPartyProgress(g);
+}
+
+function updatePartyResults() {
+  renderParty();
+  $("party-collection").scrollTop = 0;
+}
+
+const partyQuery = $("party-query");
+function clearPartyQuery() {
+  partyQuery.value = "";
+  partyQuery.focus();
+  updatePartyResults();
+}
+
+partyQuery.addEventListener("input", updatePartyResults);
+partyQuery.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && partyQuery.value && !event.isComposing) {
+    event.preventDefault();
+    event.stopPropagation();
+    clearPartyQuery();
+  }
+});
+$("party-clear").addEventListener("click", clearPartyQuery);
+$("party-all").addEventListener("click", () => {
+  favoritesOnly = false;
+  updatePartyResults();
+});
+$("party-favorites").prepend(partyHeartIcon());
+$("party-favorites").addEventListener("click", () => {
+  favoritesOnly = true;
+  updatePartyResults();
+});
+$("party-details").addEventListener("toggle", () => {
+  if (tab === "party" && $("party-details").open) renderParty();
+});
+$("party-equip").addEventListener("click", async (event) => {
+  const uid = event.currentTarget.dataset.uid;
+  partyError("");
+  try {
+    await api.equip(uid);
+    selectedUid = uid;
+    $("party-collection").scrollTop = 0;
+  } catch {
+    partyError("Couldn’t put this Pokémon on your desktop. Try again.");
+  }
+});
 
 // ---------- settings ----------
 
-function seg(value, options, onchange) {
+let advancedOpen = false; // the tab is rebuilt on every state push
+
+// `data-key` lets renderSettings put keyboard focus back on the same control after a rebuild.
+function seg(name, value, options, onchange) {
   return el(
     "div",
-    { class: "seg" },
-    options.map(([v, label]) => el("button", { class: v === value ? "on" : "", onclick: () => onchange(v) }, label)),
+    { class: "seg", role: "group", "aria-label": name },
+    options.map(([v, label, attrs]) =>
+      el("button", { type: "button", class: v === value ? "on" : "", "aria-pressed": String(v === value), "data-key": `${name}:${v}`, onclick: () => onchange(v), ...attrs }, label),
+    ),
   );
 }
 
-function toggle(checked, onchange) {
-  const input = el("input", { type: "checkbox", class: "switch", checked });
-  input.addEventListener("change", () => onchange(input.checked));
+// A busy switch stays focusable (a disabled one would drop keyboard focus on the next render)
+// and ignores changes until the work is done.
+function toggle(name, checked, onchange, key = name, busy = false) {
+  const input = el("input", { type: "checkbox", class: "switch", checked, "aria-label": name, "aria-disabled": busy ? "true" : null, "data-key": key });
+  input.addEventListener("change", () => (busy ? (input.checked = !input.checked) : onchange(input.checked)));
   return input;
 }
 
-function numberField(value, { min, step, scale = 1, onchange }) {
-  const input = el("input", { type: "number", value: String(value / scale), min: String(min), step: String(step), style: "width:84px;text-align:right" });
+function numberField(name, value, { min, max, step, scale = 1, unit, className, onchange }) {
+  const input = el("input", { type: "number", class: className ? `num ${className}` : "num", value: String(value / scale), min: String(min), max: max == null ? null : String(max), step: String(step), "aria-label": unit ? `${name} (${unit})` : name, "data-key": name });
+  // Out-of-range values are clamped, and the field shows what was saved.
   const commit = () => {
     const n = Number(input.value);
-    if (Number.isFinite(n) && n >= min) onchange(n * scale);
+    if (!Number.isFinite(n * scale) || input.value === "") return void (input.value = String(value / scale));
+    const v = Math.min(max ?? Infinity, Math.max(min, n));
+    input.value = String(v);
+    onchange(v * scale);
   };
   input.addEventListener("change", commit);
   input.addEventListener("keydown", (e) => e.key === "Enter" && input.blur());
-  return input;
+  return unit ? el("span", { class: "num-unit" }, input, unit) : input;
 }
 
-function field(label, hint, control) {
-  return el("div", { class: "field" }, el("span", { class: "label" }, label, hint ? el("small", {}, hint) : null), control);
+// A hint string is quiet text; pass an element (or several) for warnings and links.
+function field(label, hint, control, attrs) {
+  return el("div", { class: "field", ...attrs }, el("span", { class: "label" }, label, typeof hint === "string" ? el("small", {}, hint) : hint), control);
 }
+
+const warn = (text, attrs) => el("small", { class: "warn", ...attrs }, text);
+
+// ---------- shortcuts ----------
+
+let recording = null; // { id, el, timer } while a shortcut is being recorded
+const RECORD_TIMEOUT_MS = 14_000; // the main process restores shortcuts after 15 s regardless
+
+function stopRecording() {
+  if (!recording) return;
+  document.removeEventListener("keydown", onRecordKey, true);
+  clearTimeout(recording.timer);
+  recording = null;
+  api.recordShortcut(false).catch(() => {});
+}
+
+function startRecording(id, button) {
+  stopRecording();
+  recording = {
+    id,
+    el: button,
+    timer: setTimeout(() => {
+      stopRecording();
+      render();
+    }, RECORD_TIMEOUT_MS),
+  };
+  button.classList.add("recording");
+  button.textContent = "Type shortcut…";
+  button.setAttribute("aria-label", "Recording. Type the new shortcut, or press Escape to cancel.");
+  document.addEventListener("keydown", onRecordKey, true);
+  api.recordShortcut(true).catch(() => {});
+}
+
+function onRecordKey(e) {
+  if (!recording) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (["Control", "Alt", "Shift", "Meta", "CapsLock", "Fn"].includes(e.key)) return; // wait for the key
+  const { id } = recording;
+  if (e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    stopRecording();
+    render();
+    return;
+  }
+  const keys = { code: e.code, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey };
+  document.removeEventListener("keydown", onRecordKey, true);
+  clearTimeout(recording.timer);
+  recording = null;
+  api
+    .setShortcut(id, { keys })
+    .then(() => (shortcutErrors[id] = null))
+    .catch((err) => (shortcutErrors[id] = err.message))
+    .finally(() => {
+      api.recordShortcut(false).catch(() => {});
+      render();
+    });
+}
+
+const shortcutErrors = {};
+
+function shortcutHint(sc) {
+  if (shortcutErrors[sc.id]) return warn(shortcutErrors[sc.id]);
+  if (sc.state === "unavailable") return el("small", {}, sc.needs === "appshots" ? "Turn on Appshots first" : "Not available");
+  if (!sc.enabled) return null;
+  if (sc.state === "failed") return warn(sc.error ?? "Couldn't register");
+  if (sc.conflicts.length) {
+    const who = sc.conflicts.join(", ");
+    const other = sc.fallbackDisplay ? `Try ${sc.fallbackDisplay} if both respond.` : "Pick another if both respond.";
+    return warn(`${who[0].toUpperCase()}${who.slice(1)} may also use ${sc.display}. ${other}`);
+  }
+  if (sc.isDefault) return null;
+  const reset = el("a", { href: "#", class: "link", "data-key": `shortcut:${sc.id}:reset` }, `Reset to ${sc.defaultDisplay}`);
+  reset.addEventListener("click", (e) => {
+    e.preventDefault();
+    shortcutErrors[sc.id] = null;
+    api.setShortcut(sc.id, { reset: true }).catch(() => {});
+  });
+  return el("small", {}, reset);
+}
+
+function shortcutRow(sc) {
+  const cap = el("button", { class: "keycap", title: "Click, then press a new shortcut", "aria-label": `${sc.label} shortcut: ${sc.display}`, "data-key": `shortcut:${sc.id}:key` }, sc.display);
+  cap.addEventListener("click", () => startRecording(sc.id, cap));
+  const onOff = toggle(
+    `${sc.label} shortcut`,
+    sc.enabled,
+    (v) => {
+      shortcutErrors[sc.id] = null;
+      api.setShortcut(sc.id, { enabled: v }).catch(() => {});
+    },
+    `shortcut:${sc.id}:on`,
+  );
+  return el("div", { class: "field" }, el("span", { class: "label" }, sc.label, shortcutHint(sc)), el("div", { class: "shortcut-controls" }, cap, onOff));
+}
+
+// ---------- Appshots ----------
+
+let appshotsBusy = false; // while macOS may be showing a permission prompt
+let appshotsError = null;
+
+function appshotsAction(patch) {
+  if (appshotsBusy) return;
+  appshotsBusy = true;
+  appshotsError = null;
+  render();
+  api
+    .setAppshots(patch)
+    .catch((err) => (appshotsError = err.message))
+    .finally(() => {
+      appshotsBusy = false;
+      render();
+    });
+}
+
+const WATCH_ERRORS = {
+  "input-monitoring": "Command+Command needs Input Monitoring. Allow it below, then quit and reopen the app.",
+  stopped: "Command+Command stopped working. Turn it off and on again.",
+  failed: "Couldn't watch for Command+Command.",
+  missing: "Appshots aren't available in this build.",
+};
+
+function appshotsRows() {
+  const a = state.appshots;
+  if (!a) return [];
+  if (!a.supported) return [field("Appshots", "Needs macOS 14 or later", el("small", { class: "muted-note" }, "Unavailable"))];
+  if (!a.available) return [field("Appshots", "Not included in this build", el("small", { class: "muted-note" }, "Unavailable"))];
+  const sc = (state.shortcuts ?? []).find((x) => x.id === "appshot");
+  const keys = sc?.enabled && sc.state === "active" ? sc.display : null;
+  const on = toggle("Appshots", a.enabled, (v) => appshotsAction({ enabled: v }), "Appshots", appshotsBusy);
+  const about = "Attaches the window you were in to Quick Chat. Nothing is sent until you press Send.";
+  const rows = [field("Appshots", appshotsError ? warn(appshotsError, { role: "alert" }) : about, on)];
+  if (!a.enabled) return rows;
+  const cc = toggle("Command+Command", a.commandCommand, (v) => appshotsAction({ commandCommand: v }), "Command+Command", appshotsBusy);
+  const ccHint = a.conflicts?.length
+    ? warn(`${a.conflicts.join(", ")} also uses Command+Command. Use ${keys ?? "the Appshot shortcut"} instead, or quit ${a.conflicts.length === 1 ? "it" : "them"} first.`)
+    : a.commandCommand && a.watchError
+      ? warn(WATCH_ERRORS[a.watchError] ?? WATCH_ERRORS.failed)
+      : `Press both Command keys together${keys ? `, or ${keys}` : ""}`;
+  rows.push(field("Command+Command", ccHint, cc));
+  const p = a.permissions ?? {};
+  const needed = [["Screen Recording", "screenRecording", "Needed to capture the window"]];
+  if (a.commandCommand) needed.push(["Input Monitoring", "inputMonitoring", "Needed to notice Command+Command; only modifier keys are watched"]);
+  // Granted permissions share one quiet row; each one that isn't gets its own row and button.
+  const granted = needed.filter(([, kind]) => p[kind] === true);
+  if (granted.length) rows.push(field(granted.map(([label]) => label).join(" and "), null, el("span", { class: "ok" }, "Allowed")));
+  for (const [label, kind, why] of needed.filter(([, k]) => p[k] !== true)) {
+    const denied = [warn(`Not allowed. ${why}`), el("small", {}, "After allowing it, reopen this panel, or the app if macOS asks.")];
+    rows.push(field(label, p[kind] === false ? denied : why, el("button", { class: "btn", "data-key": `perm:${kind}`, "aria-label": `Open ${label} in System Settings`, onclick: () => api.openPrivacySettings(kind).catch(() => {}) }, "Open Settings")));
+  }
+  const missing = [p.screenRecording === false && "Screen & System Audio Recording", a.commandCommand && p.inputMonitoring === false && "Input Monitoring"].filter(Boolean);
+  if (missing.length) rows.push(manualAddRow(a.app, missing));
+  return rows;
+}
+
+// macOS doesn't always list an app that asked (Screen Recording often stays empty), so say how
+// to add it by hand.
+function manualAddRow(bundle, lists) {
+  const name = bundle?.name ?? "the app";
+  const where = lists.join(" and ");
+  const steps = `In System Settings → Privacy & Security → ${where}, click +, choose ${name}, then turn it on.`;
+  const reveal = bundle ? el("button", { class: "btn", "data-key": "appshots:reveal", onclick: () => api.revealAppBundle().catch(() => {}) }, "Show in Finder") : null;
+  const hint = el("small", { class: "manual-add", id: "appshots-manual-add" }, steps, bundle ? el("span", { class: "bundle-path" }, bundle.path) : null);
+  return field("Not in the list?", hint, reveal);
+}
+
+// ---------- T3 Code connection ----------
+
+const ACCESS_LABELS = {
+  "read-only": "Read only",
+  "approval-required": "Approval required",
+  "auto-accept-edits": "Auto-accept edits",
+  auto: "Auto",
+  "full-access": "Full access",
+};
+let t3Busy = false;
+
+function t3Action(fn) {
+  if (t3Busy) return;
+  t3Busy = true;
+  render();
+  fn()
+    .catch(() => {}) // the error shows up in state.t3Connection
+    .finally(() => {
+      t3Busy = false;
+      render();
+    });
+}
+
+function t3ConnectionRows() {
+  const c = state.t3Connection ?? { status: "signed-out" };
+  // One focus key for Connect, Cancel and Disconnect, so focus follows the row across states.
+  const btn = (label, onclick, primary) => el("button", { class: primary ? "btn primary" : "btn", "aria-disabled": t3Busy && c.status !== "connecting" ? "true" : null, "data-key": "t3:action", onclick }, label);
+  const who = state.profile?.dev ? "this development build" : state.profile?.kind === "custom" ? "this test profile" : "Agent PokePets";
+  if (c.status === "connecting") {
+    return [field("Waiting for approval…", "Approve it on the T3 Code page in your browser. Approval required is the safest level.", btn("Cancel", () => api.t3CancelConnect()))];
+  }
+  if (c.status === "connected") {
+    const level = ACCESS_LABELS[c.access] ?? "Unknown access";
+    const until = c.expiresAt ? new Date(c.expiresAt).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : null;
+    // Access warnings and errors sit under the row they're about, not in rows of their own.
+    const access =
+      c.access === "read-only"
+        ? warn("Read only can't start or message threads. To change it, disconnect and connect again.")
+        : c.access === "auto" || c.access === "full-access"
+          ? warn("Threads started from here may run without asking you. To lower this, disconnect and connect again.")
+          : null;
+    const hint = [el("small", {}, `${level}${until ? ` · until ${until}` : ""}`), c.error ? warn(c.error) : null, access];
+    return [field(`Connected${c.label ? ` to ${c.label}` : ""}`, hint, btn("Disconnect", () => t3Action(() => api.t3Disconnect())))];
+  }
+  const hint = c.error ? warn(c.error) : `Lets ${who} start and message T3 threads from Quick Chat.`;
+  return [field("Connect T3 Code", hint, btn("Connect", () => t3Action(() => api.t3Connect()), true))];
+}
+
+const hookActions = { terminal: {}, antigravity: {} };
+
+function hookControl(installed, action, opts, { name, primary = !installed } = {}) {
+  const label = installed ? "Remove" : "Install";
+  const button = el("button", { class: primary ? "btn primary" : "btn", "aria-disabled": action.busy ? "true" : null, "aria-label": name ? `${label} ${name} hooks` : null, "data-key": `hook:${opts?.antigravity ? "antigravity" : "terminal"}` }, label);
+  button.addEventListener("click", async () => {
+    if (action.busy) return;
+    action.busy = true;
+    button.setAttribute("aria-disabled", "true");
+    action.error = null;
+    try {
+      if (installed) await api.uninstallHooks(opts);
+      else await api.installHooks(opts);
+    } catch (err) {
+      action.error = `${label} failed. ${err.message}`;
+    } finally {
+      action.busy = false;
+      if (tab === "settings") renderSettings();
+      button.removeAttribute("aria-disabled");
+    }
+  });
+  return button;
+}
+
+// A hook file PokePets can't parse: say which, and show the path so it can be fixed.
+const unreadableHint = (text, files) => [warn(text), ...files.filter(Boolean).map((f) => el("small", { class: "data-path" }, f))];
+
+// One row for the Claude Code and Codex hooks, which install and remove together.
+function terminalHooksRow(hooks, manage) {
+  const { claude, codex } = hooks;
+  const label = "Claude Code & Codex";
+  const unreadable = [(!claude || claude.error) && ["Claude Code", claude?.file], (!codex || codex.error) && ["Codex", codex?.file]].filter(Boolean);
+  const missing = [!claude?.installed && "Claude Code", !codex?.installed && "Codex"].filter(Boolean);
+  if (!claude && !codex) return field(label, warn("Couldn't check the hooks. Reopen Settings to try again."), null);
+  if (unreadable.length) {
+    // Installing has to read both files, so there's nothing to press until they're fixed.
+    return field(label, unreadableHint(`Can't read ${unreadable.map(([n]) => n).join(" or ")}'s hook settings. Fix or remove ${unreadable.length > 1 ? "these files" : "this file"}:`, unreadable.map(([, f]) => f)), null);
+  }
+  const status = missing.length === 0 ? "Installed" : missing.length === 2 ? "Not installed" : `${missing[0] === "Codex" ? "Claude Code" : "Codex"} only`;
+  if (!manage) return field(label, null, el("small", { class: "muted-note" }, status));
+  let hint;
+  if (hookActions.terminal.error) hint = warn(hookActions.terminal.error, { role: "alert" });
+  else if (missing.length === 2) hint = warn("Not installed. Terminal sessions won't show up.");
+  else if (missing.length) hint = warn(`${missing[0]} hook missing. Install adds it.`);
+  else hint = `Installed${claude.agentPet || codex.agentPet ? " · AgentPet too" : ""}. Codex may ask you to approve them once.`;
+  return field(label, hint, hookControl(missing.length === 0, hookActions.terminal, undefined, { name: "Claude Code and Codex" }));
+}
+
+function antigravityHookRow(hook, manage) {
+  if (!hook) return field("Antigravity", warn("Couldn't check the hooks. Reopen Settings to try again."), null);
+  if (hook.error) return field("Antigravity", unreadableHint("Can't read Antigravity's hook settings. Fix or remove this file:", [hook.file]), null);
+  if (hook.conflict) return field("Antigravity", unreadableHint("Another hook already uses PokePets' name. Rename it in this file:", [hook.file]), null);
+  const status = hook.disabled ? "Turned off in Antigravity" : hook.installed ? "Installed" : "Not installed";
+  if (!manage) return field("Antigravity", null, el("small", { class: "muted-note" }, status));
+  const action = hookActions.antigravity;
+  const hint = action.error
+    ? warn(action.error, { role: "alert" })
+    : hook.disabled
+      ? warn("Turned off in Antigravity. Turn it on there.")
+      : hook.installed
+        ? "Installed"
+        : "Optional. Adds Antigravity conversation cards.";
+  // Optional, so its Install button doesn't compete with the required one above.
+  return field("Antigravity", hint, hookControl(hook.installed, action, { antigravity: true }, { name: "Antigravity", primary: false }));
+}
+
+const section = (title, rows) => {
+  rows = rows.flat().filter(Boolean);
+  return rows.length ? [el("div", { class: "settings-title" }, title), el("div", { class: "settings-group" }, rows)] : [];
+};
 
 function renderSettings() {
   const root = $("tab-settings");
+  if (recording) return;
   if (root.contains(document.activeElement) && document.activeElement.tagName === "INPUT" && document.activeElement.type !== "checkbox") return;
+  const focusKey = root.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  // The toggle event that records advancedOpen fires after a click, so read the live state too.
+  advancedOpen = root.querySelector("details.advanced")?.open ?? advancedOpen;
+  const scroller = root.closest("main");
+  const scrollTop = scroller?.scrollTop;
+  const petShortcut = (state.shortcuts ?? []).find((x) => x.id === "togglePet");
   const s = state.settings;
   const set = (patch) => api.setSettings(patch);
   const hooks = state.health.hooks ?? {};
-  const hookLine = (h) => {
-    if (!h || h.error) return el("span", { class: "warn" }, "Unreadable");
-    if (h.installed) return el("span", { class: "ok" }, h.agentPet ? "Installed · AgentPet too" : "Installed");
-    return el("span", { class: "warn" }, "Not installed");
-  };
-  const needsInstall = !hooks.claude?.installed || !hooks.codex?.installed || hooks.claude?.agentPet || hooks.codex?.agentPet;
+  const profile = state.profile ?? {};
+  const manageHooks = Boolean(profile.manageHooks);
 
-  const nodes = [
-    el("div", { class: "settings-title" }, "Pet"),
-    el(
-      "div",
-      { class: "settings-group" },
-      field("Show pet", IS_MAC ? "Control-Option-P toggles it" : "Ctrl+Alt+P toggles it", toggle(s.petVisible, (v) => set({ petVisible: v }))),
-      field("Size", null, seg(s.petSize, [["small", "S"], ["medium", "M"], ["large", "L"]], (v) => set({ petSize: v }))),
-      field(
-        "Motion",
-        s.animation === "calm" ? "Mostly still; breathes every few seconds" : s.animation === "still" ? "No movement" : "Idles continuously",
-        seg(s.animation, [["still", "Still"], ["calm", "Calm"], ["lively", "Lively"]], (v) => set({ animation: v })),
-      ),
-      field(
-        "When dragged",
-        s.dragStyle === "held" ? "Holds still and swings a little" : "Walks the way you carry it",
-        seg(s.dragStyle ?? "walk", [["held", "Held"], ["walk", "Walk"]], (v) => set({ dragStyle: v })),
-      ),
-      field(
-        "Thread cards",
-        s.tray === "always" ? "Above the pet; hover to see more" : s.tray === "hover" ? "Only while you hover the pet" : "Hidden; the pet shows a status dot",
-        seg(s.tray, [["always", "Always"], ["hover", "On hover"], ["off", "Off"]], (v) => set({ tray: v })),
-      ),
-      field("Cards shown", "Before hovering (up to 6)", numberField(s.trayMax, { min: 1, step: 1, onchange: (v) => set({ trayMax: v }) })),
+  const pet = [
+    field("Show pet", petShortcut?.enabled && petShortcut.state === "active" ? `${petShortcut.display} toggles it` : null, toggle("Show pet", s.petVisible, (v) => set({ petVisible: v }))),
+    field("Size", null, seg("Size", s.petSize, [["small", "S", { "aria-label": "Small" }], ["medium", "M", { "aria-label": "Medium" }], ["large", "L", { "aria-label": "Large" }]], (v) => set({ petSize: v }))),
+    field(
+      "Motion",
+      null,
+      seg("Motion", s.animation, [["still", "Still", { title: "No movement" }], ["calm", "Calm", { title: "Mostly still; breathes every few seconds" }], ["lively", "Lively", { title: "Idles continuously" }]], (v) => set({ animation: v })),
     ),
-    el("div", { class: "settings-title" }, "Agents"),
-    el(
-      "div",
-      { class: "settings-group" },
-      field("T3 Code", state.health.t3 ? "Reading T3's thread list" : "T3 Code not found", toggle(s.sources.t3, (v) => set({ sources: { t3: v } }))),
-      field("Claude Code (terminal)", null, toggle(s.sources.claude, (v) => set({ sources: { claude: v } }))),
-      field("Codex (terminal & app)", null, toggle(s.sources.codex, (v) => set({ sources: { codex: v } }))),
-      field("Show subagent threads", "Delegated and helper threads, hidden by default", toggle(s.showSubagents, (v) => set({ showSubagents: v }))),
-      field("Keep finished agents for", "Minutes, unless you open or dismiss them", numberField(s.readyRetentionMin, { min: 5, step: 5, onchange: (v) => set({ readyRetentionMin: v }) })),
-      field("Notifications", IS_MAC ? "macOS alerts for agents that need you, encounters and evolutions" : "Desktop notifications for agents that need you, encounters and evolutions", toggle(s.notifications, (v) => set({ notifications: v }))),
+    field(
+      "Thread cards",
+      null,
+      seg("Thread cards", s.tray, [["always", "Always", { title: "Above the pet; hover to see more" }], ["hover", "Hover", { title: "Only while you hover the pet" }], ["off", "Off", { title: "Hidden; the pet shows a status dot" }]], (v) => set({ tray: v })),
     ),
-    el("div", { class: "settings-title" }, "Progress"),
-    el(
-      "div",
-      { class: "settings-group" },
-      field("Encounter every", "Million tokens (T3 Code's count, cache reads included)", numberField(s.encounterEvery, { min: 1, step: 10, scale: 1e6, onchange: (v) => set({ encounterEvery: v }) })),
-      field("Tokens per XP", "Higher means slower leveling. Lv 16 needs 4,096 XP", numberField(s.tokensPerXp, { min: 100, step: 1000, onchange: (v) => set({ tokensPerXp: v }) })),
-    ),
-    el("div", { class: "settings-title" }, "Hooks"),
-    el(
-      "div",
-      { class: "settings-group" },
-      field("Claude Code", hooks.claude?.file, hookLine(hooks.claude)),
-      field("Codex", "New Codex hooks need approval once in Codex's hook settings", hookLine(hooks.codex)),
-      el(
-        "div",
-        { class: "field" },
-        el("span", { class: "label" }, "Hooks show terminal sessions. T3 threads don't need them."),
-        needsInstall ? el("button", { class: "btn primary", onclick: () => api.installHooks({ removeAgentPet: true }) }, "Install") : el("button", { class: "btn", onclick: () => api.uninstallHooks() }, "Remove"),
-      ),
-    ),
-    el("div", { class: "settings-title" }, "App"),
-    el(
-      "div",
-      { class: "settings-group" },
-      field("Open at login", null, toggle(s.launchAtLogin, (v) => set({ launchAtLogin: v }))),
-      field("Wake with agents", "If it's closed, a new Claude Code or Codex prompt opens it", toggle(s.wakeWithAgents !== false, (v) => set({ wakeWithAgents: v }))),
+    // Only the Always mode limits how many cards show before hovering.
+    s.tray === "always" ? field("Cards shown", "Before you hover", numberField("Cards shown", s.trayMax, { min: 1, max: 6, step: 1, onchange: (v) => set({ trayMax: v }) })) : null,
+  ];
+
+  // Only for a problem with this provider's own hook; the Hooks row covers "none installed".
+  const sourceHint = (key) => {
+    if (!manageHooks || !s.sources[key] || hooks.error) return null;
+    const h = hooks[key];
+    if (!h || h.error) return warn("Can't read its hook settings. See Hooks.");
+    const other = hooks[key === "claude" ? "codex" : "claude"];
+    return !h.installed && other?.installed ? warn("Hook not installed. See Hooks.") : null;
+  };
+  const agents = [
+    field("T3 Code", s.sources.t3 && !state.health.t3 ? warn("Not found. Open T3 Code to see its threads.") : null, toggle("T3 Code", s.sources.t3, (v) => set({ sources: { t3: v } }))),
+    field("Claude Code (terminal)", sourceHint("claude"), toggle("Claude Code (terminal)", s.sources.claude, (v) => set({ sources: { claude: v } }))),
+    field("Codex (terminal & app)", sourceHint("codex"), toggle("Codex (terminal & app)", s.sources.codex, (v) => set({ sources: { codex: v } }))),
+    field("Antigravity", null, toggle("Antigravity", s.sources.antigravity, (v) => set({ sources: { antigravity: v } }))),
+    field("Subagent threads", "Parent cards already count them", toggle("Subagent threads", s.showSubagents, (v) => set({ showSubagents: v }))),
+    field(
+      "Notifications",
+      s.notifications === "all" ? "Includes encounters and evolutions" : null,
+      seg("Notifications", s.notifications, [["off", "Off"], ["needs-you", "Needs you", { title: "When an agent needs your input" }], ["all", "All", { title: "Also encounters and evolutions" }]], (v) => set({ notifications: v })),
     ),
   ];
-  if (state.debug) {
-    nodes.push(
-      el("div", { class: "settings-title" }, "Debug"),
-      el(
-        "div",
-        { class: "settings-group" },
-        el(
-          "div",
-          { class: "field" },
-          el("span", { class: "label" }, "Add tokens"),
-          el(
-            "div",
-            { style: "display:flex;gap:6px" },
-            [1e6, 1e7, 1e8, 1e9].map((n) => el("button", { class: "btn", onclick: () => api.debugAddTokens(n) }, `+${fmtTokens(n)}`)),
-          ),
-        ),
-      ),
-    );
+
+  const hookRows = hooks.error
+    ? [field("Agent hooks", warn("Couldn't check the hooks. Reopen Settings to try again."), null)]
+    : [terminalHooksRow(hooks, manageHooks), antigravityHookRow(hooks.antigravity, manageHooks)];
+  if (!manageHooks) hookRows.push(el("div", { class: "settings-note" }, "Only the installed app changes agent hooks."));
+
+  const quickChat = [el("div", { class: "subgroup", id: "t3-connection" }, t3ConnectionRows()), state.appshots ? el("div", { class: "subgroup", id: "appshots" }, appshotsRows()) : null];
+
+  const shortcutRows = [
+    (state.shortcuts ?? []).map(shortcutRow),
+    state.dev ? el("div", { class: "settings-note" }, "Development build: shortcuts start off. Avoid the installed app's combos, or both respond.") : null,
+  ];
+
+  const appRows = [
+    profile.manageLoginItem ? field("Open at login", null, toggle("Open at login", s.launchAtLogin, (v) => set({ launchAtLogin: v }))) : null,
+    manageHooks ? field("Wake with agents", "A new Claude Code or Codex prompt opens the app", toggle("Wake with agents", s.wakeWithAgents !== false, (v) => set({ wakeWithAgents: v }))) : null,
+  ];
+
+  const advancedRows = [
+    field("Encounter every", "T3 Code's count, cache reads included", numberField("Encounter every", s.encounterEvery, { min: 1, max: 1e9, step: 10, scale: 1e6, unit: "M tokens", className: "num-encounter", onchange: (v) => set({ encounterEvery: v }) })),
+    field("Tokens per XP", "Higher means slower leveling", numberField("Tokens per XP", s.tokensPerXp, { min: 100, max: 1e12, step: 1000, className: "num-xp", onchange: (v) => set({ tokensPerXp: v }) })),
+    field("When dragged", null, seg("When dragged", s.dragStyle ?? "walk", [["held", "Held", { title: "Holds still and swings a little" }], ["walk", "Walk", { title: "Walks the way you carry it" }]], (v) => set({ dragStyle: v }))),
+    field("Keep finished agents", "Unless you open or dismiss them", numberField("Keep finished agents", s.readyRetentionMin, { min: 5, max: 1440, step: 5, unit: "min", onchange: (v) => set({ readyRetentionMin: v }) })),
+    IS_MAC ? field("Show over full-screen apps", null, toggle("Show over full-screen apps", s.showOverFullScreen !== false, (v) => set({ showOverFullScreen: v }))) : null,
+    IS_MAC ? field("Menu bar counts", "Working and waiting agents beside the icon", toggle("Menu bar counts", s.menuBarCounts !== false, (v) => set({ menuBarCounts: v }))) : null,
+    !manageHooks ? field(profile.dev ? "Development data" : "Custom data", [el("small", {}, "Separate from the installed app"), el("small", { class: "data-path" }, profile.dataDir)], null) : null,
+    state.debug
+      ? field("Add tokens", null, el("div", { class: "debug-tokens" }, [1e6, 1e7, 1e8, 1e9].map((n) => el("button", { class: "btn", "data-key": `debug:${n}`, onclick: () => api.debugAddTokens(n) }, `+${fmtTokens(n)}`))))
+      : null,
+  ].filter(Boolean);
+  const advanced = el("details", { class: "advanced", open: advancedOpen }, el("summary", { "data-key": "advanced" }, "Advanced"), el("div", { class: "settings-group" }, advancedRows));
+  advanced.addEventListener("toggle", () => (advancedOpen = advanced.open));
+
+  root.replaceChildren(
+    ...section("Pet", pet),
+    ...section("Agents", agents),
+    ...section("Hooks", hookRows),
+    ...section("Quick Chat", quickChat),
+    ...section("Shortcuts", shortcutRows),
+    ...section("App", appRows),
+    advanced,
+  );
+  if (scroller && scrollTop != null) scroller.scrollTop = scrollTop;
+  if (focusKey) {
+    // Controls that disappear after succeeding hand focus to their nearest parent control.
+    const fallbacks = {
+      "perm:screenRecording": ["Appshots"],
+      "perm:inputMonitoring": ["Command+Command", "Appshots"],
+      "appshots:reveal": ["Appshots"],
+    }[focusKey] ?? [focusKey.replace(/:reset$/, ":key")];
+    const target = [focusKey, ...fallbacks].map((k) => root.querySelector(`[data-key="${CSS.escape(k)}"]`)).find(Boolean);
+    target?.focus({ preventScroll: true });
   }
-  root.replaceChildren(...nodes);
 }
 
 // ---------- starter ----------
@@ -498,17 +1030,25 @@ function renderFooter() {
 }
 
 function setTab(next) {
+  stopRecording();
+  const enteringParty = next === "party" && tab !== next;
   tab = next;
   for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("active", b.dataset.tab === tab);
   for (const t of ["agents", "party", "settings"]) $(`tab-${t}`).classList.toggle("hidden", t !== tab);
   render();
+  if (enteringParty) $("tab-party").parentElement.scrollTop = 0;
 }
 
 function render(next) {
   if (next) state = next;
   if (!state) return;
   renderHeader();
-  renderBanner();
+  renderEncounterBanner();
+  renderEvolutionBanner();
+  const openError = $("session-open-error");
+  const openMessage = state.sessionOpenError?.message ?? "";
+  openError.hidden = tab !== "agents" || !openMessage;
+  if (openError.textContent !== openMessage) openError.textContent = openMessage;
   renderAgents();
   if (tab === "party") renderParty();
   if (tab === "settings") renderSettings();
@@ -517,7 +1057,15 @@ function render(next) {
 }
 
 document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
-document.addEventListener("keydown", (e) => e.key === "Escape" && api.hidePanel());
+document.addEventListener("keydown", (e) => e.key === "Escape" && !recording && api.hidePanel());
+const cancelRecording = () => {
+  if (!recording) return;
+  stopRecording();
+  render();
+};
+window.addEventListener("blur", cancelRecording);
+window.addEventListener("pagehide", cancelRecording);
+document.addEventListener("visibilitychange", () => document.hidden && cancelRecording());
 api.onPanelTab((t) => setTab(t));
 api.onGameEvent((e) => {
   if (e.type === "evolution-choice") bannerDismissed.delete(e.uid);

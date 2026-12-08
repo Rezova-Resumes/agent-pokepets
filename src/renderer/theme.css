@@ -14,6 +14,9 @@
   --accent: #e3350d;
   --blue: #2f7cf6;
   --amber: #f59e0b;
+  --warn: #b45309; /* amber that stays readable as text on light cards */
+  --ok: #15803d; /* green and blue that pass 4.5:1 as text / behind white text */
+  --blue-strong: #1d64d8;
   --green: #22a559;
   --red: #e5484d;
 }
@@ -29,6 +32,9 @@
     --bubble-bg: rgba(40, 40, 44, 0.96);
     --panel-bg: rgba(30, 30, 34, 0.96);
     --panel-border: rgba(255, 255, 255, 0.12);
+    --warn: #fbbf24;
+    --ok: #4ade80;
+    --blue-strong: #2563eb;
   }
 }
 * {

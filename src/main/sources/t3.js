@@ -3,11 +3,13 @@
 // This covers every agent T3 runs (Claude, Codex, Kiro, …) without hooks, and gives the
 // exact thread for click-to-open: t3code://threads/<environmentId>/<threadId>.
 
-const { DatabaseSync } = require("node:sqlite");
+const { execFile } = require("node:child_process");
+const { readSqlite } = require("./sqlite");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const { EventEmitter } = require("node:events");
+const { failureDetail } = require("./usage-limit");
 
 const T3_HOME = process.env.T3CODE_HOME || path.join(os.homedir(), ".t3");
 const DB = path.join(T3_HOME, "userdata", "statev2.sqlite");
@@ -15,47 +17,149 @@ const ENV_FILE = path.join(T3_HOME, "userdata", "environment-id");
 
 const ACTIVE = ["queued", "preparing", "starting", "running", "waiting"];
 const baseName = (p) => String(p || "").split(/[/\\]/).filter(Boolean).pop() || "";
+// Read marks, by T3 version: `thread.visited` (until late 2026), then `thread.visit-recorded`.
+// `thread.marked-unread` moves the read mark back without being a visit.
+const VISIT_EVENTS = ["thread.visited", "thread.visit-recorded"];
+const READ_EVENTS = [...VISIT_EVENTS, "thread.marked-unread"];
+const sqlList = (values) => values.map((v) => `'${v}'`).join(",");
 
-function buildQuery(recentMinutes) {
+// The thread's settled state is T3's `settledOverride`: 'settled' (the user settled it, or T3
+// auto-settled it), 'active' (un-settled or pinned) or null (never set, or reset by a new turn).
+// Older T3 builds stored `true` for settled. T3 clears it whenever a new turn starts, and a run
+// requested after `settledAt` is new work even if the projection hasn't caught up yet.
+const SETTLED_SQL = `(coalesce(settledOverride in ('settled', 1), 0)
+      and not coalesce(julianday(requested_at) > julianday(settledAt), 0))`;
+
+function buildQuery(recentMinutes, { hasTurnItems = true } = {}) {
   const minutes = Math.max(1, Math.floor(Number(recentMinutes) || 60));
+  const failureSelect = hasTurnItems
+    ? `,
+  (select json_object(
+      'class', json_extract(i.payload_json, '$.failure.class'),
+      'code', json_extract(i.payload_json, '$.failure.code'),
+      'message', substr(json_extract(i.payload_json, '$.failure.message'), 1, 280),
+      'retryable', json_extract(i.payload_json, '$.failure.retryable'),
+      'resetAt', json_extract(i.payload_json, '$.failure.resetAt')
+    ) from orchestration_v2_projection_turn_items i
+     where i.thread_id = l.thread_id and i.run_id = l.run_id and i.type = 'error' and i.status = 'failed'
+     order by i.updated_at desc, i.ordinal desc, i.turn_item_id desc limit 1) as failureJson`
+    : "";
   return `
 with latest as (
-  select r.* from orchestration_v2_projection_runs r
+  select r.thread_id, r.run_id,
+    r.provider as run_provider,
+    coalesce(
+      case when r.status in (${ACTIVE.map((s) => `'${s}'`).join(",")}) then nullif(r.provider, '') end,
+      nullif(json_extract(t.payload_json, '$.modelSelection.instanceId'), ''),
+      nullif(json_extract(t.payload_json, '$.providerInstanceId'), ''),
+      r.provider
+    ) as provider,
+    r.provider_thread_id, r.status,
+    r.requested_at, r.completed_at, t.title, t.project_id,
+    json_extract(t.payload_json, '$.lineage.relationshipToParent') as relationship,
+    json_extract(t.payload_json, '$.lineage.parentThreadId') as parentThreadId,
+    json_extract(t.payload_json, '$.settledOverride') as settledOverride,
+    json_extract(t.payload_json, '$.settledAt') as settledAt,
+    json_type(t.payload_json, '$.lastVisitedAt') as projectedLastVisitedType,
+    json_extract(t.payload_json, '$.lastVisitedAt') as projectedLastVisitedAt,
+    -- Only 'pending' is open: T3 marks the rest resolved, expired or cancelled (settling a
+    -- thread cancels its requests), and those must not count as asking for you forever.
+    (select count(*) from orchestration_v2_projection_runtime_requests q
+       where q.thread_id = r.thread_id and q.status = 'pending') as pendingRequests
+  from orchestration_v2_projection_runs r
+  join orchestration_v2_projection_threads t on t.thread_id = r.thread_id
   where r.ordinal = (select max(r2.ordinal) from orchestration_v2_projection_runs r2 where r2.thread_id = r.thread_id)
-    and (r.status in (${ACTIVE.map((s) => `'${s}'`).join(",")})
-         or r.completed_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${minutes} minutes'))
+    and t.archived_at is null and t.deleted_at is null
+), classified as (
+  -- Match mapStatus: a failed run stays failed even if it still has a request. Settled
+  -- threads are excluded altogether so they neither show up nor crowd out recent completions.
+  select latest.*,
+    (status in (${ACTIVE.map((s) => `'${s}'`).join(",")})
+      or (status is not 'failed' and pendingRequests > 0)) as isActive
+  from latest
+  where not ${SETTLED_SQL}
+), recent as (
+  select * from classified
+  where isActive is not true
+    and completed_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${minutes} minutes')
+  order by completed_at desc
+  limit 60
+), visible as (
+  select * from classified where isActive
+  union all
+  select * from recent
+  union all
+  -- A parent waiting on running subagents stays listed however long ago its own turn ended.
+  select * from classified
+  where isActive is not true and thread_id not in (select thread_id from recent)
+    and thread_id in (select parentThreadId from classified where isActive and relationship = 'subagent')
 )
-select l.thread_id as threadId, l.run_id as runId, l.provider, l.status,
+select l.thread_id as threadId, l.run_id as runId, l.provider, l.run_provider as runProvider, l.status,
   l.requested_at as requestedAt, l.completed_at as completedAt,
-  t.title, p.title as project, p.workspace_root as cwd,
-  json_extract(t.payload_json, '$.lineage.relationshipToParent') as relationship,
-  json_extract(t.payload_json, '$.lineage.parentThreadId') as parentThreadId,
-  (select count(*) from orchestration_v2_projection_runtime_requests q
-     where q.thread_id = l.thread_id and q.status != 'resolved') as pendingRequests,
+  l.title, p.title as project, p.workspace_root as cwd,
+  l.relationship, l.parentThreadId,
+  l.provider_thread_id as providerThreadId,
+  l.settledOverride, l.settledAt,
+  -- The thread projection holds T3's read mark (including explicit null when marked unread);
+  -- older builds without the field in payload_json fall back to the events.
+  case when l.projectedLastVisitedType is not null then l.projectedLastVisitedAt
+    else (select json_extract(e.payload_json, '$.lastVisitedAt') from orchestration_events e
+       where e.aggregate_kind = 'thread' and e.stream_id = l.thread_id
+         and e.event_type in (${sqlList(READ_EVENTS)})
+       order by e.sequence desc limit 1)
+  end as lastVisitedAt,
+  -- When the read mark last moved. The payload's lastVisitedAt is clamped to the thread's last
+  -- activity, so the event time is the one that says when the visit happened.
+  (select e.occurred_at from orchestration_events e
+     where e.aggregate_kind = 'thread' and e.stream_id = l.thread_id
+       and e.event_type in (${sqlList(READ_EVENTS)})
+     order by e.sequence desc limit 1) as visitedAt,
+  (select e.stream_id from orchestration_events e
+     where e.aggregate_kind = 'thread' and e.event_type in (${sqlList(VISIT_EVENTS)})
+     order by e.sequence desc limit 1) as openThreadId,
+  l.pendingRequests,
   (select substr(json_extract(m.payload_json, '$.text'), 1, 280) from orchestration_v2_projection_messages m
-     where m.thread_id = l.thread_id and m.role = 'assistant' order by m.updated_at desc limit 1) as lastMessage
-from latest l
-join orchestration_v2_projection_threads t on t.thread_id = l.thread_id
-left join projection_projects p on p.project_id = t.project_id
-where t.archived_at is null and t.deleted_at is null
-order by coalesce(l.completed_at, l.requested_at) desc
-limit 60`;
+     where m.thread_id = l.thread_id and m.role = 'assistant' order by m.updated_at desc limit 1) as lastMessage${failureSelect}
+from visible l
+left join projection_projects p on p.project_id = l.project_id
+order by coalesce(l.completed_at, l.requested_at) desc`;
 }
 
-/** Collapses provider instance ids like "codex_518d…" to the agent name. */
-function agentName(provider) {
-  const p = String(provider ?? "").toLowerCase();
-  for (const name of ["claude", "codex", "kiro", "cursor", "opencode", "grok", "gemini", "pi"]) {
+const KNOWN_AGENTS = ["claude", "codex", "antigravity", "kiro", "cursor", "opencode", "grok", "gemini", "pi"];
+
+function matchAgent(value) {
+  const p = String(value ?? "").trim().toLowerCase();
+  if (!p) return null;
+  for (const name of KNOWN_AGENTS) {
     if (p.startsWith(name)) return name;
   }
+  const tokens = p.split(/[^a-z0-9]+/).filter(Boolean);
+  for (const name of KNOWN_AGENTS) {
+    if (tokens.some((tok) => tok === name || (name.length > 2 && tok.startsWith(name)))) return name;
+  }
+  return null;
+}
+
+function providerFromThreadId(providerThreadId) {
+  const match = /^provider-thread:provider:([^:]+):/i.exec(String(providerThreadId ?? ""));
+  return match ? match[1] : null;
+}
+
+/** Collapses provider instance ids like "codex_518d…" or "acpRegistry_kiro_cli" to the agent name. */
+function agentName(provider, providerThreadId = null) {
+  const fromProvider = matchAgent(provider);
+  if (fromProvider) return fromProvider;
+  const fromThread = matchAgent(providerFromThreadId(providerThreadId));
+  if (fromThread) return fromThread;
+  const p = String(provider ?? "").trim().toLowerCase();
   return p || "agent";
 }
 
 function mapStatus(row) {
+  if (row.status === "failed") return "error";
   if (row.pendingRequests > 0 || row.status === "waiting") return "waiting";
   if (ACTIVE.includes(row.status)) return "working";
   if (row.status === "completed") return "ready";
-  if (row.status === "failed") return "error";
   return "stopped"; // cancelled / interrupted
 }
 
@@ -71,22 +175,56 @@ function plainText(md) {
   return text || null;
 }
 
+function parseFailure(row) {
+  if (row.failure && typeof row.failure === "object") return row.failure;
+  if (typeof row.failureJson !== "string" || !row.failureJson) return null;
+  try {
+    const parsed = JSON.parse(row.failureJson);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the user (or T3's auto-settle) settled the thread, as SETTLED_SQL decides it. */
+function isSettled(row) {
+  const override = row.settledOverride;
+  if (override !== "settled" && override !== 1 && override !== true) return false;
+  // A run requested after the thread was settled is new work, whatever the projection says.
+  return !(Date.parse(row.requestedAt) > Date.parse(row.settledAt));
+}
+
 function toSession(row, environmentId) {
   const status = mapStatus(row);
+  const finishedAt = row.completedAt ? Date.parse(row.completedAt) : null;
+  const failure = status === "error" ? parseFailure(row) : null;
+  const detail = status === "error"
+    ? (failure ? failureDetail("t3", failure) : null)
+    : plainText(row.lastMessage);
+  const fallbackThreadId = !row.runProvider || row.provider === row.runProvider ? row.providerThreadId : null;
   return {
     id: `t3:${row.threadId}`,
     source: "t3",
-    agent: agentName(row.provider),
+    agent: agentName(row.provider, fallbackThreadId),
     title: row.title || "Untitled thread",
     project: row.project && row.project !== "No project" ? row.project : baseName(row.cwd),
     cwd: row.cwd || null,
     status,
-    detail: plainText(row.lastMessage),
+    detail,
     startedAt: Date.parse(row.requestedAt) || Date.now(),
     updatedAt: Date.parse(row.completedAt || row.requestedAt) || Date.now(),
-    finishedAt: row.completedAt ? Date.parse(row.completedAt) : null,
+    finishedAt,
+    // T3's own read state. Older T3 builds also mark a thread read when it finishes while open,
+    // even with T3 in the background; T3ReadGuard (t3-read.js) checks that before a card is cleared.
+    seen: status === "ready" && Number.isFinite(finishedAt) && Date.parse(row.lastVisitedAt) >= finishedAt,
+    // When that visit happened, and whether this is the thread T3 has open now.
+    visitedAt: Date.parse(row.visitedAt) || null,
+    openInT3: row.openThreadId === row.threadId,
+    // Settled in T3: done with, whatever the run or read state says. mergeSessions drops it.
+    settled: isSettled(row),
     subagent: row.relationship === "subagent",
     parentId: row.parentThreadId ? `t3:${row.parentThreadId}` : null,
+    providerThreadId: row.providerThreadId || null,
     // A new run on the same thread is a new thing to review.
     reviewKey: `${row.runId}`,
     open: environmentId
@@ -105,6 +243,7 @@ class T3Source extends EventEmitter {
     this.available = false;
     this.timer = null;
     this.inFlight = false;
+    this.hasTurnItems = true;
   }
 
   environmentId() {
@@ -131,18 +270,53 @@ class T3Source extends EventEmitter {
       return;
     }
     this.inFlight = true;
-    let db = null;
+    if (process.platform === "win32") {
+      this.#pollWindows();
+      return;
+    }
+    const uri = `file:${this.db}?mode=ro`;
+    execFile(
+      "/usr/bin/sqlite3",
+      ["-readonly", "-json", "-cmd", ".timeout 1500", uri, buildQuery(this.recentMinutes, { hasTurnItems: this.hasTurnItems })],
+      { timeout: 5000, maxBuffer: 4 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        this.inFlight = false;
+        if (err) {
+          if (this.hasTurnItems && /no such table:\s*orchestration_v2_projection_turn_items/i.test(`${err.message}\n${stderr ?? ""}`)) {
+            this.hasTurnItems = false;
+            this.poll();
+            return;
+          }
+          this.emit("error", err);
+          return; // keep the last good list on a transient error (e.g. database busy)
+        }
+        let rows = [];
+        try {
+          rows = stdout.trim() ? JSON.parse(stdout) : [];
+        } catch (e) {
+          this.emit("error", e);
+          return;
+        }
+        const env = this.environmentId();
+        this.#update(rows.map((r) => toSession(r, env)), true);
+      },
+    );
+  }
+
+  #pollWindows() {
     try {
-      db = new DatabaseSync(this.db, { readOnly: true, timeout: 100 });
-      const rows = db.prepare(buildQuery(this.recentMinutes)).all();
+      const rows = readSqlite(this.db, buildQuery(this.recentMinutes, { hasTurnItems: this.hasTurnItems }));
       const env = this.environmentId();
-      this.#update(rows.map((r) => toSession(r, env)), true);
+      this.#update(rows.map((row) => toSession(row, env)), true);
     } catch (err) {
-      this.emit("error", err); // keep the last good list on a transient error (e.g. database busy)
+      if (this.hasTurnItems && /no such table:\s*orchestration_v2_projection_turn_items/i.test(err.message)) {
+        this.hasTurnItems = false;
+        this.inFlight = false;
+        this.poll();
+      } else {
+        this.emit("error", err);
+      }
     } finally {
-      try {
-        db?.close();
-      } catch {}
       this.inFlight = false;
     }
   }
@@ -155,4 +329,4 @@ class T3Source extends EventEmitter {
   }
 }
 
-module.exports = { T3Source, toSession, mapStatus, agentName, buildQuery, plainText };
+module.exports = { T3Source, toSession, mapStatus, agentName, buildQuery, plainText, isSettled };

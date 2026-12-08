@@ -9,9 +9,10 @@ order. Run every command yourself, check each result, and only ask the user for 
 
 **macOS:**
 ```sh
-sw_vers -productVersion   # macOS 13 or newer
+sw_vers -productVersion   # macOS 13 or newer (Appshots need 14)
 node -v                   # v22.13 or newer (v24 recommended)
 git --version
+xcrun swiftc --version    # Xcode command line tools, to build the small native helper
 ```
 
 **Windows (PowerShell):**
@@ -22,6 +23,7 @@ git --version
 ```
 
 - If Node is missing or older than 22.13, install it (macOS: `brew install node` or nvm; Windows: `winget install OpenJS.NodeJS.LTS` or nvm-windows) and recheck.
+- If `xcrun swiftc` fails, ask the user to run `xcode-select --install` (it opens an installer they confirm) and recheck.
 - Linux isn't supported yet. Stop and tell the user if the machine isn't macOS or Windows.
 
 If you're running inside an Electron-based host (T3 Code, VS Code, Cursor), it may set
@@ -54,15 +56,23 @@ Rezova-Resumes organization and to be logged in (`gh auth login`). Ask them, the
 ```bash
 npm ci
 npm test                                        # expect: all tests pass, 0 fail
-env -u ELECTRON_RUN_AS_NODE npm run install-app # builds and copies to /Applications
+npm run setup:signing -- release                # once per Mac: this Mac's own signing identity
+env -u ELECTRON_RUN_AS_NODE npm run install-app # builds, signs, installs in /Applications
 ```
 
-`install-app` replaces any existing `/Applications/Agent PokePets.app`. If the app is running,
-quit it first: `osascript -e 'quit app "Agent PokePets"'`.
+`setup:signing` creates a self-signed code-signing certificate for this Mac in its own keychain
+under `~/Library/Application Support/Agent PokePets Release Signing/`. macOS ties the app's
+permissions to it, so they survive updates. Skip it if that folder already has `identity.json`.
+Never copy, upload or commit that folder.
 
-A local build isn't quarantined, so macOS opens it without a security prompt. (A `.dmg` built
-with `npm run dmg` and shared over the internet is unsigned: the recipient has to right-click
-the app, choose **Open**, and confirm once.)
+`install-app` checks the new build's signature, quits a running copy of the app gracefully, backs
+up the old app and the user's data to `~/Library/Application Support/Agent PokePets Backups/`, and
+only then swaps the apps; it reopens the app if it was running. `npm run install-app:rollback`
+puts the previous app back. Nothing in the backups is deleted automatically.
+
+A local build isn't quarantined, so macOS opens it without a security prompt. (A `.dmg` shared
+over the internet is signed with a self-signed certificate, not a Developer ID: the recipient
+has to right-click the app, choose **Open**, and confirm once.)
 
 **Windows (PowerShell):**
 ```powershell
@@ -113,8 +123,8 @@ The output should show `"installed": true` for both. If the user had AgentPet in
 wants it replaced, run `npm run hooks:install -- --remove-agentpet` instead, after asking them.
 
 **User step (Codex only):** Codex skips new hooks until they're approved. Ask the user to open
-Codex, run `/hooks`, and trust the five Agent PokePets hooks. The hook command contains
-`.agent-pokepets/hook.sh` (macOS) or `.agent-pokepets\hook.ps1` (Windows). Claude Code hooks work immediately.
+Codex, run `/hooks` (or open **Settings → Hooks**), and review and trust the Agent PokePets hook
+entries. Look for hook.sh (macOS) or hook.ps1 (Windows) in the .agent-pokepets folder. Claude Code hooks work immediately.
 
 ## 5. Verify
 
@@ -131,7 +141,7 @@ If no card appears:
 ## 6. Tell the user how to use it
 
 - **Pet:** click it for the agent list, party and settings. Drag it anywhere, and it walks.
-  Control-Option-P (macOS) or Ctrl+Alt+P (Windows) hides or shows it.
+  Control-Option-P (macOS) or Ctrl+Alt+P (Windows) hides or shows it (changeable in Settings ? Keyboard shortcuts).
 - **Cards:** click a card above the pet to jump to that thread or terminal.
 - **Reopening:** open the app from Launchpad / Spotlight (macOS) or the Start Menu (Windows).
   While "Wake with agents" is on (Settings, on by default), a new Claude Code or Codex prompt also reopens it.

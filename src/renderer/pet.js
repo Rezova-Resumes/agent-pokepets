@@ -17,6 +17,7 @@ const moreEl = $("more");
 const WIN_W = 340;
 const TRAY_W = 296;
 const EXPANDED_MAX = 6;
+const TRAY_COLLAPSE_MS = 5000;
 // PMD sprites are small pixel art; whole-number scales keep them crisp.
 const SCALE = { small: 4, medium: 5, large: 6 };
 const STAGE = { small: 150, medium: 196, large: 240 };
@@ -28,6 +29,9 @@ let lastStatus = new Map();
 let initialized = false;
 let busy = false; // encounter/evolution animation playing
 const queue = [];
+let playingEncounter = false;
+let openingEncounter = false;
+let encounterError = null;
 let eventCards = []; // transient game cards
 let eventSeq = 0;
 let expanded = false;
@@ -38,7 +42,7 @@ let dragging = false;
 let pressing = false;
 let faceTimer = null;
 let skipFlip = false;
-let loadedKey = null;
+let spriteLoad = null;
 let oneShot = false; // a Hop/Hurt is playing; base animation resumes after it
 let lastActiveAt = Date.now();
 // The idle cycle is a little hop in place; play it brisk so it reads as a hop, not a slow bob.
@@ -83,10 +87,15 @@ const fallbackUrl = (id, shiny) => () => PP.sprite(id, { animated: false, shiny 
 
 async function loadPetSprite(id, shiny) {
   const key = `${id}:${shiny ? 1 : 0}:${state?.settings.petSize}`;
-  if (key === loadedKey) return;
-  loadedKey = key;
+  if (key === spriteLoad?.key && (spriteLoad.pending || Date.now() < actor.retryAt)) return;
+  const load = { key, pending: true };
+  spriteLoad = load;
   const box = await actor.setSpecies(id, shiny, scaleFor, fallbackUrl(id, shiny));
-  if (loadedKey !== key || !box) return;
+  if (spriteLoad !== load) return;
+  load.pending = false;
+  if (!box) return;
+  // Loading a sprite replaces the current animation and its onDone callback.
+  oneShot = false;
   root.style.setProperty("--sprite-w", `${box.w}px`);
   root.style.setProperty("--sprite-h", `${box.h}px`);
   updateAnim();
@@ -215,7 +224,7 @@ function frameLoop(t) {
   requestAnimationFrame(frameLoop);
 }
 requestAnimationFrame(frameLoop);
-setInterval(() => updateAnim(), 5000); // fall asleep on time
+setInterval(renderSprite, 5000); // fall asleep on time and retry unavailable sprites
 
 // ---------- cards ----------
 
@@ -228,14 +237,17 @@ function sessionItem(s) {
   else if (s.status === "working") line = detail || `${PP.agentInfo(s.agent).label} is working…`;
   else if (s.status === "error") line = detail ? `Failed · ${detail}` : "Run failed";
   else line = detail ? `Ready · ${detail}` : "Ready for review";
+  const openError = state.sessionOpenError?.id === s.id ? state.sessionOpenError.message : null;
   return {
     id: s.id,
     kind: "session",
     status: s.status === "idle" ? "ready" : s.status,
     title: s.title,
-    line,
+    line: openError ?? line,
+    openError,
     agent: s.agent,
     when: PP.ago(s.status === "working" ? s.startedAt : s.updatedAt),
+    subagentCount: s.subagentCount,
     dismissable: s.status === "ready" || s.status === "error",
   };
 }
@@ -252,25 +264,67 @@ function groupItem(running) {
     line: latest.detail ? `${latest.title} · ${latest.detail}` : latest.title,
     agents,
     when: PP.ago(Math.min(...running.map((r) => r.startedAt))),
+    subagentCount: running.reduce((n, s) => n + (s.subagentCount ?? 0), 0),
     dismissable: false,
   };
 }
 
+function pendingEncounterItem() {
+  if (playingEncounter || queue.some((event) => event.type === "encounter")) return null;
+  const pending = state.game.pendingEncounters;
+  const first = pending[0];
+  if (!first) return null;
+  return {
+    id: `pending:${first.id}`,
+    kind: "encounter",
+    status: "event",
+    encounterId: first.id,
+    speciesId: first.options.length === 1 ? first.options[0].speciesId : null,
+    title: pending.length === 1 ? "Wild Pokémon is waiting" : `${pending.length} encounters waiting`,
+    line: encounterError === first.id ? "Couldn’t open the encounter. Try again." : "",
+  };
+}
+
 function visibleItems() {
-  const mode = state?.settings.tray ?? "always";
-  const sessions = state?.sessions ?? [];
+  const mode = state.settings.tray ?? "always";
+  const sessions = state.sessions;
+  const encounter = pendingEncounterItem();
   // Encounter/evolution cards share the space, so the stack never outgrows the window.
-  const room = Math.max(1, EXPANDED_MAX - eventCards.length - ((state?.game.pendingEncounters ?? []).length ? 1 : 0));
+  // The window may be shorter for a while (Quick Chat open), so it says how many cards fit.
+  const room = Math.max(1, Math.min(EXPANDED_MAX, layout?.room ?? EXPANDED_MAX) - eventCards.length - (encounter ? 1 : 0));
   let res = { entries: [], hidden: sessions.length };
   if (mode === "always") res = trayEntries(sessions, { max: Math.min(room, state.settings.trayMax ?? 3), room, expanded });
   else if (mode === "hover" && expanded) res = trayEntries(sessions, { room, expanded: true });
-  const pending = state?.game.pendingEncounters ?? [];
-  const choiceCard = pending.length
-    ? [{ id: "pending:encounter", kind: "event", status: "event", action: "party", dismissable: false, title: `${pending[0].options.length} wild Pokémon appeared!`, line: pending.length > 1 ? `Pick one to catch · ${pending.length - 1} more waiting` : "Pick one to catch" }]
-    : [];
-  const items = [...choiceCard, ...eventCards, ...res.entries.map((e) => (e.type === "group" ? groupItem(e.sessions) : sessionItem(e.session)))];
+  const items = [...eventCards, ...(encounter ? [encounter] : []), ...res.entries.map((e) => (e.type === "group" ? groupItem(e.sessions) : sessionItem(e.session)))];
   const shownSessions = res.entries.reduce((n, e) => n + (e.type === "group" ? e.sessions.length : 1), 0);
-  return { items, hidden: res.hidden, shownSessions };
+  return { items, hidden: res.hidden, hiddenAttention: res.hiddenAttention, shownSessions };
+}
+
+function buildEncounterCard() {
+  const el = PP.el(
+    "button",
+    { class: "card encounter-card", type: "button" },
+    PP.el("span", { class: "glyph", "aria-hidden": "true" }),
+    PP.el("span", { class: "text" }, PP.el("span", { class: "title" }), PP.el("span", { class: "line" })),
+    PP.el("span", { class: "encounter-action" }),
+  );
+  el.addEventListener("click", async () => {
+    const item = itemsById.get(el.dataset.id);
+    if (!item || openingEncounter) return;
+    openingEncounter = true;
+    encounterError = null;
+    renderCards();
+    try {
+      if (item.speciesId === null) await api.togglePanel("party");
+      else await api.chooseEncounter(item.encounterId, item.speciesId);
+    } catch {
+      encounterError = item.encounterId;
+    } finally {
+      openingEncounter = false;
+      renderCards();
+    }
+  });
+  return el;
 }
 
 function buildCard() {
@@ -279,7 +333,13 @@ function buildCard() {
     { class: "card", role: "button", tabindex: "-1" },
     PP.el("span", { class: "glyph" }),
     PP.el("div", { class: "text" }, PP.el("div", { class: "title" }), PP.el("div", { class: "line" })),
-    PP.el("span", { class: "meta" }, PP.el("span", { class: "agents" }), PP.el("span", { class: "when" }), PP.el("span", { class: "go" }, "›")),
+    PP.el("span", { class: "meta" },
+      PP.el("span", { class: "meta-copy" },
+        PP.el("span", { class: "meta-top" }, PP.el("span", { class: "agents" }), PP.el("span", { class: "when" })),
+        PP.el("span", { class: "subagents", hidden: true }),
+      ),
+      PP.el("span", { class: "go" }, "›"),
+    ),
     PP.el("button", { class: "x", type: "button", title: "Dismiss" }, "×"),
   );
   el.addEventListener("click", (e) => {
@@ -292,23 +352,14 @@ function buildCard() {
       return;
     }
     if (item.kind === "event") {
-      if (item.id === "pending:encounter") {
-        api.togglePanel("party");
-        return;
-      }
       removeEventCard(item.id);
       api.togglePanel(item.action === "party" ? "party" : "agents");
     } else if (item.kind === "group") {
       // Unfold the running threads in place, like ChatGPT's activity tray.
-      clearTimeout(collapseTimer);
-      expanded = true;
-      renderCards();
+      setExpanded(true);
     } else {
-      api.openSession(item.id);
+      api.openSession(item.id).catch(() => {}); // the error is in state
     }
-  });
-  el.addEventListener("animationend", (e) => {
-    if (e.animationName.startsWith("card-in")) el.classList.remove("enter");
   });
   return el;
 }
@@ -317,10 +368,20 @@ function updateCard(el, item, isNew) {
   const prevStatus = el.dataset.status;
   el.dataset.id = item.id;
   el.dataset.status = item.status;
+  if (item.kind === "encounter") {
+    el.querySelector(".title").textContent = item.title;
+    const line = el.querySelector(".line");
+    line.textContent = item.line;
+    line.hidden = !item.line;
+    el.querySelector(".encounter-action").textContent = item.speciesId === null ? "Choose" : "Catch";
+    el.disabled = openingEncounter;
+    return;
+  }
   el.style.setProperty("--tone", TONE[item.status] ?? TONE.working);
-  el.title = item.kind === "event" ? "" : item.kind === "group" ? "Show each thread" : "Open thread";
+  el.title = item.openError ?? (item.kind === "event" ? "" : item.kind === "group" ? "Show each thread" : "Open thread");
   const title = el.querySelector(".title");
   const line = el.querySelector(".line");
+  line.classList.toggle("open-error", Boolean(item.openError));
   if (title.textContent !== item.title) title.textContent = item.title;
   if (line.textContent !== item.line) {
     line.textContent = item.line;
@@ -331,6 +392,9 @@ function updateCard(el, item, isNew) {
     }
   }
   el.querySelector(".when").textContent = item.when ?? "";
+  const subagents = el.querySelector(".subagents");
+  subagents.hidden = !item.subagentCount;
+  subagents.textContent = item.subagentCount ? `${item.subagentCount} ${item.subagentCount === 1 ? "subagent" : "subagents"}` : "";
   const agents = item.agents ?? (item.agent ? [item.agent] : []);
   const dots = el.querySelector(".agents");
   const key = agents.join(",");
@@ -350,7 +414,7 @@ function updateCard(el, item, isNew) {
 /** Keyed render with enter/leave animations and FLIP for cards that move. */
 function renderCards() {
   if (!state) return;
-  const { items, hidden, shownSessions } = visibleItems();
+  const { items, hidden, hiddenAttention, shownSessions } = visibleItems();
   const flip = !skipFlip;
   skipFlip = false;
   const first = new Map();
@@ -376,7 +440,10 @@ function renderCards() {
     let el = cardEls.get(item.id);
     const isNew = !el;
     if (isNew) {
-      el = buildCard();
+      el = item.kind === "encounter" ? buildEncounterCard() : buildCard();
+      el.addEventListener("animationend", (e) => {
+        if (e.animationName.startsWith("card-in")) el.classList.remove("enter");
+      });
       el.classList.add("enter");
       el.style.setProperty("--delay", `${entering++ * 45}ms`);
       cardEls.set(item.id, el);
@@ -399,7 +466,9 @@ function renderCards() {
   }
 
   if (hidden > 0 && (shownSessions > 0 || expanded)) {
-    moreEl.textContent = expanded ? `View all ${state.sessions.length} agents` : `+${hidden} more`;
+    const label = expanded ? `View all ${state.sessions.length} agents` : `+${hidden} more`;
+    moreEl.textContent = hiddenAttention ? `${label} · ${PP.STATUS[hiddenAttention].label}` : label;
+    moreEl.style.setProperty("--tone", TONE[hiddenAttention] ?? "");
     moreEl.title = "Open the agent list";
     moreEl.classList.remove("hidden");
   } else {
@@ -442,17 +511,20 @@ function removeEventCard(id) {
 }
 
 function setExpanded(v) {
-  clearTimeout(collapseTimer);
   if (v) {
+    clearTimeout(collapseTimer);
+    collapseTimer = null;
     if (!expanded) {
       expanded = true;
       renderCards();
     }
-  } else if (expanded) {
+  } else if (expanded && (collapseTimer === null || dragging)) {
+    clearTimeout(collapseTimer);
     collapseTimer = setTimeout(() => {
+      collapseTimer = null;
       expanded = false;
       renderCards();
-    }, 450);
+    }, dragging ? 450 : TRAY_COLLAPSE_MS);
   }
 }
 
@@ -596,12 +668,19 @@ async function drain() {
   try {
     while (queue.length) {
       const e = queue.shift();
-      if (e.type === "encounter") await playEncounter(e);
-      else if (e.type === "evolved") await playEvolution(e);
-      else if (e.type === "level-up") playLevelUp(e);
-      else if (e.type === "encounter-choice") {
-        hop();
+      if (e.type === "encounter") {
+        playingEncounter = true;
         renderCards();
+        try {
+          await playEncounter(e);
+        } finally {
+          playingEncounter = false;
+          renderCards();
+        }
+      } else if (e.type === "evolved") await playEvolution(e);
+      else if (e.type === "level-up") playLevelUp(e);
+      else if (e.type === "encounter-ready") {
+        hop();
       } else if (e.type === "stars") {
         const unlocked = e.unlocked.length ? `Unlocked: ${e.unlocked.join(", ")}` : `${e.to - e.from === 1 ? "A new star" : `${e.to - e.from} new stars`} for raising your Pokémon`;
         pushEventCard({ title: `★ ${e.to} Trainer stars`, line: unlocked, action: "party" }, e.unlocked.length ? 12000 : 6000);
@@ -623,6 +702,7 @@ api.onGameEvent((e) => {
     if (i >= 0) queue.splice(i, 1);
   }
   queue.push(e);
+  if (busy && e.type === "encounter") renderCards();
   drain();
 });
 
@@ -678,6 +758,13 @@ function release() {
   api.petDragEnd({});
 }
 hit.addEventListener("pointerup", release);
+hit.addEventListener("pointercancel", release);
+// The window follows the cursor while dragging, so moves keep arriving here. If one comes with
+// the button already up, the pointerup went missing (released over another window, a native
+// menu ate it...): drop the pet instead of leaving it stuck to the cursor.
+document.addEventListener("pointermove", (ev) => {
+  if (pressing && !(ev.buttons & 1)) release();
+});
 hit.addEventListener("contextmenu", (ev) => {
   ev.preventDefault();
   api.petMenu();
@@ -685,6 +772,8 @@ hit.addEventListener("contextmenu", (ev) => {
 hit.addEventListener("lostpointercapture", release);
 
 api.onPetDrag((d) => {
+  // Main is still dragging but the button isn't held here (e.g. the page reloaded mid-drag).
+  if ((d.phase === "start" || d.phase === "move") && !pressing) return api.petDragEnd({});
   if (d.phase === "start") {
     drag.dist = 0;
     drag.row = 0;

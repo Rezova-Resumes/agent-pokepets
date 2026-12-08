@@ -1,7 +1,11 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const game = require("../src/main/game");
+const { JsonStore } = require("../src/main/store");
 const POKEDEX = require("../data/pokedex.json");
 
 const settings = { tokensPerXp: 25_000, encounterEvery: 100_000_000 };
@@ -26,16 +30,42 @@ test("starter begins at Lv 5 and the first encounter is 100M away", () => {
   assert.equal(s.nextEncounterAt, 100_000_000);
 });
 
-test("crossing 100M gives exactly one encounter, and repeats don't re-award", () => {
+test("crossing 100M saves one encounter until claimed, including after a restart", () => {
   const s = starter(4);
   let events = game.addTokens(s, 99_999_999, ctx());
-  assert.equal(events.filter((e) => e.type === "encounter").length, 0);
+  assert.equal(events.filter((e) => e.type === "encounter-ready").length, 0);
   events = game.addTokens(s, 1, ctx());
-  assert.equal(events.filter((e) => e.type === "encounter").length, 1);
-  assert.equal(s.pets.length, 2);
+  const ready = events.filter((e) => e.type === "encounter-ready");
+  assert.equal(ready.length, 1);
+  assert.equal(s.pets.length, 1);
   events = game.addTokens(s, 10, ctx());
-  assert.equal(events.filter((e) => e.type === "encounter").length, 0);
+  assert.equal(events.filter((e) => e.type === "encounter-ready").length, 0);
   assert.equal(s.nextEncounterAt, 200_000_000);
+  const restored = JSON.parse(JSON.stringify(s));
+  assert.equal(restored.pendingEncounters.length, 1);
+  const { id, options } = ready[0];
+  const [reward] = game.chooseEncounter(restored, id, options[0].speciesId, { rng: () => 0.75 });
+  assert.equal(reward.type, "encounter");
+  assert.equal(reward.speciesId, options[0].speciesId);
+  assert.equal(restored.pets.length, 2);
+  assert.equal(restored.pets[1].metAtTokens, 100_000_000);
+  assert.equal(restored.pendingEncounters.length, 0);
+  assert.throws(() => game.chooseEncounter(restored, id, reward.speciesId), /encounter is gone/);
+  assert.equal(restored.pets.length, 2);
+});
+
+test("an older save can queue a burst of encounters without auto-catching overflow", () => {
+  const s = starter(1);
+  delete s.pendingEncounters;
+  for (const speciesId of [6, 9]) s.pets.push({ uid: `old-${speciesId}`, speciesId, xp: game.xpForLevel(30) });
+  const events = game.addTokens(s, 600_000_000, ctx());
+  assert.equal(s.pets.length, 3);
+  assert.equal(events.filter((e) => e.type === "encounter-ready").length, 6);
+  assert.equal(events.filter((e) => e.type === "encounter").length, 0);
+  assert.ok(s.pendingEncounters.every((e) => e.options.length >= 2));
+  assert.deepEqual(s.pendingEncounters.map((e) => e.milestone), [
+    100_000_000, 200_000_000, 300_000_000, 400_000_000, 500_000_000, 600_000_000,
+  ]);
 });
 
 test("Charmander auto-evolves through Charmeleon to Charizard", () => {
@@ -44,6 +74,43 @@ test("Charmander auto-evolves through Charmeleon to Charizard", () => {
   const evolved = events.filter((e) => e.type === "evolved").map((e) => e.toId);
   assert.deepEqual(evolved, [5, 6]);
   assert.equal(game.equipped(s).speciesId, 6);
+});
+
+test("a favorite survives evolution and a profile reload, and can be cleared", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-favorites-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "game.json");
+  const oldSave = starter(4);
+  delete oldSave.pets[0].favorite;
+  fs.writeFileSync(file, JSON.stringify(oldSave));
+
+  const store = new JsonStore(file, game.initialState());
+  const pet = game.equipped(store.data);
+  assert.deepEqual(game.updatePet(store.data, pet.uid, { favorite: true }, ctx()), []);
+  game.addTokens(store.data, (game.xpForLevel(16) - pet.xp) * settings.tokensPerXp, ctx());
+  store.save();
+
+  const reloaded = new JsonStore(file, game.initialState());
+  const evolved = game.equipped(reloaded.data);
+  assert.equal(evolved.uid, pet.uid);
+  assert.equal(evolved.speciesId, 5);
+  assert.equal(evolved.favorite, true);
+  game.updatePet(reloaded.data, pet.uid, { favorite: false }, ctx());
+  reloaded.save();
+  assert.equal(game.equipped(new JsonStore(file, game.initialState()).data).favorite, false);
+});
+
+test("favorites belong to individual pets even when they share a species", () => {
+  const s = starter(25);
+  const pet = game.equipped(s);
+  const duplicate = { ...pet, uid: "second-pikachu", shiny: true };
+  s.pets.push(duplicate);
+
+  game.updatePet(s, duplicate.uid, { favorite: true }, ctx());
+  assert.equal(pet.favorite, false);
+  assert.equal(duplicate.favorite, true);
+  assert.equal(s.equippedUid, pet.uid);
+  assert.throws(() => game.updatePet(s, "missing", { favorite: true }, ctx()), /No such pet/);
 });
 
 test("Everstone blocks evolution; removing it evolves", () => {
@@ -79,6 +146,8 @@ test("Eevee waits for a choice, and only eligible branches are offered", () => {
 test("only the equipped pet earns XP", () => {
   const s = starter(1);
   game.addTokens(s, 100_000_000, ctx());
+  const [{ id, options }] = s.pendingEncounters;
+  game.chooseEncounter(s, id, options[0].speciesId, { rng: () => 0.75 });
   const wild = s.pets[1];
   const xp = wild.xp;
   game.addTokens(s, 50_000_000, ctx());
@@ -167,10 +236,12 @@ test("perks: 10 stars offer a choice of 2, 20 a choice of 3 with no repeats", ()
   for (const id of [6, 9, 3, 149]) s.pets.push({ uid: "x" + id, speciesId: id, xp: game.xpForLevel(30) });
   assert.equal(game.totalStars(s, POKEDEX), 20);
   const events = game.addTokens(s, 100_000_000, ctx(Math.random));
-  const choice = events.find((e) => e.type === "encounter-choice");
+  const choice = events.find((e) => e.type === "encounter-ready");
   assert.equal(choice.options.length, 3);
   assert.equal(new Set(choice.options.map((o) => o.speciesId)).size, 3);
   const before = s.pets.length;
+  assert.throws(() => game.chooseEncounter(s, choice.id, -1), /Not one of the choices/);
+  assert.equal(s.pendingEncounters[0].id, choice.id);
   const [caught] = game.chooseEncounter(s, choice.id, choice.options[1].speciesId);
   assert.equal(caught.speciesId, choice.options[1].speciesId);
   assert.equal(s.pets.length, before + 1);

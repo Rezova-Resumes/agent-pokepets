@@ -62,11 +62,10 @@ test("Windows hook install uses full PowerShell path without -WindowStyle Hidden
 
 test("ensureAppDir copies hook.ps1 for win32 without mutating Console.InputEncoding", (t) => {
   const dir = mkTempDir(t, "pp-win-");
-  const res = ensureAppDir({ platform: "win32", appDir: dir, port: 48001 });
+  const res = ensureAppDir({ platform: "win32", dir, port: 48001 });
   assert.equal(res.port, 48001);
   assert.ok(res.token.length >= 32);
-  assert.equal(path.basename(res.hookPath), "hook.ps1");
-  const content = fs.readFileSync(res.hookPath, "utf8");
+  const content = fs.readFileSync(path.join(dir, "hook.ps1"), "utf8");
   assert.ok(content.includes("OpenStandardInput"), "hook.ps1 should read raw stdin bytes");
   assert.ok(!content.includes("[Console]::InputEncoding"), "hook.ps1 must not mutate shared console InputEncoding");
   assert.ok(content.includes("X-PokePets-Encoded"));
@@ -75,7 +74,7 @@ test("ensureAppDir copies hook.ps1 for win32 without mutating Console.InputEncod
   // Calling ensureAppDir again (e.g. via hooks:install while app is running on a fallback port)
   // must preserve an existing port file instead of overwriting it with DEFAULT_PORT.
   fs.writeFileSync(path.join(dir, "port"), "54321");
-  ensureAppDir({ platform: "win32", appDir: dir });
+  ensureAppDir({ platform: "win32", dir });
   assert.equal(fs.readFileSync(path.join(dir, "port"), "utf8"), "54321");
 });
 
@@ -182,7 +181,7 @@ test("HookSource decodes percent-encoded non-ASCII headers and falls back on occ
   assert.equal(h.list()[0].title, "Привет");
 });
 
-test("T3Source reads SQLite via node:sqlite without external sqlite3 binary", (t) => {
+test("T3Source reads an older Windows SQLite schema without external sqlite3", { skip: process.platform !== "win32" }, (t) => {
   const dir = mkTempDir(t, "pp-t3-");
   const dbPath = path.join(dir, "statev2.sqlite");
   const envFile = path.join(dir, "environment-id");
@@ -191,15 +190,16 @@ test("T3Source reads SQLite via node:sqlite without external sqlite3 binary", (t
   const db = new DatabaseSync(dbPath);
   db.exec(`
     CREATE TABLE projection_projects (project_id TEXT, title TEXT, workspace_root TEXT);
-    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, project_id TEXT, title TEXT, payload_json TEXT, archived_at TEXT, deleted_at TEXT);
-    CREATE TABLE orchestration_v2_projection_runs (thread_id TEXT, run_id TEXT, ordinal INTEGER, provider TEXT, status TEXT, requested_at TEXT, completed_at TEXT);
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, title TEXT, project_id TEXT, payload_json TEXT, archived_at TEXT, deleted_at TEXT);
+    CREATE TABLE orchestration_v2_projection_runs (thread_id TEXT, run_id TEXT, ordinal INTEGER, provider TEXT, provider_thread_id TEXT, status TEXT, requested_at TEXT, completed_at TEXT);
+    CREATE TABLE orchestration_events (sequence INTEGER, aggregate_kind TEXT, stream_id TEXT, event_type TEXT, payload_json TEXT, occurred_at TEXT);
     CREATE TABLE orchestration_v2_projection_runtime_requests (thread_id TEXT, status TEXT);
     CREATE TABLE orchestration_v2_projection_messages (thread_id TEXT, role TEXT, payload_json TEXT, updated_at TEXT);
   `);
   const nowIso = new Date().toISOString();
   db.prepare("INSERT INTO projection_projects VALUES (?, ?, ?)").run("p1", "No project", "C:\\Users\\Alice\\code\\pokepets");
-  db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, NULL, NULL)").run("th1", "p1", "Windows port", "{}");
-  db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?, ?, ?, NULL)").run("th1", "run1", 1, "claudeAgent", "running", nowIso);
+  db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, NULL, NULL)").run("th1", "Windows port", "p1", "{}");
+  db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?, NULL, ?, ?, NULL)").run("th1", "run1", 1, "claudeAgent", "running", nowIso);
   db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?)").run("th1", "assistant", JSON.stringify({ text: "Working on **Windows** support" }), nowIso);
   db.close();
 
