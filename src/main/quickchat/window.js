@@ -34,6 +34,7 @@ class ComposerWindow {
    * @param {(height: number) => void} [o.beforePlace]  Called before placing, with the window height.
    * @param {() => void} [o.onHide]
    * @param {() => Promise<string|null>} [o.frontmost]  The frontmost app's bundle id (default: lsappinfo).
+   * @param {string} [o.platform]  For tests (default: process.platform).
    */
   constructor(o) {
     Object.assign(this, o);
@@ -163,7 +164,7 @@ class ComposerWindow {
 
   #focus() {
     if (this.headless) return;
-    this.app.focus({ steal: true });
+    if ((this.platform ?? process.platform) === "darwin") this.app.focus({ steal: true });
     this.win.focus();
   }
 
@@ -203,7 +204,15 @@ class ComposerWindow {
     const release = this.focusHold.acquire();
     return ({ behind = null } = {}) => {
       const blurred = release();
-      if (!blurred || this.headless) return Promise.resolve("kept");
+      if (blurred === null || this.headless) return Promise.resolve("kept");
+      // Off macOS there's no lsappinfo to tell who's in front (and no Keychain prompt): focus the
+      // window again, as pickFiles always did there, instead of hiding it.
+      if (!this.frontmost && (this.platform ?? process.platform) !== "darwin") {
+        if (!this.isVisible()) return Promise.resolve("kept");
+        this.win.focus();
+        return Promise.resolve("refocused");
+      }
+      if (!blurred) return Promise.resolve("kept");
       return settleAfterHold({
         blurred,
         behind,

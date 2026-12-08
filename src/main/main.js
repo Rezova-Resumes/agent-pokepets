@@ -1310,7 +1310,9 @@ function ensurePetVisible() {
 const KEYCHAIN_PROMPT_MS = 150; // a read that took longer waited on a prompt
 const KEYCHAIN_SETTLE_MS = 750; // room for AppKit to deliver the blur queued while it waited
 function throughKeychainPrompt(hold, statuses, fn) {
-  if (!statuses.includes(t3Connection.view().status)) return fn();
+  // Only macOS shows a prompt for the read (Windows' DPAPI never does); the simulated Keychain
+  // in test profiles behaves like macOS.
+  if ((!IS_MAC && !TEST_KEYCHAIN) || !statuses.includes(t3Connection.view().status)) return fn();
   const release = hold();
   // Started before the read, so it sees the app order from before any prompt.
   const behind = HEADLESS || !IS_MAC ? null : appBehind().catch(() => null);
@@ -1345,7 +1347,10 @@ function holdPanel() {
         panelWin.focus();
       },
       hide: () => {
-        if (!pendingSessionOpens && (!DEBUG || !process.env.POKEPETS_KEEP_PANEL)) panelWin.hide();
+        if (!pendingSessionOpens && (!DEBUG || !process.env.POKEPETS_KEEP_PANEL)) {
+          panelBlurredAt = Date.now();
+          panelWin.hide();
+        }
       },
     });
   };

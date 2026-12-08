@@ -78,7 +78,11 @@ function asnArg(asn) {
   return m ? `ASN:${m[1]}-0x${m[2]}:` : null;
 }
 
+// lsappinfo and open are macOS tools: elsewhere these report nothing instead of trying them.
+const IS_MAC = process.platform === "darwin";
+
 async function frontmostRaw() {
+  if (!IS_MAC) return null;
   const asn = asnArg(await run("/usr/bin/lsappinfo", ["front"]));
   if (!asn) return null;
   const info = await run("/usr/bin/lsappinfo", ["info", "-only", "bundleid", asn]);
@@ -104,6 +108,7 @@ async function isFrontmost(ownIds = []) {
  * right before a synchronous Keychain read captures the order from before any prompt.
  */
 function appBehind() {
+  if (!IS_MAC) return Promise.resolve(null);
   const script = 'a=$(/usr/bin/lsappinfo visibleProcessList | /usr/bin/sed -nE "1s/^ASN:(0x[0-9a-fA-F]+)-(0x)?([0-9a-fA-F]+)-.*/ASN:\\1-0x\\3:/p"); [ -n "$a" ] && exec /usr/bin/lsappinfo info -only bundleid "$a"';
   return run("/bin/sh", ["-c", script]).then((stdout) => {
     const id = /"CFBundleIdentifier"="([^"]+)"/.exec(stdout)?.[1] ?? null;
@@ -113,7 +118,7 @@ function appBehind() {
 
 /** Brings an app back to the front. Ignores ids that don't look like bundle ids. */
 function activate(bundleId) {
-  if (!bundleId || !BUNDLE_ID.test(bundleId)) return Promise.resolve(false);
+  if (!IS_MAC || !bundleId || !BUNDLE_ID.test(bundleId)) return Promise.resolve(false);
   return new Promise((resolve) => execFile("/usr/bin/open", ["-b", bundleId], { timeout: 3000 }, (err) => resolve(!err)));
 }
 

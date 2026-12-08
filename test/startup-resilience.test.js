@@ -666,7 +666,7 @@ test("focus: lsappinfo info gets the ASN form it accepts", () => {
 // Blocks the thread the way a synchronous Keychain read waiting on a prompt does.
 const blockFor = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-test("focus: a command that finished while the main thread was blocked past its timeout keeps its output", async () => {
+test("focus: a command that finished while the main thread was blocked past its timeout keeps its output", { skip: process.platform === "win32" }, async () => {
   const { run } = require("../src/main/quickchat/focus");
   const p = run("/bin/sh", ["-c", "echo behind"], 100);
   blockFor(600);
@@ -735,4 +735,31 @@ test("view().readIssue tells windows which action can help, and clears once it's
       await s.done();
     }
   }
+});
+
+test("Quick Chat file picker off macOS: the composer is focused again afterwards, never hidden", async () => {
+  const { ComposerWindow } = require("../src/main/quickchat/window");
+  const calls = [];
+  const win = { isDestroyed: () => false, isVisible: () => true, isFocused: () => false, focus: () => calls.push("focus") };
+  const c = new ComposerWindow({ ownBundleIds: [], platform: "win32" });
+  c.win = win;
+  c.hide = () => calls.push("hide");
+  const dialog = {
+    showOpenDialog: async () => {
+      assert.equal(c.focusHold.absorbBlur(), true, "the dialog's blur is held");
+      return { canceled: false, filePaths: ["C:\\a.png"] };
+    },
+  };
+  assert.deepEqual(await c.pickFiles(dialog, {}), ["C:\\a.png"]);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(calls, ["focus"]);
+  // On macOS the same release goes through settleAfterHold (here: front app unknown → hidden).
+  const mac = new ComposerWindow({ ownBundleIds: ["x"], platform: "darwin", frontmost: async () => null });
+  const macCalls = [];
+  mac.win = { ...win, focus: () => macCalls.push("focus") };
+  mac.hide = () => macCalls.push("hide");
+  const release = mac.hold();
+  mac.focusHold.absorbBlur();
+  assert.equal(await release(), "hidden");
+  assert.deepEqual(macCalls, ["hide"]);
 });
