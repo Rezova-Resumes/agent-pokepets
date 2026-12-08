@@ -627,6 +627,13 @@ input[type="number"]:focus {
 #tab-settings .field > :not(.label) {
   flex: none;
 }
+/* Two stacked buttons in one Settings row (T3 Code: Try again, Connect again). */
+.row-actions {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
 .seg {
   display: inline-flex;
   padding: 2px;

@@ -90,6 +90,20 @@ async function load({ refresh = false, fresh = false } = {}) {
   } catch (err) {
     data = { ready: false, error: err.message, connection: {} };
   }
+  await afterLoad({ fresh });
+}
+
+// Asks the Keychain for the stored sign-in once more (after macOS said no), then reloads.
+async function unlock() {
+  try {
+    data = await qc.unlock();
+  } catch (err) {
+    data = { ready: false, error: err.message, connection: {} };
+  }
+  await afterLoad({ fresh: false });
+}
+
+async function afterLoad({ fresh }) {
   if (!prompt.value && data.draft) prompt.value = data.draft;
   if (data.ready) {
     initSelection({ fresh: fresh && !prompt.value.trim() });
@@ -139,6 +153,11 @@ function renderNotice() {
   }
   const settingsBtn = el("button", { type: "button", onclick: () => qc.openSettings() }, "Settings");
   if (c.status === "connecting") return set("Finish connecting T3 Code in your browser.", settingsBtn);
+  if (c.status === "locked" || c.status === "unavailable") {
+    // The rest of the app works without it; only Quick Chat needs the stored sign-in.
+    const again = el("button", { type: "button", class: "secondary", onclick: () => unlock() }, c.status === "locked" ? "Unlock" : "Try again");
+    return set(c.error ?? "Your T3 Code sign-in is locked in the macOS Keychain.", again, settingsBtn);
+  }
   if (c.status !== "connected") return set(c.error && c.status !== "signed-out" ? c.error : "Connect T3 Code to use Quick Chat.", settingsBtn);
   if (c.access === "read-only") return set("This T3 sign-in is read only. Connect again with Approval required.", settingsBtn);
   const retry = el("button", { type: "button", class: "secondary", onclick: () => load({ refresh: true }) }, "Retry");

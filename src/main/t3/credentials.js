@@ -16,22 +16,49 @@ class CredentialStore {
   }
 
   /** The stored sign-in for this T3, or null. Never throws. */
-  load({ environmentId } = {}) {
+  load(opts) {
+    return this.read(opts).cred;
+  }
+
+  /**
+   * Reads the stored sign-in, saying why there isn't one. Never throws, and never deletes the
+   * file: a Keychain that's locked, denied or briefly unavailable must not cost the sign-in.
+   *
+   * This is the only place that touches the Keychain on the way in, and Electron's safeStorage
+   * is synchronous: while macOS asks whether the app may use its key, the calling thread waits.
+   * So it's called only once the app's windows are up and something needs the sign-in.
+   *
+   * @returns {{ cred: object | null, reason: "ok" | "missing" | "unavailable" | "unreadable" | "invalid" }}
+   *   `unavailable`: no Keychain key (denied, locked, or encryption off). `unreadable`: the key
+   *   didn't decrypt the file (a reset Keychain, or a key the app wasn't allowed to use).
+   *   `invalid`: decrypted, but for another profile, T3 install or format.
+   */
+  read({ environmentId } = {}) {
     let raw;
     try {
       raw = fs.readFileSync(this.file);
     } catch {
-      return null;
+      return { cred: null, reason: "missing" };
+    }
+    let text;
+    try {
+      if (!this.cipher.isEncryptionAvailable()) return { cred: null, reason: "unavailable" };
+    } catch {
+      return { cred: null, reason: "unavailable" };
     }
     try {
-      if (!this.cipher.isEncryptionAvailable()) return null;
-      const c = JSON.parse(this.cipher.decryptString(raw));
-      if (c.v !== 1 || c.service !== this.service || typeof c.token !== "string") return null;
-      if (!c.origin) return null;
-      if (environmentId && c.environmentId && c.environmentId !== environmentId) return null;
-      return { token: c.token, expiresAt: c.expiresAt, scope: c.scope ?? "", access: c.access ?? null, origin: c.origin, environmentId: c.environmentId ?? null, label: c.label ?? null };
+      text = this.cipher.decryptString(raw);
     } catch {
-      return null; // unreadable, e.g. after a Keychain reset: treat as signed out
+      return { cred: null, reason: "unreadable" };
+    }
+    try {
+      const c = JSON.parse(text);
+      if (c.v !== 1 || c.service !== this.service || typeof c.token !== "string") return { cred: null, reason: "invalid" };
+      if (!c.origin) return { cred: null, reason: "invalid" };
+      if (environmentId && c.environmentId && c.environmentId !== environmentId) return { cred: null, reason: "invalid" };
+      return { cred: { token: c.token, expiresAt: c.expiresAt, scope: c.scope ?? "", access: c.access ?? null, origin: c.origin, environmentId: c.environmentId ?? null, label: c.label ?? null }, reason: "ok" };
+    } catch {
+      return { cred: null, reason: "invalid" };
     }
   }
 

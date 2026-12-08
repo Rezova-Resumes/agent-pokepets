@@ -798,6 +798,15 @@ function t3ConnectionRows() {
     const hint = [el("small", {}, `${level}${until ? ` · until ${until}` : ""}`), c.error ? warn(c.error) : null, access];
     return [field(`Connected${c.label ? ` to ${c.label}` : ""}`, hint, btn("Disconnect", () => t3Action(() => api.t3Disconnect())))];
   }
+  if (c.status === "locked") {
+    // Stored, but not read from the Keychain yet: that waits until Quick Chat needs it, so a
+    // Keychain prompt never holds up the pet or the menu bar icon.
+    return [field("Signed in to T3 Code", "Locked in the macOS Keychain until Quick Chat needs it.", btn("Unlock", () => t3Action(() => api.t3Unlock())))];
+  }
+  if (c.status === "unavailable") {
+    const connect = el("button", { class: "btn", "aria-disabled": t3Busy ? "true" : null, "data-key": "t3:connect", onclick: () => t3Action(() => api.t3Connect()) }, "Connect again");
+    return [field("T3 Code sign-in locked", warn(c.error ?? "The macOS Keychain didn't allow access."), el("span", { class: "row-actions" }, btn("Try again", () => t3Action(() => api.t3Unlock()), true), connect))];
+  }
   const hint = c.error ? warn(c.error) : `Lets ${who} start and message T3 threads from Quick Chat.`;
   return [field("Connect T3 Code", hint, btn("Connect", () => t3Action(() => api.t3Connect()), true))];
 }

@@ -212,6 +212,10 @@ const STATES = {
     s.settings.tokensPerXp = 1e12;
     const adv = document.querySelector("#tab-settings details.advanced");
     if (adv) adv.open = true;`,
+  // A stored sign-in not read from the Keychain yet (launch never touches it), and one the
+  // Keychain refused.
+  "t3-locked": `s.t3Connection = { status: "locked", error: null, access: null, expiresAt: null, label: null, origin: null };`,
+  "t3-keychain-unavailable": `s.t3Connection = { status: "unavailable", error: "Agent PokePets couldn't use its key in the macOS Keychain, so your T3 Code sign-in stays locked. Allow access when macOS asks, then Try again.", access: null, expiresAt: null, label: null, origin: null };`,
 };
 await panel.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
 await panel.eval(`document.documentElement.style.background = ${JSON.stringify(BACKDROP.light)}; true`);
