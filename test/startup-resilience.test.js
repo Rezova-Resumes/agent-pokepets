@@ -762,4 +762,8 @@ test("Quick Chat file picker off macOS: the composer is focused again afterwards
   mac.focusHold.absorbBlur();
   assert.equal(await release(), "hidden");
   assert.deepEqual(macCalls, ["hide"]);
+  // …and with no blur during the hold it is simply kept: no focus, no hide.
+  const release2 = mac.hold();
+  assert.equal(await release2(), "kept");
+  assert.deepEqual(macCalls, ["hide"]);
 });
