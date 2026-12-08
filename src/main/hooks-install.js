@@ -41,7 +41,8 @@ function commandFor(agent, { platform = process.platform, hookPath, powershellPa
   const target = hookPath ?? path.join(APP_DIR, hookFileName(platform));
   if (platform === "win32") {
     const ps = powershellPath ?? windowsPowerShellPath();
-    return `${quoteWin(ps)} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ${quoteWin(target)} ${agent}`;
+    const psCmd = /\s/.test(ps) ? quoteWin(ps) : ps.replace(/\\/g, "/");
+    return `${psCmd} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ${quoteWin(target)} ${agent}`;
   }
   return `${quotePosix(target)} ${agent}`;
 }
@@ -59,7 +60,8 @@ function ensureAppDir({ port = DEFAULT_PORT, source, platform = process.platform
   fs.mkdirSync(appDir, { recursive: true, mode: 0o700 });
   const tokenFile = path.join(appDir, "token");
   if (!fs.existsSync(tokenFile)) fs.writeFileSync(tokenFile, crypto.randomBytes(24).toString("hex"), { mode: 0o600 });
-  fs.writeFileSync(path.join(appDir, "port"), String(port));
+  const portFile = path.join(appDir, "port");
+  if (!fs.existsSync(portFile)) fs.writeFileSync(portFile, String(port));
   const script = fs.readFileSync(srcPath, "utf8");
   if (!fs.existsSync(dstPath) || fs.readFileSync(dstPath, "utf8") !== script) {
     fs.writeFileSync(dstPath, script, platform === "win32" ? undefined : { mode: 0o755 });

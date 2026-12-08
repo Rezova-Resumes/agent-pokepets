@@ -38,7 +38,7 @@ test("Windows hook install uses full PowerShell path without -WindowStyle Hidden
 
   const winHookPath = "C:\\Users\\Alice Smith\\.agent-pokepets\\hook.ps1";
   const cmd = commandFor("claude", { platform: "win32", hookPath: winHookPath, powershellPath: psPath });
-  assert.ok(cmd.startsWith(`"${psPath}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `));
+  assert.ok(cmd.startsWith("C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "));
   assert.ok(!cmd.includes("-WindowStyle"), "must not pass -WindowStyle Hidden which can hide the user's terminal");
   assert.ok(cmd.includes(`"${winHookPath}" claude`));
   assert.equal(isOurHook(cmd), true);
@@ -71,6 +71,12 @@ test("ensureAppDir copies hook.ps1 for win32 without mutating Console.InputEncod
   assert.ok(!content.includes("[Console]::InputEncoding"), "hook.ps1 must not mutate shared console InputEncoding");
   assert.ok(content.includes("X-PokePets-Encoded"));
   assert.ok(content.includes("-WorkingDirectory"));
+
+  // Calling ensureAppDir again (e.g. via hooks:install while app is running on a fallback port)
+  // must preserve an existing port file instead of overwriting it with DEFAULT_PORT.
+  fs.writeFileSync(path.join(dir, "port"), "54321");
+  ensureAppDir({ platform: "win32", appDir: dir });
+  assert.equal(fs.readFileSync(path.join(dir, "port"), "utf8"), "54321");
 });
 
 test("Windows terminal detection, file paths, and case-insensitive T3 host check", () => {
