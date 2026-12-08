@@ -1269,8 +1269,8 @@ function ensurePetVisible() {
 // the hold ends on the next tick. If it blocked, the hold lasts a moment longer to take the
 // queued blur. Then the window is focused again if Agent PokePets is in front, or brought back
 // if macOS handed activation to the app that was behind it (this app has no Dock icon); if
-// you've moved to another app it's hidden (see focus-hold.js). It never takes focus from an
-// app you chose.
+// you've moved to any other app it's hidden (see focus-hold.js). Once focus has come back to
+// the window, a later blur is handled as usual.
 // `statuses`: the sign-in states in which `fn` reads the Keychain.
 const KEYCHAIN_PROMPT_MS = 150; // a read that took longer waited on a prompt
 const KEYCHAIN_SETTLE_MS = 750; // room for AppKit to deliver the blur queued while it waited

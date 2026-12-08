@@ -585,6 +585,19 @@ test("focus hold: holds nest, and only the last release reports an absorbed blur
   h.absorbBlur();
   h.focused(); // focus came back during the hold
   assert.equal(c(), false);
+  // Once focus has come back during a hold, the prompt is done: clicking into another app
+  // while the hold winds down is handled as usual, not absorbed (and then taken back).
+  const d = h.acquire();
+  assert.equal(h.absorbBlur(), true, "the prompt's blur");
+  h.focused();
+  assert.equal(h.absorbBlur(), false, "you leaving afterwards");
+  const e = h.acquire(); // a new prompt (Try again) can be absorbed again
+  assert.equal(h.absorbBlur(), true);
+  e();
+  assert.equal(d(), true);
+  const f = h.acquire();
+  assert.equal(h.absorbBlur(), true, "a fresh hold starts over");
+  f();
 });
 
 test("focus hold: after a prompt it refocuses only when that can't take focus from an app you chose", async () => {
@@ -662,6 +675,10 @@ test("focus: a command that finished while the main thread was blocked past its 
   const started = Date.now();
   assert.equal(await run("/bin/sh", ["-c", "sleep 5"], 100), "");
   assert.ok(Date.now() - started < 2000);
+  // One that exited while something it started still holds the pipe doesn't hang.
+  const t0 = Date.now();
+  assert.equal(await run("/bin/sh", ["-c", "echo early; sleep 3 &"], 100), "early\n");
+  assert.ok(Date.now() - t0 < 2000);
 });
 
 test("focus: the real lsappinfo names the app behind, even across a blocked main thread", { skip: process.platform !== "darwin" }, async (t) => {

@@ -12,6 +12,9 @@ class FocusHold {
   constructor() {
     this.count = 0;
     this.blurred = false;
+    // Focus came back after a blur during this hold: whatever took it (the prompt, the sheet)
+    // is done, so a blur after that is you leaving, and is handled as usual.
+    this.returned = false;
   }
 
   get held() {
@@ -20,7 +23,7 @@ class FocusHold {
 
   /** For the window's blur handler. True if the blur was absorbed, so the handler does nothing. */
   absorbBlur() {
-    if (!this.held) return false;
+    if (!this.held || this.returned) return false;
     this.blurred = true;
     return true;
   }
@@ -35,6 +38,7 @@ class FocusHold {
 
   /** For the window's focus handler: focus came back, so the earlier blur no longer matters. */
   focused() {
+    if (this.held && this.blurred) this.returned = true;
     this.blurred = false;
   }
 
@@ -44,6 +48,7 @@ class FocusHold {
    */
   acquire() {
     this.count++;
+    this.returned = false; // a new prompt or sheet may take focus again
     let done = false;
     return () => {
       if (done) return null;
@@ -52,6 +57,7 @@ class FocusHold {
       if (this.count > 0) return null;
       const blurred = this.blurred;
       this.blurred = false;
+      this.returned = false;
       return blurred;
     };
   }
@@ -61,12 +67,13 @@ class FocusHold {
 const TRANSIENT_IDS = new Set(["com.apple.SecurityAgent", "com.apple.LocalAuthentication.UIAgent"]);
 
 /**
- * After a hold that absorbed a blur, decides what the window does, without ever taking focus
- * from an app you chose:
+ * After a hold that absorbed a blur, decides what the window does:
  *  - this app is in front (macOS gave it back when the prompt closed): focus the window again;
  *  - the app in front is `behind`, the regular app that was just behind this one before the
  *    prompt. This app has no Dock icon, so when a prompt closes macOS may hand activation to
- *    that app instead. You were answering our prompt, so this app is activated again;
+ *    that app instead. You were answering our prompt, so this app is activated again. That
+ *    can't be told apart from you choosing that same app while the prompt was up, which
+ *    lsappinfo can't see, so in that one case focus is taken back from it;
  *  - anything else (you moved to another app, the screen locked, or it can't be told): hide it,
  *    as the blur would have.
  * Gives up if focus came back on its own, or if a new hold started meanwhile (passing the blur
@@ -92,6 +99,7 @@ async function settleAfterHold({ blurred, isVisible, isFocused, isHeld = () => f
   for (let i = 0; i < retries && TRANSIENT_IDS.has(front); i++) {
     if (settled()) return "kept";
     await sleep(retryMs);
+    if (settled()) return "kept";
     front = await read();
   }
   const prior = behind ? await Promise.resolve(behind).catch(() => null) : null;

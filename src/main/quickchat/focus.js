@@ -39,7 +39,15 @@ function run(cmd, args, timeoutMs = 1500) {
     timer = setTimeout(
       () =>
         setImmediate(() => {
-          if (done || child.exitCode !== null || child.signalCode !== null) return; // exited: its close is on the way
+          if (done) return;
+          if (child.exitCode !== null || child.signalCode !== null) {
+            // Exited: its output is being read. Don't wait forever if something keeps the pipe open.
+            timer = setTimeout(() => {
+              child.stdout.destroy();
+              finish(child.exitCode === 0 ? out : "");
+            }, 250);
+            return;
+          }
           child.kill();
           finish("");
         }),
@@ -86,7 +94,7 @@ async function isFrontmost(ownIds = []) {
  * right before a synchronous Keychain read captures the order from before any prompt.
  */
 function appBehind() {
-  const script = 'a=$(/usr/bin/lsappinfo visibleProcessList | /usr/bin/sed -nE "s/^ASN:(0x[0-9a-fA-F]+-0x[0-9a-fA-F]+)-.*/ASN:\\1:/p"); [ -n "$a" ] && exec /usr/bin/lsappinfo info -only bundleid "$a"';
+  const script = 'a=$(/usr/bin/lsappinfo visibleProcessList | /usr/bin/sed -nE "1s/^ASN:(0x[0-9a-fA-F]+)-(0x)?([0-9a-fA-F]+)-.*/ASN:\\1-0x\\3:/p"); [ -n "$a" ] && exec /usr/bin/lsappinfo info -only bundleid "$a"';
   return run("/bin/sh", ["-c", script]).then((stdout) => {
     const id = /"CFBundleIdentifier"="([^"]+)"/.exec(stdout)?.[1] ?? null;
     return id && BUNDLE_ID.test(id) ? id : null;
