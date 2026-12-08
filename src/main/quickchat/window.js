@@ -8,6 +8,7 @@
 
 const focus = require("./focus");
 const { placeComposer } = require("./placement");
+const { FocusHold, settleAfterHold } = require("../focus-hold");
 
 // The card is 360 wide. The window adds a 16-point transparent margin, wider than the card's
 // shadow reaches (2 + 8 points), so the shadow fades out before the window edge instead of being
@@ -32,9 +33,12 @@ class ComposerWindow {
    * @param {(win) => void} [o.onCreate]
    * @param {(height: number) => void} [o.beforePlace]  Called before placing, with the window height.
    * @param {() => void} [o.onHide]
+   * @param {() => Promise<string|null>} [o.frontmost]  The frontmost app's bundle id (default: lsappinfo).
+   * @param {string} [o.platform]  For tests (default: process.platform).
    */
   constructor(o) {
     Object.assign(this, o);
+    this.focusHold = new FocusHold();
     this.win = null;
     this.previousApp = null;
     this.closeTimer = null;
@@ -81,8 +85,10 @@ class ComposerWindow {
     win.webContents.on("will-navigate", (e) => e.preventDefault());
     // Clicking another app hides it; the draft stays. Focus stays where you clicked.
     win.on("blur", () => {
-      if (!process.env.POKEPETS_KEEP_COMPOSER && !this.holdOpen) this.hide({ restoreFocus: false });
+      if (process.env.POKEPETS_KEEP_COMPOSER || this.focusHold.absorbBlur()) return;
+      this.hide({ restoreFocus: false });
     });
+    win.on("focus", () => this.focusHold.focused());
     win.on("closed", () => {
       if (this.win === win) this.win = null;
     });
@@ -158,7 +164,7 @@ class ComposerWindow {
 
   #focus() {
     if (this.headless) return;
-    this.app.focus({ steal: true });
+    if ((this.platform ?? process.platform) === "darwin") this.app.focus({ steal: true });
     this.win.focus();
   }
 
@@ -189,16 +195,49 @@ class ComposerWindow {
     this.#place({ keepSide: true });
   }
 
+  /**
+   * Keeps it open while something else briefly has focus (see focus-hold.js). Returns
+   * release({ behind }); `behind` is passed for a hold that ran a macOS prompt. On release it's
+   * focused again if this app is in front, or hidden if you've moved on.
+   */
+  hold() {
+    const release = this.focusHold.acquire();
+    return ({ behind = null } = {}) => {
+      const blurred = release();
+      if (blurred === null || this.headless) return Promise.resolve("kept");
+      // Off macOS there's no lsappinfo to tell who's in front (and no Keychain prompt): focus the
+      // window again, as pickFiles always did there, instead of hiding it.
+      if (!this.frontmost && (this.platform ?? process.platform) !== "darwin") {
+        if (!this.isVisible()) return Promise.resolve("kept");
+        this.win.focus();
+        return Promise.resolve("refocused");
+      }
+      if (!blurred) return Promise.resolve("kept");
+      return settleAfterHold({
+        blurred,
+        behind,
+        isVisible: () => this.isVisible(),
+        isFocused: () => this.win.isFocused(),
+        isHeld: () => this.focusHold.held,
+        stillBlurred: () => this.focusHold.noteBlur(),
+        frontmost: () => (this.frontmost ? this.frontmost() : focus.frontmostRaw()),
+        ownIds: this.ownBundleIds,
+        focus: () => this.win.focus(),
+        reactivate: () => this.#focus(),
+        hide: () => this.hide({ restoreFocus: false }),
+      });
+    };
+  }
+
   /** Shows the file picker as a sheet on the composer, keeping it open meanwhile. */
   async pickFiles(dialog, options) {
     if (!this.isVisible()) return [];
-    this.holdOpen = true;
+    const release = this.hold();
     try {
       const r = await dialog.showOpenDialog(this.win, options);
       return r.canceled ? [] : r.filePaths;
     } finally {
-      this.holdOpen = false;
-      if (this.isVisible() && !this.headless) this.win.focus();
+      release();
     }
   }
 

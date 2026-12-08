@@ -76,10 +76,13 @@ test("sign-in: registers, uses PKCE S256 and state, stores the token encrypted, 
     const port = Number(new URL(auth.redirect_uri).port);
     assert.equal(await listening(port), false);
 
-    // A fresh start loads the stored sign-in without contacting T3.
+    // A fresh start notes the stored sign-in without reading it (no Keychain at launch), then
+    // reads it when it's needed, without contacting T3.
     const before = s.t3.state.toolCalls.length;
     const again = new T3Connection({ store: s.store, clientName: "x", clientVersion: "0", home: s.t3.home, openExternal: async () => assert.fail("no sign-in") });
     again.init();
+    assert.equal(again.view().status, "locked");
+    assert.equal(again.unlock(), true);
     assert.equal(again.view().status, "connected");
     assert.equal(s.t3.state.toolCalls.length, before);
   } finally {

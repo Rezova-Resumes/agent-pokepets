@@ -800,6 +800,18 @@ function t3ConnectionRows() {
     const hint = [el("small", {}, `${level}${until ? ` · until ${until}` : ""}`), c.error ? warn(c.error) : null, access];
     return [field(`Connected${c.label ? ` to ${c.label}` : ""}`, hint, btn("Disconnect", () => t3Action(() => api.t3Disconnect())))];
   }
+  if (c.status === "locked") {
+    // Stored, but not read from the Keychain yet: that waits until Quick Chat needs it, so a
+    // Keychain prompt never holds up the pet or the menu bar icon.
+    return [field("T3 Code sign-in saved", [el("small", {}, "Locked in the macOS Keychain until Quick Chat needs it."), c.error ? warn(c.error) : null], btn("Unlock", () => t3Action(() => api.t3Unlock())))];
+  }
+  if (c.status === "unavailable") {
+    // Unreadable (can't be decrypted on this Mac): asking the Keychain again won't help.
+    const fresh = c.readIssue === "unreadable";
+    const connect = el("button", { class: fresh ? "btn primary" : "btn", "aria-disabled": t3Busy ? "true" : null, "data-key": "t3:connect", onclick: () => t3Action(() => api.t3Connect()) }, "Connect again");
+    const actions = fresh ? connect : el("span", { class: "row-actions" }, btn("Try again", () => t3Action(() => api.t3Unlock()), true), connect);
+    return [field(fresh ? "T3 Code sign-in can't be read" : "T3 Code sign-in locked", warn(c.error ?? "The macOS Keychain didn't allow access."), actions)];
+  }
   const hint = c.error ? warn(c.error) : `Lets ${who} start and message T3 threads from Quick Chat.`;
   return [field("Connect T3 Code", hint, btn("Connect", () => t3Action(() => api.t3Connect()), true))];
 }

@@ -11,6 +11,7 @@ async function call(channel, ...args) {
 
 contextBridge.exposeInMainWorld("quickChat", {
   load: (opts) => call("qc-load", opts),
+  unlock: () => call("qc-unlock"),
   threads: (projectId, opts) => call("qc-threads", projectId, opts),
   remember: (choice) => call("qc-remember", choice),
   setDraft: (text) => ipcRenderer.send("qc-draft", String(text ?? "")),

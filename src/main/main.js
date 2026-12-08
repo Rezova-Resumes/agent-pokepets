@@ -1,5 +1,5 @@
 "use strict";
-const { app, BrowserWindow, Tray, Menu, ipcMain, screen, shell, nativeImage, globalShortcut, Notification, safeStorage, dialog } = require("electron");
+const { app, BrowserWindow, Tray, Menu, ipcMain, screen, shell, nativeImage, globalShortcut, Notification, safeStorage, dialog, powerMonitor } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 
@@ -23,9 +23,13 @@ const { resolveProfile, publicProfile } = require("./profile");
 const { normalizeNotifications, migrateSettings, alertsFor, petSpaces, menuBarTitle, patchProgressNumber } = require("./settings");
 const { T3Connection } = require("./t3/connection");
 const { CredentialStore } = require("./t3/credentials");
+const { simulatedKeychain } = require("./t3/test-keychain");
+const { watchPetWindow, reloadAfterCrash, ensurePetShown, reopenAction } = require("./pet-visibility");
 const t3Server = require("./t3/server");
 const { QuickChat } = require("./quickchat/controller");
 const { ComposerWindow, INSET: COMPOSER_INSET } = require("./quickchat/window");
+const { frontmostRaw: frontmostApp, appBehind } = require("./quickchat/focus");
+const { FocusHold, settleAfterHold } = require("./focus-hold");
 const { planVertical } = require("./quickchat/placement");
 const { Helper, helperPath } = require("./native");
 const { Appshots, appBundle, pngSize } = require("./appshots");
@@ -65,6 +69,16 @@ const DEBUG = process.env.POKEPETS_DEBUG === "1";
 // key that lives only in memory: its temporary HOME has no login keychain, and macOS would block
 // on a dialog. Test profiles only; npm run verify:keychain covers the real Keychain.
 const TEST_BROWSER = DEBUG && PROFILE.kind === "custom" && process.env.POKEPETS_E2E_BROWSER === "1";
+// Test profiles only: POKEPETS_TEST_KEYCHAIN=block:<ms>,deny,unavailable,unreadable makes the
+// in-memory key behave like a slow, refused or broken Keychain (see t3/test-keychain.js). It
+// never wraps the real Keychain.
+const TEST_KEYCHAIN = DEBUG && PROFILE.kind === "custom" ? process.env.POKEPETS_TEST_KEYCHAIN || null : null;
+let testKeychain = null;
+function credentialCipher() {
+  if (TEST_KEYCHAIN) return (testKeychain = simulatedKeychain(testCipher(), TEST_KEYCHAIN));
+  return TEST_BROWSER ? testCipher() : safeStorage;
+}
+const credentialCipherCalls = () => testKeychain?.calls.map((c) => ({ op: c.op, uptimeMs: Math.round(c.at - (Date.now() - process.uptime() * 1000)) })) ?? null;
 function testCipher() {
   const crypto = require("node:crypto");
   const key = crypto.randomBytes(32);
@@ -99,6 +113,8 @@ if (!app.requestSingleInstanceLock()) {
 
 const POKEDEX = require("../../data/pokedex.json");
 const RENDERER = path.join(__dirname, "..", "renderer");
+// This app's bundle ids (installed, dev build, and plain Electron for `npm start`).
+const OWN_BUNDLE_IDS = ["com.osirispatience.agent-pokepets", "com.osirispatience.agent-pokepets.dev", "com.github.Electron"];
 
 const DEFAULT_SETTINGS = {
   petSize: "medium",
@@ -143,6 +159,11 @@ let sessions = [];
 let sessionOpenError = null;
 let sessionOpenAttempt = 0;
 let pendingSessionOpens = 0;
+const panelHold = new FocusHold(); // keeps Settings open through a Keychain prompt (throughKeychainPrompt)
+let quitting = false;
+app.on("before-quit", () => {
+  quitting = true;
+});
 let lastStatuses = new Map();
 const waitingNotices = new WaitingNotices();
 let broadcastTimer = null;
@@ -627,12 +648,23 @@ function createPet() {
   petWin.webContents.on("did-finish-load", () => petWin?.webContents.send("pet-layout", petLayout));
   petWin.webContents.on("did-start-loading", abortDrag);
   petWin.webContents.on("render-process-gone", abortDrag);
-  petWin.once("ready-to-show", () => {
-    if (settings().petVisible) petWin.showInactive();
+  // A crashed pet would leave an empty window until the app restarts, so it reloads, a few
+  // times at most. After that the window is closed, so opening the app again, Show pet or the
+  // next unlock or wake makes a fresh one.
+  const win = petWin;
+  reloadAfterCrash(win, {
+    isCurrent: () => petWin === win && !quitting,
+    onGiveUp: () => {
+      if (petWin === win && !quitting && !win.isDestroyed()) win.destroy();
+    },
+    log: (msg) => console.error("[pet]", msg),
   });
+  // Shown once it has painted, with fallbacks for when that event never comes (screen locked
+  // or display asleep at launch). Never shows a pet you hid.
+  watchPetWindow(petWin, { wanted: () => Boolean(settingsStore?.data.petVisible), log: (msg) => console.error("[pet]", msg) });
   petWin.on("hide", abortDrag);
   petWin.on("closed", () => {
-    petWin = null;
+    if (petWin === win) petWin = null; // not a replacement made since
     abortDrag();
   });
 }
@@ -670,11 +702,14 @@ function createPanel() {
   // also restores them on its own after a timeout.
   panelWin.on("blur", () => {
     endShortcutRecording();
-    if (!pendingSessionOpens && (!DEBUG || !process.env.POKEPETS_KEEP_PANEL)) {
+    if (DEBUG && process.env.POKEPETS_KEEP_PANEL) return;
+    if (panelHold.absorbBlur()) return;
+    if (!pendingSessionOpens) {
       panelBlurredAt = Date.now();
       panelWin?.hide();
     }
   });
+  panelWin.on("focus", () => panelHold.focused());
   panelWin.on("hide", endShortcutRecording);
   panelWin.webContents.on("did-start-navigation", endShortcutRecording);
   panelWin.webContents.on("render-process-gone", (_e, details) => {
@@ -748,6 +783,7 @@ function toggleQuickChat() {
 
 function openQuickChat() {
   if (!settings().petVisible) setPetVisible(true);
+  else ensurePetVisible(); // Quick Chat sits under the pet, so make sure it's really there
   panelWin?.hide();
   return composer.show().catch((err) => console.error("[quick chat]", err.message));
 }
@@ -764,7 +800,9 @@ function registerQuickChatIpc() {
         return { ok: false, error: err.message };
       }
     });
-  qc("qc-load", (opts) => quickChat.load({ refresh: opts?.refresh === true }));
+  // Quick Chat only reads a locked sign-in on load; an unavailable one waits for Try again.
+  qc("qc-load", (opts) => throughKeychainPrompt(holdComposer, ["locked"], () => quickChat.load({ refresh: opts?.refresh === true })));
+  qc("qc-unlock", () => throughKeychainPrompt(holdComposer, ["locked", "unavailable"], () => quickChat.unlock()));
   qc("qc-threads", (projectId, opts) => quickChat.threads(String(projectId ?? ""), { refresh: opts?.refresh === true }));
   qc("qc-remember", (choice) => quickChat.remember(choice && typeof choice === "object" ? choice : {}));
   qc("qc-submit", (choice) => quickChat.submit(choice && typeof choice === "object" ? choice : {}));
@@ -993,6 +1031,35 @@ function registerIpc() {
     await t3Connection.connect();
   });
   handle("t3-cancel-connect", () => t3Connection.cancelConnect());
+  // Unlock / Try again in Settings: reads the stored sign-in from the Keychain (may prompt).
+  handle("t3-unlock", () =>
+    throughKeychainPrompt(holdPanel, ["locked", "unavailable"], () => {
+      t3Connection.unlock({ retry: true });
+    }),
+  );
+  // POKEPETS_DEBUG only, never in the installed profile: what tests need to check that the
+  // pet, the menu bar icon and Settings come up whatever the Keychain does.
+  handle("debug-startup", () => {
+    if (!DEBUG || PROFILE.kind === "prod") throw new Error("debug only");
+    return {
+      uptimeMs: Math.round(process.uptime() * 1000),
+      tray: Boolean(tray && !tray.isDestroyed()),
+      pet: petWin && !petWin.isDestroyed() ? { visible: petWin.isVisible(), bounds: petWin.getBounds() } : null,
+      panel: Boolean(panelWin && !panelWin.isDestroyed()),
+      petVisibleSetting: settings().petVisible,
+      t3: t3Connection.view().status,
+      keychainCalls: credentialCipherCalls(),
+    };
+  });
+  handle("debug-pet-window", (op) => {
+    if (!DEBUG || PROFILE.kind === "prod") throw new Error("debug only");
+    // Simulates a pet window that never got shown, or one that's gone, then what reopening does.
+    if (op === "hide-window") petWin?.hide();
+    else if (op === "destroy-window") petWin?.destroy();
+    else if (op === "reopen") reopen();
+    else throw new Error("bad op");
+    return { exists: Boolean(petWin && !petWin.isDestroyed()), visible: Boolean(petWin && !petWin.isDestroyed() && petWin.isVisible()), petVisibleSetting: settings().petVisible };
+  });
   // POKEPETS_DEBUG only, never in the installed profile: lets scripts/verify-keychain.mjs check
   // that profiles can't decrypt each other's data with the real Keychain.
   handle("debug-quick-chat", (op, arg) => {
@@ -1219,11 +1286,80 @@ function refreshShortcutConflicts() {
 
 // ---------- boot ----------
 
-/** Opening the app while it runs: bring the pet back if hidden, otherwise show the agent list. */
+/**
+ * Shows the pet if you want it shown and it isn't (never shown, window gone). Used when the app
+ * is opened again and when the screen unlocks or wakes.
+ */
+function ensurePetVisible() {
+  if (!settingsStore || quitting) return "unwanted";
+  return ensurePetShown({ wanted: () => Boolean(settings().petVisible), getWin: () => petWin, create: createPet });
+}
+
+// Reading a locked T3 sign-in can bring up a macOS Keychain prompt, which takes focus while the
+// main thread waits for it. The blur that causes is handled once the prompt is answered, and
+// would close the window you pressed Unlock in. So that window is held open across the read.
+//
+// The read is synchronous and comes first in `fn` (before any await), so only that part is
+// held: network calls after it aren't. If the read returned at once, no prompt was shown and
+// the hold ends on the next tick. If it blocked, the hold lasts a moment longer to take the
+// queued blur. Then the window is focused again if Agent PokePets is in front, or brought back
+// if macOS handed activation to the app that was behind it (this app has no Dock icon); if
+// you've moved to any other app it's hidden (see focus-hold.js). Once focus has come back to
+// the window, a later blur is handled as usual.
+// `statuses`: the sign-in states in which `fn` reads the Keychain.
+const KEYCHAIN_PROMPT_MS = 150; // a read that took longer waited on a prompt
+const KEYCHAIN_SETTLE_MS = 750; // room for AppKit to deliver the blur queued while it waited
+function throughKeychainPrompt(hold, statuses, fn) {
+  // Only macOS shows a prompt for the read (Windows' DPAPI never does); the simulated Keychain
+  // in test profiles behaves like macOS.
+  if ((!IS_MAC && !TEST_KEYCHAIN) || !statuses.includes(t3Connection.view().status)) return fn();
+  const release = hold();
+  // Started before the read, so it sees the app order from before any prompt.
+  const behind = HEADLESS || !IS_MAC ? null : appBehind().catch(() => null);
+  const started = Date.now();
+  try {
+    return fn();
+  } finally {
+    const prompted = Date.now() - started >= KEYCHAIN_PROMPT_MS;
+    setTimeout(() => release({ behind: prompted ? behind : null }), prompted ? KEYCHAIN_SETTLE_MS : 0);
+  }
+}
+function holdComposer() {
+  return composer ? composer.hold() : () => {};
+}
+function holdPanel() {
+  const release = panelHold.acquire();
+  return ({ behind = null } = {}) => {
+    const blurred = release();
+    if (!blurred || HEADLESS || !panelWin || panelWin.isDestroyed()) return;
+    settleAfterHold({
+      blurred,
+      behind,
+      isVisible: () => Boolean(panelWin && !panelWin.isDestroyed() && panelWin.isVisible()),
+      isFocused: () => panelWin.isFocused(),
+      isHeld: () => panelHold.held,
+      stillBlurred: () => panelHold.noteBlur(),
+      frontmost: () => frontmostApp(),
+      ownIds: OWN_BUNDLE_IDS,
+      focus: () => panelWin.focus(),
+      reactivate: () => {
+        if (IS_MAC) app.focus({ steal: true });
+        panelWin.focus();
+      },
+      hide: () => {
+        if (!pendingSessionOpens && (!DEBUG || !process.env.POKEPETS_KEEP_PANEL)) {
+          panelBlurredAt = Date.now();
+          panelWin.hide();
+        }
+      },
+    });
+  };
+}
+
+/** Opening the app while it runs: bring the pet back if hidden or missing, then show the agent list. */
 function reopen() {
   if (!settingsStore) return;
-  if (!settings().petVisible) setPetVisible(true);
-  else togglePanel(undefined, "agents");
+  reopenAction({ wanted: () => Boolean(settings().petVisible), setPetVisible, ensure: ensurePetVisible, showAgents: () => togglePanel(undefined, "agents") });
 }
 app.on("second-instance", reopen);
 // macOS: `open`, Spotlight, Launchpad and Finder activate the running app instead of starting
@@ -1288,9 +1424,15 @@ app.whenReady().then(async () => {
 
   // Signed in per profile: the file lives in this profile's data folder and is encrypted with
   // the Keychain key Electron keeps under this profile's app name. Nothing runs until you
-  // connect, and the Keychain isn't touched unless a sign-in is stored.
+  // connect.
+  //
+  // The Keychain is never touched at launch. safeStorage is synchronous, so reading the sign-in
+  // here would hold the main thread (and with it the pet, the menu bar icon and Settings) for
+  // as long as macOS's Keychain prompt waits for an answer, which after an update, or with the
+  // screen locked, can be minutes. init() only notes that a sign-in is stored ("locked"); it's
+  // read when Quick Chat or a T3 call needs it, or from Unlock in Settings.
   t3Connection = new T3Connection({
-    store: new CredentialStore({ file: path.join(dir, "t3-auth.bin"), service: PROFILE.credentialService, cipher: TEST_BROWSER ? testCipher() : safeStorage }),
+    store: new CredentialStore({ file: path.join(dir, "t3-auth.bin"), service: PROFILE.credentialService, cipher: credentialCipher() }),
     clientName: PROFILE.clientName,
     clientVersion: app.getVersion(),
     home: t3Server.t3Home(),
@@ -1338,7 +1480,7 @@ app.whenReady().then(async () => {
     preload: path.join(__dirname, "quickchat-preload.js"),
     html: path.join(RENDERER, "quickchat.html"),
     anchor: () => (settings().petVisible ? composerAnchor() : null),
-    ownBundleIds: ["com.osirispatience.agent-pokepets", "com.osirispatience.agent-pokepets.dev", "com.github.Electron"],
+    ownBundleIds: OWN_BUNDLE_IDS,
     headless: HEADLESS,
     // Cards above the pet, composer below it, for as long as it's open.
     beforePlace: (height) => settings().petVisible && applyQuickChatLayout(height, quickChatLayout ? undefined : { from: settings().petAnchor ?? petLayout?.anchor }),
@@ -1401,6 +1543,8 @@ app.whenReady().then(async () => {
   refreshShortcutConflicts();
   screen.on("display-metrics-changed", () => applyPetLayout());
   screen.on("display-removed", () => applyPetLayout());
+  // A pet that missed being shown while the screen was locked or asleep comes back with it.
+  for (const ev of ["unlock-screen", "resume"]) powerMonitor.on(ev, () => setTimeout(ensurePetVisible, 500)); // a no-op once quitting
 
   await tracker.start();
   const g = gameStore.data;

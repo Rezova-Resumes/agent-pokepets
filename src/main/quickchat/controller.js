@@ -70,8 +70,12 @@ class QuickChat {
 
   /** What the composer shows. Never includes a token. */
   async load({ refresh = false } = {}) {
+    // Opening Quick Chat is when a stored sign-in is first needed. You asked for it and the
+    // app's other windows are long up by then, so a Keychain prompt here can't keep the pet or
+    // the menu bar icon from appearing. Tried once per launch; Try again (unlock) asks again.
+    if (this.connection.view().status === "locked") this.connection.unlock();
     const c = this.connection.view();
-    const base = { connection: { status: c.status, access: c.access, error: c.error, label: c.label }, draft: this.draft, sending: this.sending, memory: this.#memory() };
+    const base = { connection: { status: c.status, access: c.access, error: c.error, label: c.label, readIssue: c.readIssue ?? null }, draft: this.draft, sending: this.sending, memory: this.#memory() };
     if (c.status !== "connected") return { ...base, ready: false };
     if (c.access === "read-only") return { ...base, ready: false };
     try {
@@ -87,6 +91,12 @@ class QuickChat {
     } catch (err) {
       return { ...base, ready: false, error: describe(err) };
     }
+  }
+
+  /** Try again after the Keychain said no: asks it once more, then reloads. */
+  async unlock() {
+    this.connection.unlock({ retry: true });
+    return this.load();
   }
 
   /** Threads in a project, for the thread picker. */
@@ -301,6 +311,8 @@ function sanitizeOptions(o) {
  * request id, so an unclear outcome can't be made safe to retry and must never claim it is.
  */
 function describe(err, { phase = "send", retryable = true } = {}) {
+  // Raised before anything is sent, so it's the same message in every phase.
+  if (err?.code === "keychain_locked") return err.message;
   if (phase === "check") return err instanceof McpAuthError ? "T3 Code ended this sign-in. Connect again in Settings." : `${(err?.message ?? "Something went wrong.").replace(/\.?$/, ".")} Press Send to try again.`;
   if (phase === "upload") {
     if (err instanceof McpAuthError) return "T3 Code ended this sign-in. Connect again in Settings.";
