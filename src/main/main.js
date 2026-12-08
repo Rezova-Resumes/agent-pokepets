@@ -65,6 +65,7 @@ let lastStatuses = new Map();
 let broadcastTimer = null;
 let drag = null;
 let petLayout = null; // { placement, petX, stage, bounds }
+let panelBlurredAt = 0;
 
 const settings = () => settingsStore.data;
 const WAKE_FILE = path.join(hooksInstall.APP_DIR, "wake");
@@ -239,33 +240,50 @@ function handleGameEvents(events) {
 
 // ---------- opening sessions ----------
 
+/** Ensures the Windows Start Menu shortcut carries our AppUserModelId for toast notifications. */
+function ensureWindowsStartMenuShortcut() {
+  if (!IS_WIN || !app.isPackaged) return;
+  try {
+    const startMenu = path.join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
+    fs.mkdirSync(startMenu, { recursive: true });
+    const lnkPath = path.join(startMenu, "Agent PokePets.lnk");
+    shell.writeShortcutLink(lnkPath, fs.existsSync(lnkPath) ? "update" : "create", {
+      target: process.execPath,
+      cwd: path.dirname(process.execPath),
+      icon: process.execPath,
+      iconIndex: 0,
+      description: "Desktop Pokémon pet for your coding agents",
+      appUserModelId: APP_ID,
+    });
+  } catch (err) {
+    console.error("[shortcut]", err.message);
+  }
+}
+
 /** Brings the first matching Windows app window to the foreground (falls back to cwd). */
-function focusWindowsApp(processNames, fallbackCwd) {
+function focusWindowsApp(processNames, fallbackCwd, onDone) {
   const names = (Array.isArray(processNames) ? processNames : [processNames]).filter((n) => typeof n === "string" && /^[\w .()-]+$/.test(n));
   if (!names.length) {
     if (fallbackCwd && fs.existsSync(fallbackCwd)) shell.openPath(fallbackCwd);
+    onDone?.();
     return;
   }
   const psList = names.map((n) => `'${n.replace(/'/g, "''")}'`).join(",");
   const script = [
-    "$sig = '[DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr h, int n); [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr h);'",
-    "$u = Add-Type -MemberDefinition $sig -Name WinFocus -Namespace PokePets -PassThru",
+    "$ws = New-Object -ComObject WScript.Shell",
     `foreach ($n in @(${psList})) {`,
     "  $p = Get-Process -Name $n -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1",
-    "  if ($p) {",
-    "    if ($u::IsIconic($p.MainWindowHandle)) { [void]$u::ShowWindow($p.MainWindowHandle, 9) }",
-    "    [void]$u::SetForegroundWindow($p.MainWindowHandle)",
-    "    exit 0",
-    "  }",
+    "  if ($p -and $ws.AppActivate($p.Id)) { exit 0 }",
     "}",
     "exit 1",
   ].join("\n");
   execFile(
-    "powershell.exe",
-    ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script],
-    { windowsHide: true, timeout: 4000 },
+    hooksInstall.windowsPowerShellPath(),
+    ["-NoProfile", "-NonInteractive", "-Command", script],
+    { windowsHide: true, timeout: 8000 },
     (err) => {
       if (err && fallbackCwd && fs.existsSync(fallbackCwd)) shell.openPath(fallbackCwd);
+      onDone?.();
     },
   );
 }
@@ -277,24 +295,34 @@ function openSession(id) {
     uiStore.data.reviewed[s.reviewKey] = Date.now();
     uiStore.saveSoon();
   }
+  const hidePanel = () => {
+    if (panelWin?.isVisible()) panelWin.hide();
+  };
+  let deferredHide = false;
   const target = s.open ?? { kind: "none" };
   if (target.kind === "url") {
     shell.openExternal(target.url, { activate: true });
     // T3 switches threads without always raising its window, so bring it forward too.
     if (target.url.startsWith("t3code://")) {
       if (IS_MAC) execFile("/usr/bin/open", ["-b", "com.t3tools.t3code"], () => {});
-      else if (IS_WIN) focusWindowsApp(["T3 Code (Beta)", "T3 Code"]);
+      else if (IS_WIN) {
+        deferredHide = true;
+        focusWindowsApp(["T3 Code (Beta)", "T3 Code"], null, hidePanel);
+      }
     }
   } else if (target.kind === "app") {
     if (IS_MAC && /^[\w.-]+$/.test(target.bundleId)) execFile("/usr/bin/open", ["-b", target.bundleId], () => {});
-    else if (IS_WIN && target.winProcess) focusWindowsApp(target.winProcess, s.cwd);
-    else if (s.cwd && fs.existsSync(s.cwd)) shell.openPath(s.cwd);
+    else if (IS_WIN && target.winProcess) {
+      deferredHide = true;
+      focusWindowsApp(target.winProcess, s.cwd, hidePanel);
+    } else if (s.cwd && fs.existsSync(s.cwd)) shell.openPath(s.cwd);
   } else if (target.kind === "win-app" && IS_WIN) {
-    focusWindowsApp([target.winApp], s.cwd);
+    deferredHide = true;
+    focusWindowsApp([target.winApp], s.cwd, hidePanel);
   } else if (s.cwd && fs.existsSync(s.cwd)) {
     shell.openPath(s.cwd);
   }
-  if (panelWin?.isVisible()) panelWin.hide();
+  if (!deferredHide) hidePanel();
   refreshSessions();
 }
 
@@ -437,7 +465,10 @@ function createPanel() {
   else panelWin.setVisibleOnAllWorkspaces(true);
   panelWin.loadFile(path.join(RENDERER, "panel.html"));
   panelWin.on("blur", () => {
-    if (!DEBUG || !process.env.POKEPETS_KEEP_PANEL) panelWin?.hide();
+    if (!DEBUG || !process.env.POKEPETS_KEEP_PANEL) {
+      panelBlurredAt = Date.now();
+      panelWin?.hide();
+    }
   });
   panelWin.on("closed", () => (panelWin = null));
 }
@@ -521,7 +552,11 @@ function quitItems() {
 
 function createTray() {
   tray = new Tray(trayImage(nativeImage));
-  tray.on("click", () => togglePanel(tray.getBounds()));
+  tray.on("click", () => {
+    // On Windows, clicking the tray icon blurs & hides the panel on mouse-down before click fires.
+    if (IS_WIN && Date.now() - panelBlurredAt < 300) return;
+    togglePanel(tray.getBounds());
+  });
   tray.on("right-click", () => tray.popUpContextMenu(trayMenu()));
 }
 
@@ -761,11 +796,19 @@ app.whenReady().then(async () => {
   sprites = new SpriteCache(path.join(dir, "sprites"));
 
   const { token, port } = hooksInstall.ensureAppDir();
+  ensureWindowsStartMenuShortcut();
   // Re-arm on every launch: a "Quit until I reopen it" ends once you reopen the app.
   syncWakeFlag();
   // Keep the login item pointing at wherever the app lives now.
   if (settings().launchAtLogin) app.setLoginItemSettings({ openAtLogin: true });
   hooks = new HookSource({ port, token, isT3Hosted: defaultIsT3Hosted });
+  hooks.on("listening", (actualPort) => {
+    try {
+      hooksInstall.writePort(actualPort);
+    } catch (err) {
+      console.error("[hooks] failed to write port:", err.message);
+    }
+  });
   hooks.on("change", refreshSessions);
   hooks.on("error", (err) => console.error("[hooks]", err.message));
   hooks.start();
@@ -783,7 +826,9 @@ app.whenReady().then(async () => {
   createTray();
   createPet();
   createPanel();
-  globalShortcut.register("Control+Alt+P", () => setPetVisible(!settings().petVisible));
+  if (!globalShortcut.register("Control+Alt+P", () => setPetVisible(!settings().petVisible))) {
+    console.warn("[shortcut] Could not register Control+Alt+P");
+  }
   screen.on("display-metrics-changed", () => applyPetLayout());
   screen.on("display-removed", () => applyPetLayout());
 

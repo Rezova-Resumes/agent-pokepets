@@ -10,18 +10,18 @@ order. Run every command yourself, check each result, and only ask the user for 
 **macOS:**
 ```sh
 sw_vers -productVersion   # macOS 13 or newer
-node -v                   # v22.5 or newer (v24 recommended)
+node -v                   # v22.13 or newer (v24 recommended)
 git --version
 ```
 
 **Windows (PowerShell):**
 ```powershell
 [System.Environment]::OSVersion.Version   # Windows 10 or 11
-node -v                                   # v22.5 or newer (v24 recommended)
+node -v                                   # v22.13 or newer (v24 recommended)
 git --version
 ```
 
-- If Node is missing or older than 22.5, install it (macOS: `brew install node` or nvm; Windows: `winget install OpenJS.NodeJS.LTS` or nvm-windows) and recheck.
+- If Node is missing or older than 22.13, install it (macOS: `brew install node` or nvm; Windows: `winget install OpenJS.NodeJS.LTS` or nvm-windows) and recheck.
 - Linux isn't supported yet. Stop and tell the user if the machine isn't macOS or Windows.
 
 If you're running inside an Electron-based host (T3 Code, VS Code, Cursor), it may set
@@ -154,6 +154,8 @@ rm -rf ~/Library/"Application Support/Agent PokePets"   # deletes the user's Pok
 ```powershell
 Get-Process -Name "Agent PokePets" -ErrorAction SilentlyContinue | Stop-Process -Force
 Set-Location "$HOME\code\agent-pokepets"; npm run hooks:uninstall
+Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "electron.app.Agent PokePets" -ErrorAction SilentlyContinue
+Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "Agent PokePets" -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\Agent PokePets" -ErrorAction SilentlyContinue
 Remove-Item -Force "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Agent PokePets.lnk" -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force "$env:USERPROFILE\.agent-pokepets" -ErrorAction SilentlyContinue

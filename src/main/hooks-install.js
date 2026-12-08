@@ -9,6 +9,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
+const { renameWithRetry } = require("./store");
 
 const HOME = os.homedir();
 const APP_DIR = path.join(HOME, ".agent-pokepets");
@@ -33,12 +34,21 @@ const TARGETS = {
 const isOurHook = (cmd) => MARKER_RE.test(String(cmd ?? ""));
 const quotePosix = (p) => `'${p.replace(/'/g, `'\\''`)}'`;
 const quoteWin = (p) => `"${p.replace(/"/g, '""')}"`;
-function commandFor(agent, { platform = process.platform, hookPath } = {}) {
+function windowsPowerShellPath(systemRoot = process.env.SystemRoot || "C:\\Windows") {
+  return path.win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+}
+function commandFor(agent, { platform = process.platform, hookPath, powershellPath } = {}) {
   const target = hookPath ?? path.join(APP_DIR, hookFileName(platform));
   if (platform === "win32") {
-    return `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ${quoteWin(target)} ${agent}`;
+    const ps = powershellPath ?? windowsPowerShellPath();
+    return `${quoteWin(ps)} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ${quoteWin(target)} ${agent}`;
   }
   return `${quotePosix(target)} ${agent}`;
+}
+
+function writePort(port, { appDir = APP_DIR } = {}) {
+  fs.mkdirSync(appDir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(appDir, "port"), String(port));
 }
 
 /** Creates ~/.agent-pokepets with the hook script, port and a random token. */
@@ -74,7 +84,7 @@ function writeJsonWithBackup(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.pokepets.tmp`;
   fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`);
-  fs.renameSync(tmp, file);
+  renameWithRetry(tmp, file);
 }
 
 /** Removes handlers whose command matches `predicate`; drops groups left empty. Pure. */
@@ -152,6 +162,7 @@ function uninstall() {
 
 module.exports = {
   ensureAppDir,
+  writePort,
   install,
   uninstall,
   status,
@@ -159,6 +170,7 @@ module.exports = {
   withOurHooks,
   withoutOurHooks,
   commandFor,
+  windowsPowerShellPath,
   isOurHook,
   hookFileName,
   APP_DIR,

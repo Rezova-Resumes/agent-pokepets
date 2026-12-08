@@ -27,6 +27,7 @@ const TERMINAL_NAMES = {
 const WIN_TERMINAL_NAMES = {
   WindowsTerminal: "Windows Terminal",
   Code: "VS Code",
+  "Code - Insiders": "VS Code Insiders",
   Cursor: "Cursor",
   "wezterm-gui": "WezTerm",
   alacritty: "Alacritty",
@@ -118,8 +119,21 @@ class HookSource extends EventEmitter {
   }
 
   start() {
+    this.fallbackTried = false;
     this.server = http.createServer((req, res) => this.#handle(req, res));
-    this.server.on("error", (err) => this.emit("error", err));
+    this.server.on("error", (err) => {
+      if ((err.code === "EACCES" || err.code === "EADDRINUSE") && !this.fallbackTried && this.port !== 0) {
+        this.fallbackTried = true;
+        this.server.listen(0, "127.0.0.1");
+        return;
+      }
+      this.emit("error", err);
+    });
+    this.server.on("listening", () => {
+      const addr = this.server.address();
+      if (addr && typeof addr === "object") this.port = addr.port;
+      this.emit("listening", this.port);
+    });
     this.server.listen(this.port, "127.0.0.1");
     this.sweeper = setInterval(() => this.#sweep(), 60_000);
   }
@@ -150,16 +164,26 @@ class HookSource extends EventEmitter {
       } catch {
         return;
       }
+      const encoded = req.headers["x-pokepets-encoded"] === "1";
+      const hdr = (name) => {
+        const raw = req.headers[name] || "";
+        if (!encoded || !raw) return raw;
+        try {
+          return decodeURIComponent(raw);
+        } catch {
+          return raw;
+        }
+      };
       this.ingest({
         agent: url.searchParams.get("agent") === "codex" ? "codex" : "claude",
         payload,
         env: {
-          t3ThreadId: req.headers["x-t3-thread"] || "",
-          bundleId: req.headers["x-bundle-id"] || "",
-          termProgram: req.headers["x-term-program"] || "",
-          codexHome: req.headers["x-codex-home"] || "",
-          wtSession: req.headers["x-wt-session"] || "",
-          winApp: req.headers["x-win-app"] || "",
+          t3ThreadId: hdr("x-t3-thread"),
+          bundleId: hdr("x-bundle-id"),
+          termProgram: hdr("x-term-program"),
+          codexHome: hdr("x-codex-home"),
+          wtSession: hdr("x-wt-session"),
+          winApp: hdr("x-win-app"),
         },
       });
     });

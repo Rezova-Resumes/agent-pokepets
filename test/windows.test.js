@@ -2,6 +2,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const http = require("node:http");
+const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
@@ -11,6 +13,7 @@ const {
   withOurHooks,
   withoutOurHooks,
   commandFor,
+  windowsPowerShellPath,
   isOurHook,
   hookFileName,
 } = require("../src/main/hooks-install");
@@ -18,15 +21,25 @@ const { HookSource, defaultIsT3Hosted, toolDetail } = require("../src/main/sourc
 const { T3Source, toSession } = require("../src/main/sources/t3");
 const { colorPokeballBitmap, trayImage } = require("../src/main/icons");
 const { UsageTracker } = require("../src/main/usage/tracker");
-const { JsonStore } = require("../src/main/store");
+const { JsonStore, renameWithRetry } = require("../src/main/store");
 
-test("Windows hook install generates PowerShell command, is idempotent, and uninstalls cleanly", () => {
+function mkTempDir(t, prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test("Windows hook install uses full PowerShell path without -WindowStyle Hidden, is idempotent, and uninstalls cleanly", () => {
   assert.equal(hookFileName("win32"), "hook.ps1");
   assert.equal(hookFileName("darwin"), "hook.sh");
 
+  const psPath = windowsPowerShellPath("C:\\Windows");
+  assert.equal(psPath, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+
   const winHookPath = "C:\\Users\\Alice Smith\\.agent-pokepets\\hook.ps1";
-  const cmd = commandFor("claude", { platform: "win32", hookPath: winHookPath });
-  assert.ok(cmd.startsWith("powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "));
+  const cmd = commandFor("claude", { platform: "win32", hookPath: winHookPath, powershellPath: psPath });
+  assert.ok(cmd.startsWith(`"${psPath}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `));
+  assert.ok(!cmd.includes("-WindowStyle"), "must not pass -WindowStyle Hidden which can hide the user's terminal");
   assert.ok(cmd.includes(`"${winHookPath}" claude`));
   assert.equal(isOurHook(cmd), true);
 
@@ -47,16 +60,17 @@ test("Windows hook install generates PowerShell command, is idempotent, and unin
   assert.ok(!JSON.stringify(removed).includes("agent-pokepets"));
 });
 
-test("ensureAppDir copies hook.ps1 for win32", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pp-win-"));
+test("ensureAppDir copies hook.ps1 for win32 without mutating Console.InputEncoding", (t) => {
+  const dir = mkTempDir(t, "pp-win-");
   const res = ensureAppDir({ platform: "win32", appDir: dir, port: 48001 });
   assert.equal(res.port, 48001);
   assert.ok(res.token.length >= 32);
   assert.equal(path.basename(res.hookPath), "hook.ps1");
   const content = fs.readFileSync(res.hookPath, "utf8");
-  assert.ok(content.includes("X-PokePets-Token"));
-  assert.ok(content.includes("X-Win-App"));
-  assert.ok(content.includes("app-path"));
+  assert.ok(content.includes("OpenStandardInput"), "hook.ps1 should read raw stdin bytes");
+  assert.ok(!content.includes("[Console]::InputEncoding"), "hook.ps1 must not mutate shared console InputEncoding");
+  assert.ok(content.includes("X-PokePets-Encoded"));
+  assert.ok(content.includes("-WorkingDirectory"));
 });
 
 test("Windows terminal detection, file paths, and case-insensitive T3 host check", () => {
@@ -73,7 +87,7 @@ test("Windows terminal detection, file paths, and case-insensitive T3 host check
   assert.equal(s.project, "my-app");
   assert.deepEqual(s.open, { kind: "win-app", winApp: "WindowsTerminal" });
 
-  // VS Code via X-Win-App / TERM_PROGRAM
+  // Cursor and VS Code Insiders via X-Win-App
   h.ingest({
     agent: "codex",
     env: { t3ThreadId: "", bundleId: "", termProgram: "vscode", codexHome: "", wtSession: "", winApp: "Cursor" },
@@ -83,6 +97,15 @@ test("Windows terminal detection, file paths, and case-insensitive T3 host check
   assert.equal(cursorSession.host, "Cursor");
   assert.equal(cursorSession.project, "repo");
   assert.deepEqual(cursorSession.open, { kind: "win-app", winApp: "Cursor" });
+
+  h.ingest({
+    agent: "claude",
+    env: { t3ThreadId: "", bundleId: "", termProgram: "vscode", codexHome: "", wtSession: "", winApp: "Code - Insiders" },
+    payload: { hook_event_name: "UserPromptSubmit", session_id: "w3", cwd: "D:\\work\\insiders", prompt: "Test" },
+  });
+  const insiders = h.list().find((x) => x.id === "claude:w3");
+  assert.equal(insiders.host, "VS Code Insiders");
+  assert.deepEqual(insiders.open, { kind: "win-app", winApp: "Code - Insiders" });
 
   // Windows backslash paths in toolDetail
   assert.equal(toolDetail({ tool_name: "Edit", tool_input: { file_path: "C:\\Users\\Alice\\src\\main.js" } }), "Editing main.js");
@@ -99,8 +122,62 @@ test("Windows terminal detection, file paths, and case-insensitive T3 host check
   );
 });
 
-test("T3Source reads SQLite via node:sqlite without external sqlite3 binary", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pp-t3-"));
+test("HookSource decodes percent-encoded non-ASCII headers and falls back on occupied port", async (t) => {
+  // Occupy a port to verify HookSource falls back to an ephemeral port and emits "listening".
+  const blocker = net.createServer();
+  await new Promise((r) => blocker.listen(0, "127.0.0.1", r));
+  t.after(() => blocker.close());
+  const busyPort = blocker.address().port;
+
+  let seenEnv = null;
+  const h = new HookSource({
+    port: busyPort,
+    token: "secret-token",
+    isT3Hosted: (env) => {
+      seenEnv = env;
+      return false;
+    },
+  });
+  t.after(() => h.stop());
+
+  const boundPort = await new Promise((resolve, reject) => {
+    h.once("listening", resolve);
+    h.once("error", reject);
+    h.start();
+  });
+  assert.notEqual(boundPort, busyPort);
+  assert.ok(boundPort > 0);
+
+  const nonAsciiCodexHome = "C:\\Users\\Иван\\.codex";
+  const body = JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "u1", cwd: "C:\\Users\\Иван\\proj", prompt: "Привет" });
+  const status = await new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port: boundPort,
+        path: "/hook?agent=claude",
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-PokePets-Token": "secret-token",
+          "X-PokePets-Encoded": "1",
+          "X-Codex-Home": encodeURIComponent(nonAsciiCodexHome),
+          "X-Win-App": encodeURIComponent("Code - Insiders"),
+        },
+      },
+      (res) => resolve(res.statusCode),
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+  assert.equal(status, 204);
+  assert.equal(seenEnv.codexHome, nonAsciiCodexHome);
+  assert.equal(h.list()[0].host, "VS Code Insiders");
+  assert.equal(h.list()[0].title, "Привет");
+});
+
+test("T3Source reads SQLite via node:sqlite without external sqlite3 binary", (t) => {
+  const dir = mkTempDir(t, "pp-t3-");
   const dbPath = path.join(dir, "statev2.sqlite");
   const envFile = path.join(dir, "environment-id");
   fs.writeFileSync(envFile, "env-win-1\n");
@@ -134,10 +211,9 @@ test("T3Source reads SQLite via node:sqlite without external sqlite3 binary", ()
   assert.ok(Array.isArray(noEnv.open.winProcess) && noEnv.open.winProcess.includes("T3 Code"));
 });
 
-test("Windows tray icon renders full-color BGRA bitmap without template mode", () => {
+test("Windows tray icon loads multi-res icon.ico and falls back to full-color BGRA bitmap", () => {
   const buf = colorPokeballBitmap(32);
   assert.equal(buf.length, 32 * 32 * 4);
-  // Check top half has red pixels (BGRA: R at offset +2)
   let redPixels = 0;
   for (let i = 0; i < buf.length; i += 4) {
     if (buf[i + 2] > 180 && buf[i] < 50 && buf[i + 3] > 200) redPixels++;
@@ -145,9 +221,15 @@ test("Windows tray icon renders full-color BGRA bitmap without template mode", (
   assert.ok(redPixels > 50, `expected red Poké Ball pixels, got ${redPixels}`);
 
   let templateCalled = false;
+  let fromPathCalled = null;
   const fakeNativeImage = {
+    createFromPath(p) {
+      fromPathCalled = p;
+      return { kind: "ico", path: p, isEmpty: () => false };
+    },
     createFromBitmap(b, opts) {
       return {
+        kind: "bitmap",
         b,
         opts,
         setTemplateImage() {
@@ -158,7 +240,12 @@ test("Windows tray icon renders full-color BGRA bitmap without template mode", (
   };
   const winImg = trayImage(fakeNativeImage, { platform: "win32" });
   assert.equal(templateCalled, false);
-  assert.equal(winImg.opts.width, 32);
+  assert.equal(winImg.kind, "ico");
+  assert.ok(fromPathCalled.endsWith("icon.ico"));
+
+  const winFallback = trayImage(fakeNativeImage, { platform: "win32", icoPath: "/nonexistent/icon.ico" });
+  assert.equal(winFallback.kind, "bitmap");
+  assert.equal(winFallback.opts.width, 32);
 
   const macImg = trayImage(fakeNativeImage, { platform: "darwin" });
   assert.equal(templateCalled, true);
@@ -172,13 +259,19 @@ test("assets/icon.ico is a valid multi-resolution Windows ICO containing PNG fra
   assert.equal(buf.readUInt16LE(2), 1); // ICO type
   const count = buf.readUInt16LE(4);
   assert.ok(count >= 5, `expected at least 5 icon sizes, got ${count}`);
-  // First entry points to PNG signature
   const offset = buf.readUInt32LE(6 + 12);
   assert.deepEqual(buf.subarray(offset, offset + 4), Buffer.from([137, 80, 78, 71]));
 });
 
-test("UsageTracker handles CRLF JSONL transcripts from Windows", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pp-crlf-"));
+test("renameWithRetry atomically replaces files and UsageTracker handles CRLF JSONL transcripts", async (t) => {
+  const dir = mkTempDir(t, "pp-crlf-");
+  const src = path.join(dir, "a.tmp");
+  const dst = path.join(dir, "a.json");
+  fs.writeFileSync(dst, "old");
+  fs.writeFileSync(src, "new");
+  renameWithRetry(src, dst);
+  assert.equal(fs.readFileSync(dst, "utf8"), "new");
+
   const claudeDir = path.join(dir, "claude");
   fs.mkdirSync(claudeDir);
   const installedAt = Date.now();

@@ -15,8 +15,8 @@
     "install-app": "npm run package && rm -rf \"/Applications/Agent PokePets.app\" && cp -R \"dist/Agent PokePets-darwin-arm64/Agent PokePets.app\" /Applications/",
     "install-app:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-win.ps1",
     "package": "electron-packager . \"Agent PokePets\" --platform=darwin --out=dist --overwrite --icon=assets/icon.icns --ignore='^/dist' --ignore='^/test' --ignore='^/scripts' --extend-info=assets/extend-info.plist --app-bundle-id=com.osirispatience.agent-pokepets",
-    "package:win": "electron-packager . \"Agent PokePets\" --platform=win32 --arch=x64 --out=dist --overwrite --icon=assets/icon.ico --ignore=\"^/dist\" --ignore=\"^/test\" --ignore=\"^/scripts\"",
-    "package:win:arm64": "electron-packager . \"Agent PokePets\" --platform=win32 --arch=arm64 --out=dist --overwrite --icon=assets/icon.ico --ignore=\"^/dist\" --ignore=\"^/test\" --ignore=\"^/scripts\""
+    "package:win": "electron-packager . \"Agent PokePets\" --platform=win32 --arch=x64 --out=dist --overwrite --icon=assets/icon.ico --ignore=\"^/dist\" --ignore=\"^/test\" --ignore=\"^/scripts\" --win32metadata.CompanyName=\"Agent PokePets\" --win32metadata.FileDescription=\"Agent PokePets\"",
+    "package:win:arm64": "electron-packager . \"Agent PokePets\" --platform=win32 --arch=arm64 --out=dist --overwrite --icon=assets/icon.ico --ignore=\"^/dist\" --ignore=\"^/test\" --ignore=\"^/scripts\" --win32metadata.CompanyName=\"Agent PokePets\" --win32metadata.FileDescription=\"Agent PokePets\""
   },
   "license": "UNLICENSED",
   "devDependencies": {

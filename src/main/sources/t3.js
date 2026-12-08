@@ -133,7 +133,7 @@ class T3Source extends EventEmitter {
     this.inFlight = true;
     let db = null;
     try {
-      db = new DatabaseSync(this.db, { readOnly: true, timeout: 500 });
+      db = new DatabaseSync(this.db, { readOnly: true, timeout: 100 });
       const rows = db.prepare(buildQuery(this.recentMinutes)).all();
       const env = this.environmentId();
       this.#update(rows.map((r) => toSession(r, env)), true);

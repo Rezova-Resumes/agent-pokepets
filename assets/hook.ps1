@@ -8,14 +8,45 @@ try {
   $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
   $dir = Join-Path $homeDir ".agent-pokepets"
   $tokenFile = Join-Path $dir "token"
+
+  # Read stdin as raw bytes so we never mutate a shared console's InputEncoding or fail without a console.
+  $ms = New-Object System.IO.MemoryStream
+  try {
+    $inStream = [Console]::OpenStandardInput()
+    if ($null -ne $inStream) {
+      $inStream.CopyTo($ms)
+    }
+  } catch {}
+  $bytes = $ms.ToArray()
+  $ms.Dispose()
+
   if (-not (Test-Path -LiteralPath $tokenFile)) {
-    [void][Console]::In.ReadToEnd()
     exit 0
   }
 
-  [Console]::InputEncoding = [System.Text.Encoding]::UTF8
-  $payload = [Console]::In.ReadToEnd()
-  if ($null -eq $payload) { $payload = "" }
+  $appPathFile = Join-Path $dir "app-path"
+  $appPath = if (Test-Path -LiteralPath $appPathFile) { ([System.IO.File]::ReadAllText($appPathFile)).Trim() } else { "" }
+  $wakeEnabled = Test-Path -LiteralPath (Join-Path $dir "wake")
+
+  function Try-WakeApp([byte[]]$rawBytes) {
+    if (-not $wakeEnabled -or -not $appPath -or -not (Test-Path -LiteralPath $appPath)) { return }
+    $text = [System.Text.Encoding]::UTF8.GetString($rawBytes)
+    if ($text -match '"(UserPromptSubmit|SessionStart)"') {
+      $workDir = Split-Path -Parent $appPath
+      Start-Process -FilePath $appPath -WorkingDirectory $workDir | Out-Null
+    }
+  }
+
+  # Fast path: if we know the packaged exe and it isn't running, wake it immediately instead of
+  # waiting 1-2 s for Windows' localhost TCP connect-refused retry.
+  if ($appPath -and (Test-Path -LiteralPath $appPath)) {
+    $procName = [System.IO.Path]::GetFileNameWithoutExtension($appPath)
+    $running = Get-Process -Name $procName -ErrorAction SilentlyContinue
+    if (-not $running) {
+      Try-WakeApp $bytes
+      exit 0
+    }
+  }
 
   $token = ([System.IO.File]::ReadAllText($tokenFile)).Trim()
   $portFile = Join-Path $dir "port"
@@ -26,6 +57,8 @@ try {
   $winApp = ""
   if ($env:CURSOR_TRACE_ID -or ($env:VSCODE_GIT_ASKPASS_NODE -and $env:VSCODE_GIT_ASKPASS_NODE -match "Cursor")) {
     $winApp = "Cursor"
+  } elseif ($env:VSCODE_GIT_ASKPASS_NODE -and $env:VSCODE_GIT_ASKPASS_NODE -match "Insiders") {
+    $winApp = "Code - Insiders"
   } elseif ($env:TERM_PROGRAM -eq "vscode" -or $env:VSCODE_PID -or $env:VSCODE_IPC_HOOK_CLI) {
     $winApp = "Code"
   } elseif ($env:WT_SESSION) {
@@ -54,44 +87,43 @@ try {
   $req = [System.Net.HttpWebRequest]::Create($uri)
   $req.Method = "POST"
   $req.ContentType = "application/json"
-  $req.Timeout = 1000
-  $req.ReadWriteTimeout = 1000
+  $req.Timeout = 1500
+  $req.ReadWriteTimeout = 1500
   $req.Proxy = $null
-  $req.Headers.Add("X-PokePets-Token", $token)
-  if ($env:T3CODE_THREAD_ID) { $req.Headers.Add("X-T3-Thread", $env:T3CODE_THREAD_ID) }
-  if ($env:__CFBundleIdentifier) { $req.Headers.Add("X-Bundle-Id", $env:__CFBundleIdentifier) }
-  if ($env:TERM_PROGRAM) { $req.Headers.Add("X-Term-Program", $env:TERM_PROGRAM) }
-  if ($env:CODEX_HOME) { $req.Headers.Add("X-Codex-Home", $env:CODEX_HOME) }
-  if ($env:WT_SESSION) { $req.Headers.Add("X-Wt-Session", $env:WT_SESSION) }
-  if ($winApp) { $req.Headers.Add("X-Win-App", $winApp) }
 
-  $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
+  function Add-SafeHeader($request, [string]$name, [string]$value) {
+    if (-not $value) { return }
+    try { $request.Headers.Add($name, [Uri]::EscapeDataString($value)) } catch {}
+  }
+
+  $req.Headers.Add("X-PokePets-Token", $token)
+  $req.Headers.Add("X-PokePets-Encoded", "1")
+  Add-SafeHeader $req "X-T3-Thread" $env:T3CODE_THREAD_ID
+  Add-SafeHeader $req "X-Bundle-Id" $env:__CFBundleIdentifier
+  Add-SafeHeader $req "X-Term-Program" $env:TERM_PROGRAM
+  Add-SafeHeader $req "X-Codex-Home" $env:CODEX_HOME
+  Add-SafeHeader $req "X-Wt-Session" $env:WT_SESSION
+  Add-SafeHeader $req "X-Win-App" $winApp
+
   $req.ContentLength = $bytes.Length
-  $connRefused = $false
+  $failedConnect = $false
   try {
     $stream = $req.GetRequestStream()
-    $stream.Write($bytes, 0, $bytes.Length)
+    if ($bytes.Length -gt 0) { $stream.Write($bytes, 0, $bytes.Length) }
     $stream.Close()
     $resp = $req.GetResponse()
     $resp.Close()
   } catch [System.Net.WebException] {
-    if ($_.Exception.Status -eq [System.Net.WebExceptionStatus]::ConnectFailure) {
-      $connRefused = $true
+    $st = $_.Exception.Status
+    if ($st -eq [System.Net.WebExceptionStatus]::ConnectFailure -or $st -eq [System.Net.WebExceptionStatus]::Timeout) {
+      $failedConnect = $true
     } elseif ($_.Exception.InnerException -is [System.Net.Sockets.SocketException] -and $_.Exception.InnerException.ErrorCode -eq 10061) {
-      $connRefused = $true
+      $failedConnect = $true
     }
   }
 
-  if ($connRefused -and (Test-Path -LiteralPath (Join-Path $dir "wake"))) {
-    if ($payload -match '"(UserPromptSubmit|SessionStart)"') {
-      $appPathFile = Join-Path $dir "app-path"
-      if (Test-Path -LiteralPath $appPathFile) {
-        $appPath = ([System.IO.File]::ReadAllText($appPathFile)).Trim()
-        if ($appPath -and (Test-Path -LiteralPath $appPath)) {
-          Start-Process -FilePath $appPath | Out-Null
-        }
-      }
-    }
+  if ($failedConnect) {
+    Try-WakeApp $bytes
   }
 } catch {
   # Never fail or block the agent.

@@ -1,7 +1,11 @@
 "use strict";
-// Draws the tray Poké Ball: an alpha-only template image on macOS, and a full-color
-// Poké Ball on Windows (where template images aren't supported and pure black would vanish
-// on dark taskbars).
+const fs = require("node:fs");
+const path = require("node:path");
+// Draws the tray Poké Ball: an alpha-only template image on macOS, and a multi-resolution
+// full-color Poké Ball on Windows (where template images aren't supported and pure black
+// would vanish on dark taskbars).
+
+const WIN_ICON_PATH = path.join(__dirname, "..", "..", "assets", "icon.ico");
 
 function pokeballAlpha(size, x, y) {
   const c = size / 2;
@@ -86,11 +90,15 @@ function colorPokeballBitmap(size) {
   return buf;
 }
 
-function trayImage(nativeImage, { platform = process.platform } = {}) {
+function trayImage(nativeImage, { platform = process.platform, icoPath = WIN_ICON_PATH } = {}) {
   if (platform === "darwin") {
     const img = nativeImage.createFromBitmap(pokeballBitmap(36), { width: 36, height: 36, scaleFactor: 2 });
     img.setTemplateImage(true);
     return img;
+  }
+  if (platform === "win32" && typeof nativeImage.createFromPath === "function" && fs.existsSync(icoPath)) {
+    const img = nativeImage.createFromPath(icoPath);
+    if (img && (!img.isEmpty || !img.isEmpty())) return img;
   }
   return nativeImage.createFromBitmap(colorPokeballBitmap(32), { width: 32, height: 32 });
 }

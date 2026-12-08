@@ -41,7 +41,7 @@ try {
   $exe = Join-Path $dst "Agent PokePets.exe"
   if (-not (Test-Path -LiteralPath $exe)) { throw "Expected executable not found: $exe" }
 
-  # Create Start Menu shortcut so it shows up in Windows Search and supports toast notifications.
+  # Create Start Menu shortcut (the app updates it with its AppUserModelId on first launch for toast notifications).
   $startMenu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
   $lnkPath = Join-Path $startMenu "Agent PokePets.lnk"
   $shell = New-Object -ComObject WScript.Shell
