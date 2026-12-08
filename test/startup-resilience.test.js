@@ -600,7 +600,7 @@ test("focus hold: holds nest, and only the last release reports an absorbed blur
   f();
 });
 
-test("focus hold: after a prompt it refocuses only when that can't take focus from an app you chose", async () => {
+test("focus hold: after a prompt it refocuses or brings itself back only when macOS moved focus, and otherwise hides", async () => {
   const OWN = ["com.osirispatience.agent-pokepets"];
   const run = async (o) => {
     const calls = [];
@@ -673,11 +673,15 @@ test("focus: a command that finished while the main thread was blocked past its 
   assert.equal(await p, "behind\n");
   // One that's really still running is stopped at the timeout.
   const started = Date.now();
-  assert.equal(await run("/bin/sh", ["-c", "sleep 5"], 100), "");
+  assert.equal(await run("/bin/sh", ["-c", "sleep 5.371; true"], 100), "");
   assert.ok(Date.now() - started < 2000);
   // One that exited while something it started still holds the pipe doesn't hang.
   const t0 = Date.now();
-  assert.equal(await run("/bin/sh", ["-c", "echo early; sleep 3 &"], 100), "early\n");
+  assert.equal(await run("/bin/sh", ["-c", "echo early; sleep 3.371 &"], 100), "early\n");
+  // Nothing it started is left running.
+  await new Promise((r) => setTimeout(r, 100));
+  const left = require("node:child_process").spawnSync("/usr/bin/pgrep", ["-f", "sleep [35]\\.371"]).stdout.toString().trim();
+  assert.equal(left, "", "no stray sleep processes");
   assert.ok(Date.now() - t0 < 2000);
 });
 

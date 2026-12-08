@@ -14,6 +14,8 @@ class FocusHold {
     this.blurred = false;
     // Focus came back after a blur during this hold: whatever took it (the prompt, the sheet)
     // is done, so a blur after that is you leaving, and is handled as usual.
+    // Known limit: if one prompt ever produced blur, focus, blur (macOS briefly giving focus
+    // back before activating another app), the window would hide, as it did before holds.
     this.returned = false;
   }
 

@@ -26,7 +26,8 @@ function run(cmd, args, timeoutMs = 1500) {
     };
     let child;
     try {
-      child = spawn(cmd, args, { stdio: ["ignore", "pipe", "ignore"] });
+      // In its own process group, so stopping it also stops anything it started.
+      child = spawn(cmd, args, { stdio: ["ignore", "pipe", "ignore"], detached: true });
     } catch {
       return finish("");
     }
@@ -36,6 +37,14 @@ function run(cmd, args, timeoutMs = 1500) {
     });
     child.on("error", () => finish(""));
     child.on("close", (code) => finish(code === 0 ? out : ""));
+    const stop = () => {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
+      child.stdout.destroy();
+    };
     timer = setTimeout(
       () =>
         setImmediate(() => {
@@ -43,12 +52,13 @@ function run(cmd, args, timeoutMs = 1500) {
           if (child.exitCode !== null || child.signalCode !== null) {
             // Exited: its output is being read. Don't wait forever if something keeps the pipe open.
             timer = setTimeout(() => {
-              child.stdout.destroy();
-              finish(child.exitCode === 0 ? out : "");
+              const ok = child.exitCode === 0;
+              stop();
+              finish(ok ? out : "");
             }, 250);
             return;
           }
-          child.kill();
+          stop();
           finish("");
         }),
       timeoutMs,
