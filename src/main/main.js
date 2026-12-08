@@ -281,7 +281,7 @@ function withQuickChatPending(list) {
   const extra = [];
   for (const [threadId, p] of quickChatPending) {
     const live = list.find((x) => x.id === `t3:${threadId}`);
-    if (now - p.at > 20_000 || (live && live.updatedAt >= p.at - 1000)) {
+    if (now - p.at > 20_000 || (live && !live.settled && live.updatedAt >= p.at - 1000)) {
       quickChatPending.delete(threadId);
       continue;
     }

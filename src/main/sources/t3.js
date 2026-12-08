@@ -26,7 +26,7 @@ const sqlList = (values) => values.map((v) => `'${v}'`).join(",");
 // Older T3 builds stored `true` for settled. T3 clears it whenever a new turn starts, and a run
 // requested after `settledAt` is new work even if the projection hasn't caught up yet.
 const SETTLED_SQL = `(coalesce(settledOverride in ('settled', 1), 0)
-      and not coalesce(requested_at > settledAt, 0))`;
+      and not coalesce(julianday(requested_at) > julianday(settledAt), 0))`;
 
 function buildQuery(recentMinutes, { hasTurnItems = true } = {}) {
   const minutes = Math.max(1, Math.floor(Number(recentMinutes) || 60));
@@ -58,6 +58,7 @@ with latest as (
     json_extract(t.payload_json, '$.lineage.parentThreadId') as parentThreadId,
     json_extract(t.payload_json, '$.settledOverride') as settledOverride,
     json_extract(t.payload_json, '$.settledAt') as settledAt,
+    json_type(t.payload_json, '$.lastVisitedAt') as projectedLastVisitedType,
     json_extract(t.payload_json, '$.lastVisitedAt') as projectedLastVisitedAt,
     -- Only 'pending' is open: T3 marks the rest resolved, expired or cancelled (settling a
     -- thread cancels its requests), and those must not count as asking for you forever.
@@ -68,13 +69,13 @@ with latest as (
   where r.ordinal = (select max(r2.ordinal) from orchestration_v2_projection_runs r2 where r2.thread_id = r.thread_id)
     and t.archived_at is null and t.deleted_at is null
 ), classified as (
-  -- Match mapStatus: a failed run stays failed even if it still has a request. A settled
-  -- thread is never active: only a recent finish keeps it listed (and mergeSessions hides it).
+  -- Match mapStatus: a failed run stays failed even if it still has a request. Settled
+  -- threads are excluded altogether so they neither show up nor crowd out recent completions.
   select latest.*,
-    (not ${SETTLED_SQL}
-      and (status in (${ACTIVE.map((s) => `'${s}'`).join(",")})
-        or (status is not 'failed' and pendingRequests > 0))) as isActive
+    (status in (${ACTIVE.map((s) => `'${s}'`).join(",")})
+      or (status is not 'failed' and pendingRequests > 0)) as isActive
   from latest
+  where not ${SETTLED_SQL}
 ), recent as (
   select * from classified
   where isActive is not true
@@ -97,12 +98,14 @@ select l.thread_id as threadId, l.run_id as runId, l.provider, l.run_provider as
   l.relationship, l.parentThreadId,
   l.provider_thread_id as providerThreadId,
   l.settledOverride, l.settledAt,
-  -- The thread projection holds T3's read mark; older builds only have it in the events.
-  coalesce(l.projectedLastVisitedAt,
-    (select json_extract(e.payload_json, '$.lastVisitedAt') from orchestration_events e
+  -- The thread projection holds T3's read mark (including explicit null when marked unread);
+  -- older builds without the field in payload_json fall back to the events.
+  case when l.projectedLastVisitedType is not null then l.projectedLastVisitedAt
+    else (select json_extract(e.payload_json, '$.lastVisitedAt') from orchestration_events e
        where e.aggregate_kind = 'thread' and e.stream_id = l.thread_id
          and e.event_type in (${sqlList(READ_EVENTS)})
-       order by e.sequence desc limit 1)) as lastVisitedAt,
+       order by e.sequence desc limit 1)
+  end as lastVisitedAt,
   -- When the read mark last moved. The payload's lastVisitedAt is clamped to the thread's last
   -- activity, so the event time is the one that says when the visit happened.
   (select e.occurred_at from orchestration_events e

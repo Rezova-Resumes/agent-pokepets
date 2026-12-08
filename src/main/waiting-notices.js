@@ -12,8 +12,10 @@ class WaitingNotices {
   add(id, notification) {
     if (!notification) return;
     const old = this.shown.get(id);
-    if (old && old !== notification) closeQuietly(old);
+    if (old === notification) return;
     this.shown.set(id, notification);
+    if (old) closeQuietly(old);
+    notification.once?.("close", () => this.forget(id, notification));
   }
 
   /** Forgets a notification without closing it, e.g. after it was clicked. */

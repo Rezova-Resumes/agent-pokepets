@@ -5,11 +5,12 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
+const { EventEmitter, once } = require("node:events");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { mergeSessions, summarize } = require("../src/main/sessions");
-const { buildQuery, toSession, isSettled } = require("../src/main/sources/t3");
+const { T3Source, buildQuery, toSession, isSettled } = require("../src/main/sources/t3");
 const { FrontApp } = require("../src/main/sources/front-app");
 const { T3ReadGuard, T3_BUNDLE_ID } = require("../src/main/sources/t3-read");
 const { WaitingNotices } = require("../src/main/waiting-notices");
@@ -66,7 +67,7 @@ function t3Db(t) {
     payload(id, { settledOverride: override, settledAt: null, unsettledAt: iso(at) });
     event(id, "thread.unsettled", at, { unsettledAt: iso(at) });
   };
-  return { sql, rows, byId, thread, payload, run, request, event, visit, settle, unsettle };
+  return { db, dir, sql, rows, byId, thread, payload, run, request, event, visit, settle, unsettle };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -113,23 +114,67 @@ test("a settled thread is never under Needs you, whatever its request, run or re
     db.settle(id, now - 30_000);
   }
   const rows = db.rows();
-  assert.ok(rows.every((s) => s.settled), "recently finished settled threads are still read, flagged settled");
-  assert.ok(!rows.some((s) => s.id === "t3:stuck"), "a settled run stuck active isn't active");
+  assert.deepEqual(rows, [], "settled threads are excluded at the SQL layer, regardless of status");
   const cards = mergeSessions({ t3: rows, settings, now });
   assert.deepEqual(cards, []);
   assert.equal(summarize(cards).mood, "idle");
-  // Not dismissed in PokéPets, not read in T3: settling alone clears them.
-  assert.equal(mergeSessions({ t3: rows, reviewed: {}, settings: { ...settings, readyRetentionMin: 10_000 }, now }).length, 0);
+  // Even if a settled session object reaches mergeSessions directly, it is dropped.
+  const direct = { id: "t3:direct", source: "t3", status: "waiting", settled: true, reviewKey: "r-direct", updatedAt: now };
+  assert.deepEqual(mergeSessions({ t3: [direct], reviewed: {}, settings: { ...settings, readyRetentionMin: 10_000 }, now }), []);
 });
 
-test("T3's older settled flag (true) counts as settled", () => {
+test("recently settled threads do not crowd unsettled completions out of the 60-thread recent cap", (t) => {
+  const db = t3Db(t);
+  const now = Date.now();
+  db.thread("keep");
+  db.run("keep", 1, "completed", now - 30 * 60_000, now - 25 * 60_000);
+  for (let i = 0; i < 65; i++) {
+    const id = `settled-${i}`;
+    db.thread(id);
+    db.run(id, 1, "completed", now - 10 * 60_000 + i * 1000, now - 5 * 60_000 + i * 1000);
+    db.settle(id, now - 4 * 60_000 + i * 1000);
+  }
+  assert.deepEqual(ids(db.rows()), [["t3:keep", "ready"]]);
+  assert.deepEqual(ids(mergeSessions({ t3: db.rows(), settings, now })), [["t3:keep", "ready"]]);
+});
+
+test("T3's older settled flags and mixed ISO-8601 timestamp precisions match across SQL and JS", (t) => {
   const row = { threadId: "a", runId: "r", status: "completed", requestedAt: iso(1000), completedAt: iso(2000), pendingRequests: 1 };
   assert.equal(isSettled({ ...row, settledOverride: 1, settledAt: null }), true);
+  assert.equal(isSettled({ ...row, settledOverride: true, settledAt: null }), true);
+  assert.equal(isSettled({ ...row, settledOverride: false, settledAt: null }), false);
   assert.equal(isSettled({ ...row, settledOverride: "settled", settledAt: iso(3000) }), true);
   assert.equal(isSettled({ ...row, settledOverride: "active", settledAt: null }), false);
   assert.equal(isSettled({ ...row, settledOverride: null }), false);
   assert.equal(isSettled(row), false, "schemas without the field");
   assert.equal(isSettled({ ...row, settledOverride: "settled", settledAt: iso(500) }), false, "a run requested after settling is new work");
+
+  // Exercise SETTLED_SQL directly through SQLite for boolean true/false, missing field, and mixed ISO precisions.
+  const db = t3Db(t);
+  const now = Date.now();
+  const baseSec = Math.floor((now - 60_000) / 1000) * 1000;
+  const noMs = new Date(baseSec).toISOString().replace(".000Z", "Z");
+  const plus500ms = new Date(baseSec + 500).toISOString();
+
+  db.thread("legacy-true", { settledOverride: true });
+  db.run("legacy-true", 1, "completed", baseSec - 1000, baseSec);
+  db.thread("legacy-false", { settledOverride: false });
+  db.run("legacy-false", 1, "completed", baseSec - 1000, baseSec);
+  db.thread("no-field", {});
+  db.run("no-field", 1, "completed", baseSec - 1000, baseSec);
+  // New run 500ms after settledAt where settledAt omits fractional seconds: must count as unsettled.
+  db.thread("wake-mixed-ts", { settledOverride: "settled", settledAt: noMs });
+  db.sql(`insert into orchestration_v2_projection_runs values ('wake-mixed-ts', 'wake-mixed-ts-1', 1, 'claude', null, 'running', '${plus500ms}', null);`);
+  // Old run 500ms before settledAt where requested_at omits fractional seconds: must stay settled.
+  db.thread("old-mixed-ts", { settledOverride: "settled", settledAt: plus500ms });
+  db.sql(`insert into orchestration_v2_projection_runs values ('old-mixed-ts', 'old-mixed-ts-1', 1, 'claude', null, 'completed', '${noMs}', '${plus500ms}');`);
+
+  assert.deepEqual(
+    ids(db.rows()).sort((a, b) => a[0].localeCompare(b[0])),
+    [["t3:legacy-false", "ready"], ["t3:no-field", "ready"], ["t3:wake-mixed-ts", "working"]],
+  );
+  assert.equal(isSettled({ settledOverride: "settled", settledAt: noMs, requestedAt: plus500ms }), false);
+  assert.equal(isSettled({ settledOverride: "settled", settledAt: plus500ms, requestedAt: noMs }), true);
 });
 
 test("settled subagents hold nothing open, and a settled parent isn't brought back by its children", (t) => {
@@ -185,11 +230,15 @@ test("a new turn after settling is new work: working, then ready until you look"
   db.run("a", 1, "completed", now - 600_000, now - 500_000);
   db.visit("a", now - 499_000, now - 500_000, { opened: true });
   db.settle("a", now - 400_000);
-  assert.deepEqual(db.rows().map((s) => s.settled), [true]);
+  assert.deepEqual(db.rows(), []);
 
   // A run starts before the projection's settled state is cleared: it still counts.
   db.run("a", 2, "running", now - 60_000);
   assert.deepEqual(ids(mergeSessions({ t3: db.rows(), settings, now })), [["t3:a", "working"]]);
+  // Even if an automatic wake completes or fails without clearing settledOverride first, it still shows.
+  db.sql(`update orchestration_v2_projection_runs set status = 'completed', completed_at = '${iso(now - 20_000)}' where run_id = 'a-run-2';`);
+  assert.deepEqual(ids(mergeSessions({ t3: db.rows(), settings, now })), [["t3:a", "ready"]]);
+  db.sql(`update orchestration_v2_projection_runs set status = 'running', completed_at = null where run_id = 'a-run-2';`);
   // T3 then resets the override with `thread.unsettled`.
   db.unsettle("a", now - 60_000, null);
   assert.deepEqual(ids(mergeSessions({ t3: db.rows(), settings, now })), [["t3:a", "working"]]);
@@ -201,6 +250,29 @@ test("a new turn after settling is new work: working, then ready until you look"
   // Settled again: gone, without needing a visit.
   db.settle("a", now - 1000);
   assert.deepEqual(mergeSessions({ t3: db.rows(), settings, now }), []);
+});
+
+test("T3Source polling transitions on settle/unsettle and leaves snoozed threads unchanged", { timeout: 5000 }, async (t) => {
+  const db = t3Db(t);
+  const now = Date.now();
+  db.thread("snoozed", { settledOverride: null, settledAt: null, snoozedUntil: iso(now + 3600_000) });
+  db.run("snoozed", 1, "completed", now - 120_000, now - 60_000);
+  db.thread("live");
+  db.run("live", 1, "waiting", now - 30_000);
+
+  const source = new T3Source({ db: db.db, envFile: path.join(db.dir, "missing-env"), recentMinutes: 60 });
+  t.after(() => source.stop());
+  const poll = async () => {
+    const changed = once(source, "change", { signal: AbortSignal.timeout(2000) });
+    source.poll();
+    return (await changed)[0];
+  };
+
+  assert.deepEqual(ids(await poll()), [["t3:live", "waiting"], ["t3:snoozed", "ready"]], "snoozed thread behavior is unchanged");
+  db.settle("live", now - 10_000);
+  assert.deepEqual(ids(await poll()), [["t3:snoozed", "ready"]], "settling emits change and removes the thread");
+  db.unsettle("live", now - 5_000);
+  assert.deepEqual(ids(await poll()), [["t3:live", "waiting"], ["t3:snoozed", "ready"]], "un-settling emits change and restores it");
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -238,13 +310,23 @@ test("read state comes from the projection's lastVisitedAt and thread.visit-reco
   assert.equal(r.get("t3:b").openInT3, true);
 });
 
-test("the projection's read mark wins over an older visit event", (t) => {
+test("the projection's read mark (including explicit null) wins over an older visit event", (t) => {
   const db = t3Db(t);
   const done = Date.now() - 60_000;
   db.thread("a", { lastVisitedAt: iso(done - 1) });
   db.run("a", 1, "completed", done - 5000, done);
   db.event("a", "thread.visited", done + 1000, { lastVisitedAt: iso(done) });
   assert.equal(db.byId().get("t3:a").seen, false);
+
+  db.thread("b", { lastVisitedAt: null });
+  db.run("b", 1, "completed", done - 5000, done);
+  db.event("b", "thread.visit-recorded", done + 1000, { lastVisitedAt: iso(done) });
+  assert.equal(db.byId().get("t3:b").seen, false, "explicit null in projection is unread, not a fallback to stale events");
+
+  db.thread("legacy", {});
+  db.run("legacy", 1, "completed", done - 5000, done);
+  db.event("legacy", "thread.visited", done + 1000, { lastVisitedAt: iso(done) });
+  assert.equal(db.byId().get("t3:legacy").seen, true, "older projections without lastVisitedAt still fall back to events");
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -327,7 +409,12 @@ test("end to end: a run finishing in a background T3 stays Ready until you look,
 test("a Needs your input notification is taken back once the thread is settled or answered", () => {
   const notices = new WaitingNotices();
   const shown = () => {
-    const n = { closed: 0, close() { this.closed += 1; } };
+    const n = new EventEmitter();
+    n.closed = 0;
+    n.close = () => {
+      n.closed += 1;
+      n.emit("close");
+    };
     return n;
   };
   const a = shown();
@@ -342,15 +429,26 @@ test("a Needs your input notification is taken back once the thread is settled o
   assert.deepEqual([a.closed, b.closed], [1, 1]);
   assert.deepEqual(notices.sync([]), [], "closed once");
 
-  // A clicked notification is forgotten, not closed again; a newer one replaces the old.
+  // A clicked notification is forgotten, not closed again; a newer one replaces the old even if
+  // old.close() synchronously fires "close".
   const c1 = shown();
   const c2 = shown();
   notices.add("t3:c", c1);
   notices.add("t3:c", c2);
+  notices.add("t3:c", c2); // idempotent re-add
   assert.equal(c1.closed, 1);
+  assert.equal(notices.shown.get("t3:c"), c2);
   notices.forget("t3:c", c2);
   notices.sync([]);
   assert.equal(c2.closed, 0);
+
+  // User dismissing the notification banner ("close" event) forgets it without calling close() later.
+  const dismissed = shown();
+  notices.add("t3:e", dismissed);
+  dismissed.emit("close");
+  assert.deepEqual(notices.sync([]), []);
+  assert.equal(dismissed.closed, 0);
+
   // close() throwing (already dismissed) doesn't break the poll.
   notices.add("t3:d", { close() { throw new Error("gone"); } });
   assert.deepEqual(notices.sync([]), ["t3:d"]);
