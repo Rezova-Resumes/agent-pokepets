@@ -75,7 +75,7 @@ class QuickChat {
     // the menu bar icon from appearing. Tried once per launch; Try again (unlock) asks again.
     if (this.connection.view().status === "locked") this.connection.unlock();
     const c = this.connection.view();
-    const base = { connection: { status: c.status, access: c.access, error: c.error, label: c.label }, draft: this.draft, sending: this.sending, memory: this.#memory() };
+    const base = { connection: { status: c.status, access: c.access, error: c.error, label: c.label, readIssue: c.readIssue ?? null }, draft: this.draft, sending: this.sending, memory: this.#memory() };
     if (c.status !== "connected") return { ...base, ready: false };
     if (c.access === "read-only") return { ...base, ready: false };
     try {

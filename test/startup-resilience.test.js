@@ -65,7 +65,7 @@ test("launch never touches the Keychain: a stored sign-in shows as locked", asyn
     s.conn.init();
     assert.ok(Date.now() - started < 100, "init() doesn't wait on the Keychain");
     assert.deepEqual(kc.calls, [], "no Keychain call at launch");
-    assert.deepEqual(s.conn.view(), { status: "locked", error: null, access: null, expiresAt: null, label: null, origin: null });
+    assert.deepEqual(s.conn.view(), { status: "locked", error: null, readIssue: null, access: null, expiresAt: null, label: null, origin: null });
     assert.deepEqual(kc.calls, [], "view() doesn't touch it either (it's broadcast constantly)");
   } finally {
     await s.done();
@@ -603,4 +603,41 @@ test("focus hold: after a prompt it refocuses only if the app is still in front,
   assert.deepEqual(await run({ blurred: false }), ["kept", []], "nothing was swallowed");
   assert.deepEqual(await run({ isFocused: () => true }), ["kept", []]);
   assert.deepEqual(await run({ isVisible: () => false }), ["kept", []]);
+});
+
+test("pet: a window whose page crashed past its limit is replaced, not left blank", () => {
+  const win = new FakeWindow();
+  win.visible = true;
+  win.webContents.isCrashed = () => true;
+  let created = 0;
+  assert.equal(ensurePetShown({ wanted: () => true, getWin: () => win, create: () => created++ }), "created");
+  assert.equal(win.destroyed, true);
+  assert.equal(created, 1);
+  // A hidden pet that crashed stays hidden: nothing is recreated for it.
+  const hidden = new FakeWindow();
+  hidden.webContents.isCrashed = () => true;
+  assert.equal(ensurePetShown({ wanted: () => false, getWin: () => hidden, create: () => assert.fail("not wanted") }), "unwanted");
+  assert.equal(hidden.destroyed, false);
+});
+
+test("view().readIssue tells windows which action can help, and clears once it's resolved", async () => {
+  for (const [mode, issue] of [
+    ["deny", "unavailable"],
+    ["unreadable", "unreadable"],
+  ]) {
+    const kc = switchableKeychain();
+    const s = await launchWithStoredSignIn(kc);
+    try {
+      s.conn.init();
+      assert.equal(s.conn.view().readIssue, null, "nothing read yet");
+      kc.set(mode);
+      s.conn.unlock();
+      assert.equal(s.conn.view().readIssue, issue);
+      kc.set("");
+      assert.equal(s.conn.unlock({ retry: true }), true);
+      assert.equal(s.conn.view().readIssue, null);
+    } finally {
+      await s.done();
+    }
+  }
 });

@@ -635,7 +635,7 @@ function createPet() {
   watchPetWindow(petWin, { wanted: () => Boolean(settingsStore?.data.petVisible), log: (msg) => console.error("[pet]", msg) });
   petWin.on("hide", abortDrag);
   petWin.on("closed", () => {
-    petWin = null;
+    if (petWin === win) petWin = null; // not a replacement made since
     abortDrag();
   });
 }
@@ -1261,16 +1261,25 @@ function ensurePetVisible() {
 
 // Reading a locked T3 sign-in can bring up a macOS Keychain prompt, which takes focus while the
 // main thread waits for it. The blur that causes is handled once the prompt is answered, and
-// would close the window you pressed Unlock in. So that window is kept open until just after,
-// then focused again only if Agent PokePets is still in front (see focus-hold.js).
+// would close the window you pressed Unlock in. So that window is held open across the read.
+//
+// The read is synchronous and comes first in `fn` (before any await), so only that part is
+// held: network calls after it aren't. If the read returned at once, no prompt was shown and
+// the hold ends on the next tick. If it blocked, the hold lasts a moment longer to take the
+// queued blur, then the window is focused again if Agent PokePets is still in front, or hidden
+// if you've moved to another app (see focus-hold.js). It never takes focus from another app.
 // `statuses`: the sign-in states in which `fn` reads the Keychain.
-async function throughKeychainPrompt(hold, statuses, fn) {
+const KEYCHAIN_PROMPT_MS = 150; // a read that took longer waited on a prompt
+const KEYCHAIN_SETTLE_MS = 300;
+function throughKeychainPrompt(hold, statuses, fn) {
   if (!statuses.includes(t3Connection.view().status)) return fn();
   const release = hold();
+  const started = Date.now();
   try {
-    return await fn();
+    return fn();
   } finally {
-    setTimeout(release, 1000);
+    const prompted = Date.now() - started >= KEYCHAIN_PROMPT_MS;
+    setTimeout(release, prompted ? KEYCHAIN_SETTLE_MS : 0);
   }
 }
 function holdComposer() {

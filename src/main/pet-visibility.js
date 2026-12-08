@@ -96,14 +96,18 @@ function reloadAfterCrash(win, { isCurrent, onGiveUp = () => {}, max = 3, window
 }
 
 /**
- * Makes sure the pet is on screen if you want it there: recreates a destroyed window and shows
- * a hidden one. Never shows a pet you hid.
+ * Makes sure the pet is on screen if you want it there: recreates a destroyed window, or one
+ * whose page crashed past its reload limit, and shows a hidden one. Never shows a pet you hid.
  * @param {{ wanted: () => boolean, getWin: () => (Electron.BrowserWindow | null), create: () => void }} o
  * @returns {"unwanted" | "created" | "shown" | "visible"}
  */
 function ensurePetShown({ wanted, getWin, create }) {
   if (!wanted()) return "unwanted";
-  const win = getWin();
+  let win = getWin();
+  if (win && !win.isDestroyed() && win.webContents?.isCrashed?.()) {
+    win.destroy(); // an empty window: replaced below
+    win = null;
+  }
   if (!win || win.isDestroyed()) {
     create(); // its watchPetWindow shows it once it's ready
     return "created";

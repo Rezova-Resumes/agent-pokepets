@@ -215,7 +215,8 @@ const STATES = {
   // A stored sign-in not read from the Keychain yet (launch never touches it), and one the
   // Keychain refused.
   "t3-locked": `s.t3Connection = { status: "locked", error: null, access: null, expiresAt: null, label: null, origin: null };`,
-  "t3-keychain-unavailable": `s.t3Connection = { status: "unavailable", error: "macOS didn't let Agent PokePets use its Keychain key, so your T3 Code sign-in stays locked. Try again and choose Allow when macOS asks.", access: null, expiresAt: null, label: null, origin: null };`,
+  "t3-keychain-unavailable": `s.t3Connection = { status: "unavailable", readIssue: "unavailable", error: "macOS didn't let Agent PokePets use its Keychain key, so your T3 Code sign-in stays locked. Try again and choose Allow when macOS asks.", access: null, expiresAt: null, label: null, origin: null };`,
+  "t3-keychain-unreadable": `s.t3Connection = { status: "unavailable", readIssue: "unreadable", error: "Your T3 Code sign-in couldn't be decrypted with this Mac's Keychain. Connect again to sign in fresh.", access: null, expiresAt: null, label: null, origin: null };`,
 };
 await panel.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
 await panel.eval(`document.documentElement.style.background = ${JSON.stringify(BACKDROP.light)}; true`);

@@ -804,8 +804,11 @@ function t3ConnectionRows() {
     return [field("T3 Code sign-in saved", [el("small", {}, "Locked in the macOS Keychain until Quick Chat needs it."), c.error ? warn(c.error) : null], btn("Unlock", () => t3Action(() => api.t3Unlock())))];
   }
   if (c.status === "unavailable") {
-    const connect = el("button", { class: "btn", "aria-disabled": t3Busy ? "true" : null, "data-key": "t3:connect", onclick: () => t3Action(() => api.t3Connect()) }, "Connect again");
-    return [field("T3 Code sign-in locked", warn(c.error ?? "The macOS Keychain didn't allow access."), el("span", { class: "row-actions" }, btn("Try again", () => t3Action(() => api.t3Unlock()), true), connect))];
+    // Unreadable (can't be decrypted on this Mac): asking the Keychain again won't help.
+    const fresh = c.readIssue === "unreadable";
+    const connect = el("button", { class: fresh ? "btn primary" : "btn", "aria-disabled": t3Busy ? "true" : null, "data-key": "t3:connect", onclick: () => t3Action(() => api.t3Connect()) }, "Connect again");
+    const actions = fresh ? connect : el("span", { class: "row-actions" }, btn("Try again", () => t3Action(() => api.t3Unlock()), true), connect);
+    return [field("T3 Code sign-in locked", warn(c.error ?? "The macOS Keychain didn't allow access."), actions)];
   }
   const hint = c.error ? warn(c.error) : `Lets ${who} start and message T3 threads from Quick Chat.`;
   return [field("Connect T3 Code", hint, btn("Connect", () => t3Action(() => api.t3Connect()), true))];

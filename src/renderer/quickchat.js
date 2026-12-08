@@ -167,10 +167,16 @@ function renderNotice() {
   if (c.status === "connecting") return set("Finish connecting T3 Code in your browser.", settingsBtn);
   if (c.status === "locked" || c.status === "unavailable") {
     // The rest of the app works without it; only Quick Chat needs the stored sign-in.
+    // A sign-in that can't be decrypted won't unlock by asking again: only Connect again
+    // (in Settings) helps.
+    if (c.readIssue === "unreadable") return stack(c.error, el("button", { type: "button", onclick: () => qc.openSettings() }, "Settings"));
     const again = el("button", { type: "button", disabled: unlocking ? "" : null, onclick: () => unlock() }, c.status === "locked" ? "Unlock" : "Try again");
     return stack(c.error ?? "Your T3 Code sign-in is locked in the macOS Keychain.", again, el("button", { type: "button", class: "secondary", onclick: () => qc.openSettings() }, "Settings"));
   }
-  if (c.status !== "connected") return set(c.error && c.status !== "signed-out" ? c.error : "Connect T3 Code to use Quick Chat.", settingsBtn);
+  // Signed out shows the generic prompt (a sign-out notice belongs in Settings), except when a
+  // saved sign-in turned out to be for another T3 Code install, which you'd otherwise not know.
+  const why = c.error && (c.status !== "signed-out" || c.readIssue === "foreign") ? c.error : null;
+  if (c.status !== "connected") return set(why ?? "Connect T3 Code to use Quick Chat.", settingsBtn);
   if (c.access === "read-only") return set("This T3 sign-in is read only. Connect again with Approval required.", settingsBtn);
   const retry = el("button", { type: "button", class: "secondary", onclick: () => load({ refresh: true }) }, "Retry");
   if (/isn't running/.test(data.error ?? "")) return set("T3 Code isn't running.", retry, el("button", { type: "button", onclick: () => qc.openT3() }, "Open T3"));

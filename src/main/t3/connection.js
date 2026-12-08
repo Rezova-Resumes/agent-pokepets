@@ -13,6 +13,8 @@ const CACHE_MS = 10 * 60 * 1000;
 const crypto = require("node:crypto");
 const sessionKeys = new WeakMap(); // sign-in → random id, never derived from the token
 const ACCESS_LEVELS = ["read-only", "approval-required", "auto-accept-edits", "auto", "full-access"];
+// CredentialStore.read() reasons that leave a stored sign-in unusable, as view().readIssue.
+const READ_ISSUES = { unavailable: "unavailable", unreadable: "unreadable", invalid: "foreign" };
 
 /** The access level T3 granted, from the token's scope and T3's runtime-mode ceiling. */
 function accessFrom(scope, runtimeMode) {
@@ -130,6 +132,9 @@ class T3Connection extends EventEmitter {
     return {
       status: this.status,
       error: this.error,
+      // Why the stored sign-in couldn't be used, so windows can offer the right action:
+      // "unavailable" (Try again), "unreadable" or "foreign" (only Connect again helps).
+      readIssue: READ_ISSUES[this.lastRead] ?? null,
       access: this.cred?.access ?? null,
       expiresAt: this.cred?.expiresAt ?? null,
       label: this.cred?.label ?? null,
@@ -177,6 +182,7 @@ class T3Connection extends EventEmitter {
         const cred = { token: issued.token, expiresAt: issued.expiresAt, scope: issued.scope, access: accessFrom(issued.scope, caps?.runtimeMode), origin: srv.origin, environmentId: env.environmentId, label: typeof env.label === "string" ? env.label : null };
         // No await between the last check, storing and switching over, so a cancel can't slip in.
         this.store.save(cred);
+        this.lastRead = null;
         const old = this.client;
         this.cache.clear();
         this.#set({ status: "connected", error: null, cred, server: srv, client });
