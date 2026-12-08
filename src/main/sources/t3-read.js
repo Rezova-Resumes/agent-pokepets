@@ -7,6 +7,8 @@
 //   with that thread still open, or the thread is visited again later.
 // - Any other visit is you opening the thread, and counts.
 // - With no front-app sample near the visit (PokéPets just started, say), T3 is believed.
+// - A settled thread gets no card at all, so it isn't tracked. If it's un-settled later, its
+//   read mark is judged afresh then.
 const T3_BUNDLE_ID = "com.t3tools.t3code";
 // T3 writes its automatic visit within a few hundred ms of the finish; leave room for a slow disk.
 const AUTO_VISIT_MS = 3000;
@@ -25,7 +27,7 @@ class T3ReadGuard {
     const live = new Set();
     const out = sessions.map((s) => {
       const key = s.reviewKey;
-      if (s.status !== "ready" || !s.seen || !key) return s;
+      if (s.settled || s.status !== "ready" || !s.seen || !key) return s;
       live.add(key);
       return this.#believe(s, key) ? s : { ...s, seen: false };
     });
@@ -36,7 +38,7 @@ class T3ReadGuard {
 
   /** Whether front-app samples are needed: a run could finish, or a card waits on T3 coming forward. */
   needsFrontApp(sessions) {
-    return this.pending.size > 0 || sessions.some((s) => s.status === "working" || s.status === "waiting");
+    return this.pending.size > 0 || sessions.some((s) => !s.settled && (s.status === "working" || s.status === "waiting"));
   }
 
   #believe(s, key) {
