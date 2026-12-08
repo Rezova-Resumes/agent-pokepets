@@ -4,7 +4,7 @@
 // (`thread.visit-recorded`, the projection's lastVisitedAt) and stale request statuses.
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { execFileSync } = require("node:child_process");
+const { fixtureSql } = require("./fixtures/sqlite");
 const { EventEmitter, once } = require("node:events");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -35,7 +35,7 @@ function t3Db(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pokepets-settled-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const db = path.join(dir, "t3.sqlite");
-  const sql = (statement) => execFileSync("/usr/bin/sqlite3", ["-json", db, statement], { encoding: "utf8" });
+  const sql = (statement) => fixtureSql(db, statement, { query: /^\s*(select|with)\b/i.test(statement) });
   sql(T3_SCHEMA);
   const rows = () => JSON.parse(sql(buildQuery(60)) || "[]").map((row) => toSession(row, "env"));
   const byId = () => new Map(rows().map((s) => [s.id, s]));

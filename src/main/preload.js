@@ -8,6 +8,7 @@ async function call(channel, ...args) {
 }
 
 contextBridge.exposeInMainWorld("pokepets", {
+  platform: process.platform,
   state: () => call("state"),
   pokedex: () => call("pokedex"),
   sprite: (id, opts) => call("sprite", id, opts),

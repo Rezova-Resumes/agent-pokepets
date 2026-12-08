@@ -4,6 +4,7 @@
 // exact thread for click-to-open: t3code://threads/<environmentId>/<threadId>.
 
 const { execFile } = require("node:child_process");
+const { readSqlite } = require("./sqlite");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
@@ -15,6 +16,7 @@ const DB = path.join(T3_HOME, "userdata", "statev2.sqlite");
 const ENV_FILE = path.join(T3_HOME, "userdata", "environment-id");
 
 const ACTIVE = ["queued", "preparing", "starting", "running", "waiting"];
+const baseName = (p) => String(p || "").split(/[/\\]/).filter(Boolean).pop() || "";
 // Read marks, by T3 version: `thread.visited` (until late 2026), then `thread.visit-recorded`.
 // `thread.marked-unread` moves the read mark back without being a visit.
 const VISIT_EVENTS = ["thread.visited", "thread.visit-recorded"];
@@ -205,7 +207,7 @@ function toSession(row, environmentId) {
     source: "t3",
     agent: agentName(row.provider, fallbackThreadId),
     title: row.title || "Untitled thread",
-    project: row.project && row.project !== "No project" ? row.project : path.basename(row.cwd || "") || "",
+    project: row.project && row.project !== "No project" ? row.project : baseName(row.cwd),
     cwd: row.cwd || null,
     status,
     detail,
@@ -227,7 +229,7 @@ function toSession(row, environmentId) {
     reviewKey: `${row.runId}`,
     open: environmentId
       ? { kind: "url", url: `t3code://threads/${environmentId}/${row.threadId}` }
-      : { kind: "app", bundleId: "com.t3tools.t3code" },
+      : { kind: "app", bundleId: "com.t3tools.t3code", winProcess: ["T3 Code (Beta)", "T3 Code"] },
   };
 }
 
@@ -268,6 +270,10 @@ class T3Source extends EventEmitter {
       return;
     }
     this.inFlight = true;
+    if (process.platform === "win32") {
+      this.#pollWindows();
+      return;
+    }
     const uri = `file:${this.db}?mode=ro`;
     execFile(
       "/usr/bin/sqlite3",
@@ -295,6 +301,24 @@ class T3Source extends EventEmitter {
         this.#update(rows.map((r) => toSession(r, env)), true);
       },
     );
+  }
+
+  #pollWindows() {
+    try {
+      const rows = readSqlite(this.db, buildQuery(this.recentMinutes, { hasTurnItems: this.hasTurnItems }));
+      const env = this.environmentId();
+      this.#update(rows.map((row) => toSession(row, env)), true);
+    } catch (err) {
+      if (this.hasTurnItems && /no such table:\s*orchestration_v2_projection_turn_items/i.test(err.message)) {
+        this.hasTurnItems = false;
+        this.inFlight = false;
+        this.poll();
+      } else {
+        this.emit("error", err);
+      }
+    } finally {
+      this.inFlight = false;
+    }
   }
 
   #update(sessions, available) {

@@ -2,6 +2,8 @@
 
 A desktop Pokémon that watches your coding agents, modeled on ChatGPT/Codex pets. It sits on your desktop, shows whether agents are working, need you, or are ready for review, and opens the thread or its app when you click. It levels up from the tokens your agents burn.
 
+Agent PokePets runs on macOS and Windows 10/11.
+
 ## What it reads
 
 | Source | How | Click opens |
@@ -25,11 +27,11 @@ Tokens are counted the way T3 Code's usage page counts them: fresh input + cache
 ## Use
 
 - Thread cards stack above the pet, like ChatGPT pets: working (spinner), needs you (amber), ready for review (green check). Click a card to open the thread; hover a finished one for × to dismiss. Hover the pet to see up to 6.
-- Ready cards clear automatically when Codex Desktop or T3 records that you have seen that specific reply. Claude Code outside T3 keeps its Ready card until you open or dismiss it, or continue the conversation.
+- Ready cards clear automatically when Codex Desktop or T3 records that you have seen that specific reply. On Windows, Pok?Pets relies on T3?s read mark because it cannot tell whether T3 was in the foreground. Claude Code outside T3 keeps its Ready card until you open or dismiss it, or continue the conversation.
 - A parent card shows its active subagent count under the timestamp. The **Show subagent threads** setting also shows linked T3 workers as individual threads.
 - Near the top of the screen the cards flip below the pet.
-- Click the pet for the agent list, party and settings. Drag it anywhere; it walks in the direction you carry it and lands with a bounce. Control-Option-P hides or shows it; change or turn off the shortcut in Settings → Keyboard shortcuts.
-- Click the menu-bar Poké Ball for the same panel; right-click for the menu.
+- Click the pet for the agent list, party and settings. Drag it anywhere; it walks in the direction you carry it and lands with a bounce. Control-Option-P (macOS) or Ctrl+Alt+P (Windows) hides or shows it. Change the shortcut in Settings ? Keyboard shortcuts.
+- Click the menu-bar (macOS) or system-tray (Windows) Poké Ball for the same panel; right-click for the menu.
 
 ## Quick Chat
 
@@ -80,6 +82,7 @@ npm start                                  # "Agent PokePets Dev": its own data,
 POKEPETS_DATA_DIR=/tmp/pp POKEPETS_DEBUG=1 npm start   # throwaway data, adds "Add tokens" buttons
 POKEPETS_HEADLESS=1 ...                    # invisible, click-through windows that never take focus (for agents and scripts)
 npm run install-app                        # package, sign and install in /Applications, staged; keeps the old app (see Signing)
+npm run install-app:win                    # Windows: installs to %LOCALAPPDATA%\Programs\Agent PokePets
 ```
 
 Development builds never share state with the installed app:

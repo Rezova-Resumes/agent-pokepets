@@ -18,12 +18,14 @@ import { buildHelper } from "./build-helper.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dev = process.argv.includes("--dev");
+const win = process.argv.includes("--win");
+if (win && dev) throw new Error("--dev is for signed macOS development builds");
 
 export const PROD_ID = "com.osirispatience.agent-pokepets";
 export const DEV_ID = "com.osirispatience.agent-pokepets.dev";
 export const CHANNEL_FILE = "pokepets-channel.json";
 
-const extraResource = [buildHelper()];
+const extraResource = win ? [] : [buildHelper()];
 if (dev) {
   // The marker that makes profile.js pick the "devapp" profile instead of the installed app's.
   const dir = path.join(ROOT, "dist/dev-channel");
@@ -35,14 +37,19 @@ if (dev) {
 const [appPath] = await packager({
   dir: ROOT,
   name: dev ? "Agent PokePets Dev" : "Agent PokePets",
-  platform: "darwin",
-  arch: "arm64",
+  platform: win ? "win32" : "darwin",
+  arch: win && !process.argv.includes("--arm64") ? "x64" : "arm64",
   out: path.join(ROOT, "dist"),
   overwrite: true,
-  icon: path.join(ROOT, "assets/icon.icns"),
-  // assets/extend-info.plist pins the production bundle id, so the dev build gets its own.
-  extendInfo: dev ? { LSUIElement: true, CFBundleIdentifier: DEV_ID } : path.join(ROOT, "assets/extend-info.plist"),
-  appBundleId: dev ? DEV_ID : PROD_ID,
+  ...(win ? {
+    icon: path.join(ROOT, "assets/icon.ico"),
+    win32metadata: { CompanyName: "Agent PokePets", FileDescription: "Agent PokePets" },
+  } : {
+    icon: path.join(ROOT, "assets/icon.icns"),
+    // The production plist pins the bundle id, so the dev build gets its own.
+    extendInfo: dev ? { LSUIElement: true, CFBundleIdentifier: DEV_ID } : path.join(ROOT, "assets/extend-info.plist"),
+    appBundleId: dev ? DEV_ID : PROD_ID,
+  }),
   asar: true,
   prune: true,
   ignore: shouldIgnore,

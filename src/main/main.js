@@ -13,7 +13,7 @@ const { FrontApp } = require("./sources/front-app");
 const { T3ReadGuard } = require("./sources/t3-read");
 const { mergeSessions, summarize } = require("./sessions");
 const { WaitingNotices } = require("./waiting-notices");
-const { openSessionDestination } = require("./session-destination");
+const { openSessionDestination, activateT3 } = require("./session-destination");
 const game = require("./game");
 const { SpriteCache } = require("./sprites");
 const hooksInstall = require("./hooks-install");
@@ -33,6 +33,10 @@ const { FocusHold, settleAfterHold } = require("./focus-hold");
 const { planVertical } = require("./quickchat/placement");
 const { Helper, helperPath } = require("./native");
 const { Appshots, appBundle, pngSize } = require("./appshots");
+
+const IS_MAC = process.platform === "darwin";
+const IS_WIN = process.platform === "win32";
+const APP_ID = "com.osirispatience.agent-pokepets";
 
 // Development and production keep separate data, hook dirs, ports and app names (the name also
 // keys Electron's Keychain item, so future credentials stay separate too). See profile.js.
@@ -59,6 +63,7 @@ const PROFILE = (() => {
 })();
 app.setName(PROFILE.appName);
 app.setPath("userData", PROFILE.dataDir);
+if (IS_WIN && PROFILE.kind === "prod") app.setAppUserModelId(APP_ID);
 const DEBUG = process.env.POKEPETS_DEBUG === "1";
 // Lets the e2e test approve a sign-in on its fake T3 without a browser, and encrypt it with a
 // key that lives only in memory: its temporary HOME has no login keychain, and macOS would block
@@ -164,15 +169,19 @@ const waitingNotices = new WaitingNotices();
 let broadcastTimer = null;
 let drag = null;
 let petLayout = null; // { placement, petX, stage, bounds }
+let panelBlurredAt = 0;
 
 const settings = () => settingsStore.data;
 const WAKE_FILE = path.join(PROFILE.appDir, "wake");
+const APP_PATH_FILE = path.join(PROFILE.appDir, "app-path");
 
 /** The hook script opens the app on a new agent prompt while this file exists. */
 function syncWakeFlag(on = settings().wakeWithAgents) {
   try {
     if (on) fs.writeFileSync(WAKE_FILE, "");
     else fs.rmSync(WAKE_FILE, { force: true });
+    // On Windows, hook.ps1 reads app-path to know which executable to launch when waking.
+    if (IS_WIN && PROFILE.kind === "prod") fs.writeFileSync(APP_PATH_FILE, process.execPath);
   } catch {}
 }
 
@@ -325,7 +334,7 @@ function withQuickChatPending(list) {
 
 function refreshSessions() {
   const t3Sessions = t3Read.apply(t3.sessions);
-  frontApp.setActive(t3Read.needsFrontApp(t3.sessions));
+  frontApp.setActive(IS_MAC && t3Read.needsFrontApp(t3.sessions));
   sessions = mergeSessions({
     t3: withQuickChatPending(t3Sessions),
     hooks: hooks.list(),
@@ -400,6 +409,26 @@ function handleGameEvents(events) {
 }
 
 // ---------- opening sessions ----------
+
+/** Ensures the Windows Start Menu shortcut carries our AppUserModelId for toast notifications. */
+function ensureWindowsStartMenuShortcut() {
+  if (!IS_WIN || PROFILE.kind !== "prod") return;
+  try {
+    const startMenu = path.join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
+    fs.mkdirSync(startMenu, { recursive: true });
+    const lnkPath = path.join(startMenu, "Agent PokePets.lnk");
+    shell.writeShortcutLink(lnkPath, fs.existsSync(lnkPath) ? "update" : "create", {
+      target: process.execPath,
+      cwd: path.dirname(process.execPath),
+      icon: process.execPath,
+      iconIndex: 0,
+      description: "Desktop Pokémon pet for your coding agents",
+      appUserModelId: APP_ID,
+    });
+  } catch (err) {
+    console.error("[shortcut]", err.message);
+  }
+}
 
 async function openSession(id) {
   const s = sessions.find((x) => x.id === id);
@@ -643,7 +672,7 @@ function createPet() {
 // Keeps the pet on every Space, and over full-screen apps unless turned off.
 function applyPetSpaces() {
   petWin.setAlwaysOnTop(true, "floating");
-  petWin.setVisibleOnAllWorkspaces(true, petSpaces(settings().showOverFullScreen));
+  if (IS_MAC) petWin.setVisibleOnAllWorkspaces(true, petSpaces(settings().showOverFullScreen));
 }
 
 function createPanel() {
@@ -657,13 +686,12 @@ function createPanel() {
     alwaysOnTop: true,
     fullscreenable: false,
     transparent: true,
-    vibrancy: "popover",
-    visualEffectState: "active",
+    ...(IS_MAC ? { vibrancy: "popover", visualEffectState: "active" } : {}),
     roundedCorners: true,
     webPreferences: webPrefs(),
   });
   panelWin.setAlwaysOnTop(true, "pop-up-menu");
-  panelWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  if (IS_MAC) panelWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   if (HEADLESS) {
     panelWin.setOpacity(0);
     panelWin.setIgnoreMouseEvents(true);
@@ -676,7 +704,10 @@ function createPanel() {
     endShortcutRecording();
     if (DEBUG && process.env.POKEPETS_KEEP_PANEL) return;
     if (panelHold.absorbBlur()) return;
-    if (!pendingSessionOpens) panelWin?.hide();
+    if (!pendingSessionOpens) {
+      panelBlurredAt = Date.now();
+      panelWin?.hide();
+    }
   });
   panelWin.on("focus", () => panelHold.focused());
   panelWin.on("hide", endShortcutRecording);
@@ -727,7 +758,7 @@ function togglePanel(anchor, tab) {
     panelWin.showInactive();
   } else {
     panelWin.show();
-    app.focus({ steal: true });
+    if (IS_MAC) app.focus({ steal: true });
     panelWin.focus();
   }
   broadcast();
@@ -799,7 +830,7 @@ function registerQuickChatIpc() {
   });
   qc("qc-open-t3", () => {
     composer.hide({ restoreFocus: false });
-    execFile("/usr/bin/open", ["-b", "com.t3tools.t3code"], () => {});
+    activateT3().catch(() => {});
   });
   ipcMain.on("qc-draft", (e, text) => fromComposer(e) && quickChat.setDraft(text));
   ipcMain.on("qc-resize", (e, h) => fromComposer(e) && composer.resize(h));
@@ -810,7 +841,7 @@ function registerQuickChatIpc() {
 function updateTray(v) {
   if (!tray) return;
   const { counts } = v.summary;
-  tray.setTitle(menuBarTitle(counts, settings().menuBarCounts), { fontType: "monospacedDigit" });
+  if (IS_MAC) tray.setTitle(menuBarTitle(counts, settings().menuBarCounts), { fontType: "monospacedDigit" });
   tray.setToolTip(`${DEV ? "Agent PokePets Dev · " : ""}${counts.working} working · ${counts.waiting} need you · ${counts.ready} ready`);
 }
 
@@ -836,7 +867,11 @@ function quitItems() {
 
 function createTray() {
   tray = new Tray(trayImage(nativeImage));
-  tray.on("click", () => togglePanel(tray.getBounds()));
+  tray.on("click", () => {
+    // On Windows, clicking the tray icon blurs & hides the panel on mouse-down before click fires.
+    if (IS_WIN && Date.now() - panelBlurredAt < 300) return;
+    togglePanel(tray.getBounds());
+  });
   tray.on("right-click", () => tray.popUpContextMenu(trayMenu()));
 }
 
@@ -1278,7 +1313,7 @@ function throughKeychainPrompt(hold, statuses, fn) {
   if (!statuses.includes(t3Connection.view().status)) return fn();
   const release = hold();
   // Started before the read, so it sees the app order from before any prompt.
-  const behind = HEADLESS ? null : appBehind().catch(() => null);
+  const behind = HEADLESS || !IS_MAC ? null : appBehind().catch(() => null);
   const started = Date.now();
   try {
     return fn();
@@ -1306,7 +1341,7 @@ function holdPanel() {
       ownIds: OWN_BUNDLE_IDS,
       focus: () => panelWin.focus(),
       reactivate: () => {
-        app.focus({ steal: true });
+        if (IS_MAC) app.focus({ steal: true });
         panelWin.focus();
       },
       hide: () => {
@@ -1353,6 +1388,7 @@ app.whenReady().then(async () => {
   sprites = new SpriteCache(path.join(dir, "sprites"));
 
   const { token, port } = hooksInstall.ensureAppDir({ dir: PROFILE.appDir, port: PROFILE.port, writeScript: PROFILE.writeHookScript });
+  ensureWindowsStartMenuShortcut();
   // Re-arm on every launch: a "Quit until I reopen it" ends once you reopen the app.
   syncWakeFlag();
   // Keep the login item pointing at wherever the app lives now.
@@ -1362,7 +1398,13 @@ app.whenReady().then(async () => {
   codexRead.on("change", refreshSessions);
   hooks.on("change", refreshSessions);
   hooks.on("error", (err) => console.error("[hooks]", err.message));
-  hooks.on("listening", (p) => p !== port && hooksInstall.writePort(PROFILE.appDir, p));
+  hooks.on("listening", (actualPort) => {
+    try {
+      hooksInstall.writePort(PROFILE.appDir, actualPort);
+    } catch (err) {
+      console.error("[hooks] failed to write port:", err.message);
+    }
+  });
   hooks.start();
 
   frontApp = new FrontApp();

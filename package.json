@@ -12,6 +12,7 @@
     "shots:settings": "node scripts/settings-shots.mjs",
     "release": "node scripts/release.mjs",
     "build:pokedex": "node scripts/build-pokedex.mjs",
+    "build:icon": "node scripts/make-icon.js",
     "hooks:install": "node src/main/hooks-install.js install",
     "hooks:uninstall": "node src/main/hooks-install.js uninstall",
     "dmg": "npm run package && sh scripts/make-dmg.sh",
@@ -26,7 +27,10 @@
     "build:helper": "node scripts/build-helper.mjs",
     "probe:dev-permissions": "node scripts/probe-dev-permissions.mjs",
     "verify:keychain": "npm run package && node scripts/verify-keychain.mjs --real-keychain",
-    "screens:quickchat": "node scripts/quickchat-screens.mjs"
+    "screens:quickchat": "node scripts/quickchat-screens.mjs",
+    "install-app:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-win.ps1",
+    "package:win": "node scripts/package.mjs --win",
+    "package:win:arm64": "node scripts/package.mjs --win --arm64"
   },
   "license": "UNLICENSED",
   "devDependencies": {

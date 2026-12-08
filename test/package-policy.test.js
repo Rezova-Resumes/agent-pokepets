@@ -8,7 +8,7 @@ const load = () => import("../scripts/lib/package-policy.mjs");
 
 test("only the runtime files ship", async () => {
   const { shouldIgnore } = await load();
-  for (const f of ["/package.json", "/src", "/src/main", "/src/main/main.js", "/data/pokedex.json", "/assets", "/assets/hook.sh"]) assert.equal(shouldIgnore(f), false, f);
+  for (const f of ["/package.json", "/src", "/src/main", "/src/main/main.js", "/data/pokedex.json", "/assets", "/assets/hook.sh", "/assets/hook.ps1", "/assets/icon.ico"]) assert.equal(shouldIgnore(f), false, f);
   for (const f of ["/README.md", "/test", "/test/game.test.js", "/scripts/release.mjs", "/dist", "/node_modules", "/node_modules/electron", "/assets/icon-1024.png", "/.gitignore", "/package-lock.json", "/notes.txt"]) assert.equal(shouldIgnore(f), true, f);
 });
 
@@ -46,6 +46,6 @@ test("this repo's tracked files have nothing denied in the shipped folders", asy
   const tracked = execFileSync("git", ["ls-files"], { cwd: path.join(__dirname, ".."), encoding: "utf8" }).split("\n").filter(Boolean).map((f) => `/${f}`);
   const shipped = tracked.filter((f) => !shouldIgnore(f));
   assert.ok(shipped.includes("/src/main/main.js") && shipped.includes("/assets/hook.sh") && shipped.includes("/data/pokedex.json"));
-  assert.deepEqual(shipped.filter((f) => !/^\/(package\.json|src\/|data\/|assets\/hook\.sh)/.test(f)), []);
+  assert.deepEqual(shipped.filter((f) => !/^\/(package\.json|src\/|data\/|assets\/(?:hook\.(?:sh|ps1)|icon\.ico)$)/.test(f)), []);
   assert.deepEqual(tracked.filter((f) => /^\/(src|data)\//.test(f) && deniedReason(f)), []);
 });
