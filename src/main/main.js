@@ -19,6 +19,7 @@ const hooksInstall = require("./hooks-install");
 const { trayImage } = require("./icons");
 const shortcuts = require("./shortcuts");
 const { resolveProfile, publicProfile } = require("./profile");
+const { normalizeNotifications, migrateSettings, alertsFor, petSpaces, menuBarTitle, patchProgressNumber } = require("./settings");
 const { T3Connection } = require("./t3/connection");
 const { CredentialStore } = require("./t3/credentials");
 const t3Server = require("./t3/server");
@@ -104,11 +105,13 @@ const DEFAULT_SETTINGS = {
   readyRetentionMin: 60,
   encounterEvery: 100_000_000,
   tokensPerXp: 25_000,
-  notifications: false,
+  notifications: "off", // "off" | "needs-you" | "all"
   launchAtLogin: false,
   wakeWithAgents: true,
   petVisible: true,
   petAnchor: null,
+  showOverFullScreen: true,
+  menuBarCounts: true,
   // Off until you turn it on. commandCommand is null until the first time it's turned on.
   appshots: { enabled: false, commandCommand: null },
   [SHORTCUTS_KEY]: shortcuts.defaultShortcutSettings({ dev: DEV }),
@@ -312,7 +315,7 @@ function refreshSessions() {
   // Notify on transitions into "waiting" (needs you) if the user opted in.
   const next = new Map(sessions.map((s) => [s.id, s.status]));
   if (sessionOpenError && !next.has(sessionOpenError.id)) sessionOpenError = null;
-  if (settings().notifications && Notification.isSupported()) {
+  if (alertsFor(settings().notifications).needsYou && Notification.isSupported()) {
     for (const s of sessions) {
       if (s.status === "waiting" && lastStatuses.get(s.id) !== "waiting") {
         notify(`${s.title}`, "Needs your input", () => openSession(s.id).catch(() => togglePanel(undefined, "agents")));
@@ -355,7 +358,7 @@ function applyTokens(tokens) {
 function handleGameEvents(events) {
   for (const e of events) {
     sendEvent(e);
-    if (settings().notifications && Notification.isSupported()) {
+    if (alertsFor(settings().notifications).game && Notification.isSupported()) {
       if (e.type === "evolved") notify(`${e.fromName} evolved!`, `It became ${e.toName}.`);
       if (e.type === "evolution-choice") notify(`${speciesName(e.speciesId)} is ready to evolve`, "Pick its evolution in the panel.");
       if (e.type === "encounter-ready") notify("Wild Pokémon is waiting", "Open the encounter card when you're ready.");
@@ -579,8 +582,7 @@ function createPet() {
     show: false,
     webPreferences: webPrefs(),
   });
-  petWin.setAlwaysOnTop(true, "floating");
-  petWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  applyPetSpaces();
   petWin.setIgnoreMouseEvents(true, { forward: true });
   if (HEADLESS) petWin.setOpacity(0);
   petWin.loadFile(path.join(RENDERER, "pet.html"));
@@ -595,6 +597,12 @@ function createPet() {
     petWin = null;
     abortDrag();
   });
+}
+
+// Keeps the pet on every Space, and over full-screen apps unless turned off.
+function applyPetSpaces() {
+  petWin.setAlwaysOnTop(true, "floating");
+  petWin.setVisibleOnAllWorkspaces(true, petSpaces(settings().showOverFullScreen));
 }
 
 function createPanel() {
@@ -755,10 +763,7 @@ function registerQuickChatIpc() {
 function updateTray(v) {
   if (!tray) return;
   const { counts } = v.summary;
-  const parts = [];
-  if (counts.waiting) parts.push(`${counts.waiting}!`);
-  if (counts.working) parts.push(String(counts.working));
-  tray.setTitle(parts.join(" "), { fontType: "monospacedDigit" });
+  tray.setTitle(menuBarTitle(counts, settings().menuBarCounts), { fontType: "monospacedDigit" });
   tray.setToolTip(`${DEV ? "Agent PokePets Dev · " : ""}${counts.working} working · ${counts.waiting} need you · ${counts.ready} ready`);
 }
 
@@ -1107,14 +1112,17 @@ function applySettings(patch) {
   const next = { ...s };
   for (const [k, v] of Object.entries(patch)) if (allowed.includes(k)) next[k] = v;
   if (patch.sources) next.sources = { ...s.sources, ...patch.sources };
-  next.encounterEvery = Math.max(1_000_000, Math.round(Number(next.encounterEvery) || DEFAULT_SETTINGS.encounterEvery));
-  next.tokensPerXp = Math.max(100, Math.round(Number(next.tokensPerXp) || DEFAULT_SETTINGS.tokensPerXp));
+  next.encounterEvery = patchProgressNumber(patch, "encounterEvery", s.encounterEvery);
+  next.tokensPerXp = patchProgressNumber(patch, "tokensPerXp", s.tokensPerXp);
   next.readyRetentionMin = Math.max(5, Math.min(24 * 60, Math.round(Number(next.readyRetentionMin) || 60)));
   if (!PET_STAGE[next.petSize]) next.petSize = "medium";
   if (!["still", "calm", "lively"].includes(next.animation)) next.animation = "calm";
   if (!["held", "walk"].includes(next.dragStyle)) next.dragStyle = "walk";
   if (!["always", "hover", "off"].includes(next.tray)) next.tray = "always";
   next.trayMax = clamp(Math.round(Number(next.trayMax) || 3), 1, 6);
+  next.notifications = normalizeNotifications(next.notifications);
+  next.showOverFullScreen = next.showOverFullScreen !== false;
+  next.menuBarCounts = next.menuBarCounts !== false;
 
   if (next.encounterEvery !== s.encounterEvery) {
     game.retargetEncounters(gameStore.data, s.encounterEvery, next.encounterEvery);
@@ -1128,6 +1136,7 @@ function applySettings(patch) {
   next.wakeWithAgents = next.wakeWithAgents !== false;
   if (next.wakeWithAgents !== s.wakeWithAgents) syncWakeFlag(next.wakeWithAgents);
   if (next.petVisible !== s.petVisible) setPetVisible(next.petVisible);
+  if (next.showOverFullScreen !== s.showOverFullScreen && petWin) applyPetSpaces();
   t3.recentMinutes = next.readyRetentionMin;
   refreshSessions();
   return next;
@@ -1183,22 +1192,13 @@ app.whenReady().then(async () => {
   const dir = app.getPath("userData");
   settingsStore = new JsonStore(path.join(dir, "settings.json"), DEFAULT_SETTINGS);
   settingsStore.data = { ...DEFAULT_SETTINGS, ...settingsStore.data, sources: { ...DEFAULT_SETTINGS.sources, ...settingsStore.data.sources } };
-  // v2: subagent threads are hidden by default, matching ChatGPT pets.
-  if ((settingsStore.data.settingsVersion ?? 1) < 2) {
-    settingsStore.data.showSubagents = false;
-    settingsStore.data.settingsVersion = 2;
-    settingsStore.save();
-  }
+  if (migrateSettings(settingsStore.data)) settingsStore.save();
+  // An older build may have written the boolean back since.
+  settingsStore.data.notifications = normalizeNotifications(settingsStore.data.notifications);
   // Launching the app always brings the pet back (a hidden pet with a hidden menu-bar icon
   // is hard to find).
   if (!settingsStore.data.petVisible) {
     settingsStore.data.petVisible = true;
-    settingsStore.save();
-  }
-  // v3: walking while dragged is the default again.
-  if (settingsStore.data.settingsVersion < 3) {
-    settingsStore.data.dragStyle = "walk";
-    settingsStore.data.settingsVersion = 3;
     settingsStore.save();
   }
   if (!PROFILE.manageLoginItem && settingsStore.data.launchAtLogin) {
