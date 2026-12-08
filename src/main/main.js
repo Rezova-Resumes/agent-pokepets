@@ -12,6 +12,7 @@ const { CodexReadSource } = require("./sources/codex-read");
 const { FrontApp } = require("./sources/front-app");
 const { T3ReadGuard } = require("./sources/t3-read");
 const { mergeSessions, summarize } = require("./sessions");
+const { WaitingNotices } = require("./waiting-notices");
 const { openSessionDestination } = require("./session-destination");
 const game = require("./game");
 const { SpriteCache } = require("./sprites");
@@ -138,6 +139,7 @@ let sessionOpenError = null;
 let sessionOpenAttempt = 0;
 let pendingSessionOpens = 0;
 let lastStatuses = new Map();
+const waitingNotices = new WaitingNotices();
 let broadcastTimer = null;
 let drag = null;
 let petLayout = null; // { placement, petX, stage, bounds }
@@ -279,7 +281,7 @@ function withQuickChatPending(list) {
   const extra = [];
   for (const [threadId, p] of quickChatPending) {
     const live = list.find((x) => x.id === `t3:${threadId}`);
-    if (now - p.at > 20_000 || (live && live.updatedAt >= p.at - 1000)) {
+    if (now - p.at > 20_000 || (live && !live.settled && live.updatedAt >= p.at - 1000)) {
       quickChatPending.delete(threadId);
       continue;
     }
@@ -318,10 +320,16 @@ function refreshSessions() {
   if (alertsFor(settings().notifications).needsYou && Notification.isSupported()) {
     for (const s of sessions) {
       if (s.status === "waiting" && lastStatuses.get(s.id) !== "waiting") {
-        notify(`${s.title}`, "Needs your input", () => openSession(s.id).catch(() => togglePanel(undefined, "agents")));
+        const n = notify(`${s.title}`, "Needs your input", () => {
+          waitingNotices.forget(s.id, n);
+          openSession(s.id).catch(() => togglePanel(undefined, "agents"));
+        });
+        waitingNotices.add(s.id, n);
       }
     }
   }
+  // Take back "Needs your input" for sessions that no longer need you (answered, settled in T3).
+  waitingNotices.sync(sessions);
   const finished = sessions.some((s) => s.status === "ready" && lastStatuses.has(s.id) && lastStatuses.get(s.id) !== "ready");
   if (finished) sendEvent({ type: "session-finished" });
   lastStatuses = next;
@@ -329,10 +337,11 @@ function refreshSessions() {
 }
 
 function notify(title, body, onClick) {
-  if (HEADLESS) return;
+  if (HEADLESS) return null;
   const n = new Notification({ title, body, silent: true });
   if (onClick) n.on("click", onClick);
   n.show();
+  return n;
 }
 
 function pruneReviewed() {

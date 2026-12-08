@@ -15,6 +15,18 @@ const DB = path.join(T3_HOME, "userdata", "statev2.sqlite");
 const ENV_FILE = path.join(T3_HOME, "userdata", "environment-id");
 
 const ACTIVE = ["queued", "preparing", "starting", "running", "waiting"];
+// Read marks, by T3 version: `thread.visited` (until late 2026), then `thread.visit-recorded`.
+// `thread.marked-unread` moves the read mark back without being a visit.
+const VISIT_EVENTS = ["thread.visited", "thread.visit-recorded"];
+const READ_EVENTS = [...VISIT_EVENTS, "thread.marked-unread"];
+const sqlList = (values) => values.map((v) => `'${v}'`).join(",");
+
+// The thread's settled state is T3's `settledOverride`: 'settled' (the user settled it, or T3
+// auto-settled it), 'active' (un-settled or pinned) or null (never set, or reset by a new turn).
+// Older T3 builds stored `true` for settled. T3 clears it whenever a new turn starts, and a run
+// requested after `settledAt` is new work even if the projection hasn't caught up yet.
+const SETTLED_SQL = `(coalesce(settledOverride in ('settled', 1), 0)
+      and not coalesce(julianday(requested_at) > julianday(settledAt), 0))`;
 
 function buildQuery(recentMinutes, { hasTurnItems = true } = {}) {
   const minutes = Math.max(1, Math.floor(Number(recentMinutes) || 60));
@@ -44,18 +56,26 @@ with latest as (
     r.requested_at, r.completed_at, t.title, t.project_id,
     json_extract(t.payload_json, '$.lineage.relationshipToParent') as relationship,
     json_extract(t.payload_json, '$.lineage.parentThreadId') as parentThreadId,
+    json_extract(t.payload_json, '$.settledOverride') as settledOverride,
+    json_extract(t.payload_json, '$.settledAt') as settledAt,
+    json_type(t.payload_json, '$.lastVisitedAt') as projectedLastVisitedType,
+    json_extract(t.payload_json, '$.lastVisitedAt') as projectedLastVisitedAt,
+    -- Only 'pending' is open: T3 marks the rest resolved, expired or cancelled (settling a
+    -- thread cancels its requests), and those must not count as asking for you forever.
     (select count(*) from orchestration_v2_projection_runtime_requests q
-       where q.thread_id = r.thread_id and q.status != 'resolved') as pendingRequests
+       where q.thread_id = r.thread_id and q.status = 'pending') as pendingRequests
   from orchestration_v2_projection_runs r
   join orchestration_v2_projection_threads t on t.thread_id = r.thread_id
   where r.ordinal = (select max(r2.ordinal) from orchestration_v2_projection_runs r2 where r2.thread_id = r.thread_id)
     and t.archived_at is null and t.deleted_at is null
 ), classified as (
-  -- Match mapStatus: a failed run stays failed even if it still has a request.
+  -- Match mapStatus: a failed run stays failed even if it still has a request. Settled
+  -- threads are excluded altogether so they neither show up nor crowd out recent completions.
   select latest.*,
     (status in (${ACTIVE.map((s) => `'${s}'`).join(",")})
       or (status is not 'failed' and pendingRequests > 0)) as isActive
   from latest
+  where not ${SETTLED_SQL}
 ), recent as (
   select * from classified
   where isActive is not true
@@ -77,16 +97,23 @@ select l.thread_id as threadId, l.run_id as runId, l.provider, l.run_provider as
   l.title, p.title as project, p.workspace_root as cwd,
   l.relationship, l.parentThreadId,
   l.provider_thread_id as providerThreadId,
-  (select json_extract(e.payload_json, '$.lastVisitedAt') from orchestration_events e
-     where e.aggregate_kind = 'thread' and e.stream_id = l.thread_id
-       and e.event_type in ('thread.visited', 'thread.marked-unread')
-     order by e.sequence desc limit 1) as lastVisitedAt,
+  l.settledOverride, l.settledAt,
+  -- The thread projection holds T3's read mark (including explicit null when marked unread);
+  -- older builds without the field in payload_json fall back to the events.
+  case when l.projectedLastVisitedType is not null then l.projectedLastVisitedAt
+    else (select json_extract(e.payload_json, '$.lastVisitedAt') from orchestration_events e
+       where e.aggregate_kind = 'thread' and e.stream_id = l.thread_id
+         and e.event_type in (${sqlList(READ_EVENTS)})
+       order by e.sequence desc limit 1)
+  end as lastVisitedAt,
+  -- When the read mark last moved. The payload's lastVisitedAt is clamped to the thread's last
+  -- activity, so the event time is the one that says when the visit happened.
   (select e.occurred_at from orchestration_events e
      where e.aggregate_kind = 'thread' and e.stream_id = l.thread_id
-       and e.event_type in ('thread.visited', 'thread.marked-unread')
+       and e.event_type in (${sqlList(READ_EVENTS)})
      order by e.sequence desc limit 1) as visitedAt,
   (select e.stream_id from orchestration_events e
-     where e.aggregate_kind = 'thread' and e.event_type = 'thread.visited'
+     where e.aggregate_kind = 'thread' and e.event_type in (${sqlList(VISIT_EVENTS)})
      order by e.sequence desc limit 1) as openThreadId,
   l.pendingRequests,
   (select substr(json_extract(m.payload_json, '$.text'), 1, 280) from orchestration_v2_projection_messages m
@@ -157,6 +184,14 @@ function parseFailure(row) {
   }
 }
 
+/** Whether the user (or T3's auto-settle) settled the thread, as SETTLED_SQL decides it. */
+function isSettled(row) {
+  const override = row.settledOverride;
+  if (override !== "settled" && override !== 1 && override !== true) return false;
+  // A run requested after the thread was settled is new work, whatever the projection says.
+  return !(Date.parse(row.requestedAt) > Date.parse(row.settledAt));
+}
+
 function toSession(row, environmentId) {
   const status = mapStatus(row);
   const finishedAt = row.completedAt ? Date.parse(row.completedAt) : null;
@@ -177,12 +212,14 @@ function toSession(row, environmentId) {
     startedAt: Date.parse(row.requestedAt) || Date.now(),
     updatedAt: Date.parse(row.completedAt || row.requestedAt) || Date.now(),
     finishedAt,
-    // T3's own read state. It also marks a thread read when it finishes while open, even with
-    // T3 in the background; T3ReadGuard (t3-read.js) checks that before a card is cleared.
+    // T3's own read state. Older T3 builds also mark a thread read when it finishes while open,
+    // even with T3 in the background; T3ReadGuard (t3-read.js) checks that before a card is cleared.
     seen: status === "ready" && Number.isFinite(finishedAt) && Date.parse(row.lastVisitedAt) >= finishedAt,
     // When that visit happened, and whether this is the thread T3 has open now.
     visitedAt: Date.parse(row.visitedAt) || null,
     openInT3: row.openThreadId === row.threadId,
+    // Settled in T3: done with, whatever the run or read state says. mergeSessions drops it.
+    settled: isSettled(row),
     subagent: row.relationship === "subagent",
     parentId: row.parentThreadId ? `t3:${row.parentThreadId}` : null,
     providerThreadId: row.providerThreadId || null,
@@ -268,4 +305,4 @@ class T3Source extends EventEmitter {
   }
 }
 
-module.exports = { T3Source, toSession, mapStatus, agentName, buildQuery, plainText };
+module.exports = { T3Source, toSession, mapStatus, agentName, buildQuery, plainText, isSettled };

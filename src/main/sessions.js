@@ -4,6 +4,9 @@
 // dismiss it, its source marks that completion read, or the retention window passes.
 // A T3 thread that ended its turn while its subagent threads still run isn't finished: it
 // shows as working (or waiting, if a hidden subagent needs you) until they're done.
+// A thread settled in T3 is done with: it gets no card, even with a stale request or an
+// unread finish, and as a subagent it holds nothing open. Un-settling it, or a new turn on
+// it, brings back the usual rules.
 //
 // Priority matches ChatGPT pets: needs input, then failed, then ready, then running.
 const ORDER = { waiting: 0, error: 1, ready: 2, working: 3, idle: 4 };
@@ -14,7 +17,7 @@ function mergeSessions({ t3 = [], hooks = [], t3Detail = () => null, subagents =
   const childIds = new Map();
   const childWaiting = new Set();
   for (const child of t3) {
-    if (!child.subagent || !child.parentId || !["working", "waiting"].includes(child.status)) continue;
+    if (child.settled || !child.subagent || !child.parentId || !["working", "waiting"].includes(child.status)) continue;
     const ids = childIds.get(child.parentId) ?? [];
     ids.push(child.providerThreadId ? `${child.agent}:${child.providerThreadId}` : child.id);
     childIds.set(child.parentId, ids);
@@ -22,6 +25,7 @@ function mergeSessions({ t3 = [], hooks = [], t3Detail = () => null, subagents =
   }
   const consider = (s) => {
     if (settings.sources?.[s.source] === false) return;
+    if (s.settled) return;
     if (s.subagent && !settings.showSubagents) return;
     if (s.status === "stopped") return;
     if (childIds.has(s.id) && (s.status === "ready" || s.status === "working")) {
