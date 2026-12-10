@@ -11,6 +11,7 @@
     "e2e:startup": "node scripts/e2e-startup.mjs",
     "e2e:update": "node scripts/e2e-update.mjs",
     "shots:settings": "node scripts/settings-shots.mjs",
+    "shots:sheets": "node scripts/sheets-shots.mjs",
     "release": "node scripts/release.mjs",
     "build:pokedex": "node scripts/build-pokedex.mjs",
     "build:icon": "node scripts/make-icon.js",

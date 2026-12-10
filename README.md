@@ -19,6 +19,8 @@ Tokens are counted the way T3 Code's usage page counts them: fresh input + cache
 ## Game
 
 - Pick a starter. The pet on your desktop earns 1 XP per 25,000 tokens. Level = ∛XP, so Lv 16 ≈ 102M tokens and Lv 36 ≈ 1.17B.
+- Bonus XP: every run that finishes (its card turns green) adds 0.5% of the current level, for up to 20 runs a day. The first finished run of each day also adds 1% per day of your streak, up to 7%; a day without one starts the streak over. Bonuses are shares of a level, so they count the same at Lv 60 as at Lv 10, and they never bring encounters (only tokens do). Subagent cards and failed runs don't count.
+- In the last 1M tokens before a wild encounter, grass rustles beside the pet.
 - A wild encounter is saved every 100M tokens, from all nine generations (the 974 with PMD sprites). Click **Catch** on its card to watch the catch, or **Choose** if you have multiple Pokémon to pick from. 1 in 20 is shiny.
 - Trainer stars: each Pokémon is worth 1 star, its first evolution +1 and its second evolution +2. At 50 stars legendary and mythical Pokémon can appear, at 100 shinies become 1 in 16, and at 200 you pick 1 of 2 wild Pokémon.
 - The desktop pet uses Pokémon Mystery Dungeon sprites and acts out what your agents are doing: idles and glances around while they work, hops when one needs you or finishes, winces when a run fails, naps a minute after everything stops, looks at your cursor, and walks the way you drag it.
@@ -31,9 +33,16 @@ Tokens are counted the way T3 Code's usage page counts them: fresh input + cache
 - Ready cards clear automatically when Codex Desktop or T3 records that you have seen that specific reply. On Windows, Pok?Pets relies on T3?s read mark because it cannot tell whether T3 was in the foreground. Claude Code outside T3 keeps its Ready card until you open or dismiss it, or continue the conversation.
 - A parent card shows its active subagent count under the timestamp. The **Show subagent threads** setting also shows linked T3 workers as individual threads.
 - Near the top of the screen the cards flip below the pet.
+- The panel's footer shows today at a glance: your streak (from day 2), finished runs out of 20 and today's tokens. Hover it for the breakdown.
+- Click the header's Pokémon, or the footer, for the **Trainer card**: today's streak and runs, tokens per day by agent (week, month or all time), runs finished, how fast you answer agents that need you, your busiest hours, and a journey of catches and evolutions. Daily token totals go back 45 days; runs, reply times and busiest hours count from this version on.
+- Party → **Pokédex** shows every species by generation. Ones you haven't caught are silhouettes; click one for details, or **Show in party** for one you have.
 - Click the pet for the agent list, party and settings. Drag it anywhere; it walks in the direction you carry it and lands with a bounce. Control-Option-P (macOS) or Ctrl+Alt+P (Windows) hides or shows it. Change the shortcut in Settings ? Keyboard shortcuts.
 - Click the menu-bar (macOS) or system-tray (Windows) Poké Ball for the same panel; right-click for the menu.
 - Control-Option-Shift-Q (macOS) or Ctrl+Alt+Shift+Q (Windows) quits the app, the same as **Quit** in that menu. Change or turn it off in Settings → Keyboard shortcuts.
+
+## Sounds
+
+Settings → Pet → Sounds plays your desktop Pokémon's cry: **Needs you** when an agent needs your input, **All** also when you catch or evolve a Pokémon. It's off by default, and several agents needing you at once is one cry. Volume sits under it. Cries come from the [PokeAPI cries](https://github.com/PokeAPI/cries) repo, downloaded the first time each one plays and cached in the profile's `cries` folder.
 
 ## Quick Chat
 
@@ -80,6 +89,7 @@ Handing this to someone else's coding agent? Point it at [INSTALL-FOR-AGENTS.md]
 npm install
 npm test
 npm run e2e                                # launches a throwaway dev build; needs a desktop session
+npm run shots:sheets                       # Trainer card, Pokédex, footer, Sounds and the pet's encounter hint, light and dark, from sample data
 npm start                                  # "Agent PokePets Dev": its own data, hook dir and port
 POKEPETS_DATA_DIR=/tmp/pp POKEPETS_DEBUG=1 npm start   # throwaway data, adds "Add tokens" buttons
 POKEPETS_HEADLESS=1 ...                    # invisible, click-through windows that never take focus (for agents and scripts)

@@ -574,6 +574,72 @@ body.dragging #shadow {
   z-index: 5;
   animation: float-up 1.8s ease-out forwards;
 }
+#float[data-kind="xp"] {
+  background: var(--blue-strong);
+}
+
+/* ---- encounter hint: grass rustling beside the pet ---- */
+#rustle {
+  position: absolute;
+  left: calc(50% + var(--sprite-w, 100px) / 2 + 6px);
+  bottom: calc(var(--floor) - 4px);
+  width: 26px;
+  height: 40px;
+  pointer-events: none;
+}
+#rustle .grass {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 26px;
+  height: 18px;
+  transform-origin: 50% 100%;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 18'%3E%3Cpath d='M3 18 C3 11 1 7 0 4 C4 7 6 11 7 18Z' fill='%2334a853'/%3E%3Cpath d='M9 18 C9 9 10 4 12 0 C14 5 15 10 15 18Z' fill='%2322a559'/%3E%3Cpath d='M17 18 C18 12 21 8 26 5 C24 9 23 13 22 18Z' fill='%2334a853'/%3E%3Cpath d='M0 18 H26' stroke='%23157a3c' stroke-width='2'/%3E%3C/svg%3E") no-repeat center / contain;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.3));
+  animation: rustle 1.6s ease-in-out infinite;
+}
+#rustle .bang {
+  position: absolute;
+  left: 8px;
+  bottom: 22px;
+  padding: 0 4px;
+  border-radius: 5px;
+  background: white;
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 900;
+  line-height: 14px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  animation: bang 3.2s ease-in-out infinite;
+}
+@keyframes rustle {
+  0%, 60%, 100% {
+    transform: rotate(0);
+  }
+  70% {
+    transform: rotate(-8deg);
+  }
+  80% {
+    transform: rotate(7deg);
+  }
+  90% {
+    transform: rotate(-4deg);
+  }
+}
+@keyframes bang {
+  0%, 55%, 100% {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  62%, 90% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+body[data-motion="still"] #rustle .bang {
+  opacity: 1;
+}
+
 @keyframes float-up {
   0% {
     opacity: 0;

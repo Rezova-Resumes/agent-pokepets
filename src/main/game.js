@@ -88,6 +88,8 @@ function applyEvolution(state, pet, targetId, pokedex, events) {
   delete pet.awaitingChoice;
   delete pet.formId; // show off the new evolution; earlier forms stay selectable
   recordCatch(state, targetId);
+  state.log.push({ type: "evolved", uid: pet.uid, fromId, toId: targetId, at: pet.evolvedAt });
+  if (state.log.length > 200) state.log.splice(0, state.log.length - 200);
   events.push({ type: "evolved", uid: pet.uid, fromId, toId: targetId, fromName: byId(pokedex, fromId)?.name, toName: byId(pokedex, targetId)?.name });
 }
 
@@ -259,6 +261,28 @@ function addTokens(state, tokens, { pokedex, settings, rng = Math.random }) {
   return events;
 }
 
+/**
+ * Gives the equipped pet a share of its current level (0.01 = 1% of the XP from this level to the
+ * next), for bonuses that should matter as much at Lv 60 as at Lv 10. Tokens and encounters are
+ * untouched. Returns the same level-up, evolution and star events as addTokens.
+ */
+function grantLevelFraction(state, fraction, { pokedex }) {
+  const events = [];
+  const pet = equipped(state);
+  if (!pet || !(fraction > 0)) return events;
+  const before = levelForXp(pet.xp);
+  if (before >= MAX_LEVEL) return events;
+  const starsBefore = totalStars(state, pokedex);
+  const span = xpForLevel(before + 1) - xpForLevel(before);
+  pet.xp = Math.min(xpForLevel(MAX_LEVEL), pet.xp + fraction * span);
+  const after = levelForXp(pet.xp);
+  if (after > before) events.push({ type: "level-up", uid: pet.uid, from: before, to: after });
+  checkEvolution(state, pet, pokedex, events);
+  const starsAfter = totalStars(state, pokedex);
+  if (starsAfter > starsBefore) events.push(starsEvent(starsBefore, starsAfter));
+  return events;
+}
+
 function catchWild(state, o, milestone, rng) {
   const wild = newPet(state, o.speciesId, o.level, { rng, origin: "encounter", shiny: o.shiny });
   wild.metAtTokens = milestone;
@@ -361,6 +385,7 @@ module.exports = {
   initialState,
   chooseStarter,
   addTokens,
+  grantLevelFraction,
   evolve,
   equip,
   updatePet,
