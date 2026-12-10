@@ -21,6 +21,27 @@ const { spawn } = require("node:child_process");
 const { install } = require("./install-core");
 const mac = require("./mac-install");
 
+// The same rule as platform-mac.js's inApplications; kept here so the applier needs no more files.
+function inApplications(bundle, home) {
+  const parent = path.dirname(bundle);
+  const dirs = ["/Applications", path.join(home, "Applications")];
+  if (dirs.some((d) => d.toLowerCase() === parent.toLowerCase())) return true;
+  let st;
+  try {
+    st = fs.statSync(parent);
+  } catch {
+    return false;
+  }
+  return dirs.some((d) => {
+    try {
+      const x = fs.statSync(d);
+      return x.dev === st.dev && x.ino === st.ino;
+    } catch {
+      return false;
+    }
+  });
+}
+
 const log = (m) => console.log(`${new Date().toISOString()} ${m}`);
 
 function writeResult(file, result) {
@@ -44,6 +65,9 @@ async function main(jobFile) {
   log(`update to ${job.version}: waiting for pid ${job.pid} to quit`);
   try {
     if (!(await mac.waitForExit([job.pid], 120_000))) throw new Error("Agent PokePets didn't quit, so nothing was changed.");
+    // A test profile never replaces an app in /Applications or ~/Applications, checked on disk
+    // again here (not by spelling) in case the job and the app disagree.
+    if (job.test && inApplications(job.target, job.data.home)) throw new Error("Test profiles never update the installed app.");
     const exe = path.join(job.target, "Contents/MacOS", job.expect.appName);
     const r = await install({
       source: job.source,
@@ -92,4 +116,4 @@ if (require.main === module) {
   );
 }
 
-module.exports = { main };
+module.exports = { main, inApplications };

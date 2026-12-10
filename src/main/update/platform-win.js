@@ -5,11 +5,14 @@
 //
 // The swap runs in PowerShell, not in the app's own binary: Windows won't move a folder while a
 // program inside it is running, and the app's binary lives in the folder being replaced.
-// apply-win.ps1 waits for the app to quit, then runs the same scripts/install-win.ps1 that
-// `npm run install-app:win` uses (staged copy, verified, previous build kept, rolled back on
-// failure), then reopens the app.
+// apply-win.ps1 waits for the app to quit, checks the kept zip against the hash SHA256SUMS gave
+// it, unpacks it into a fresh folder, and installs that with the same scripts/install-win.ps1
+// that `npm run install-app:win` uses (staged copy, verified, previous build kept, rolled back
+// on failure), then reopens the app. So what gets installed is always the checksummed zip, never
+// files that sat unpacked on disk since the download.
 
 const { execFile, spawn } = require("node:child_process");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -52,6 +55,13 @@ function checkPackage(root, version) {
   if (pkg.version !== version) throw new Error(`The download is version ${pkg.version}, expected ${version}`);
 }
 
+function sha256File(file) {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash("sha256");
+    fs.createReadStream(file).on("error", reject).on("data", (d) => h.update(d)).on("end", () => resolve(h.digest("hex")));
+  });
+}
+
 function untar(zip, dest) {
   // tar.exe ships with Windows 10 1803 and later and reads zip files.
   const tar = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
@@ -71,23 +81,29 @@ function winPlatform({ pid, execPath, updatesDir, appRoot, powershell, test = fa
     problem: () => winTargetProblem({ execPath, env, test }),
 
     async prepare({ zip, dir, release }) {
+      // The updater has already checked the zip against SHA256SUMS. Keep it and its hash: the
+      // swap installs from the zip, rechecked, not from this unpacked copy.
+      const sha256 = await sha256File(zip);
       const out = path.join(dir, "app");
       fs.mkdirSync(out, { recursive: true });
       await untar(zip, out);
       const root = packageRoot(out);
       checkPackage(root, release.version);
-      fs.rmSync(zip, { force: true });
-      return { app: root, version: release.version };
+      return { app: root, version: release.version, zip, sha256 };
     },
 
     async verify(staged) {
-      if (!staged?.app || !fs.existsSync(staged.app)) throw new Error("The downloaded update is gone");
+      if (!staged?.zip || !fs.existsSync(staged.zip)) throw new Error("The downloaded update is gone");
+      if (!/^[0-9a-f]{64}$/.test(String(staged.sha256))) throw new Error("The downloaded update has no checksum");
+      if ((await sha256File(staged.zip)) !== staged.sha256) throw new Error("The downloaded update changed since it was checked");
+      if (!staged.app || !fs.existsSync(staged.app)) throw new Error("The downloaded update is gone");
       checkPackage(staged.app, staged.version);
     },
 
     apply(staged, { relaunch, version }) {
       const problem = winTargetProblem({ execPath, env, test });
       if (problem) throw new Error(problem);
+      if (!staged?.zip || !/^[0-9a-f]{64}$/.test(String(staged.sha256))) throw new Error("The downloaded update has no checksum");
       const work = path.join(updatesDir, "applier");
       fs.rmSync(work, { recursive: true, force: true });
       fs.mkdirSync(work, { recursive: true });
@@ -96,7 +112,7 @@ function winPlatform({ pid, execPath, updatesDir, appRoot, powershell, test = fa
       const applier = path.join(work, "apply-win.ps1");
       fs.writeFileSync(installer, fs.readFileSync(path.join(appRoot, "scripts", "install-win.ps1")));
       fs.writeFileSync(applier, fs.readFileSync(path.join(__dirname, "apply-win.ps1")));
-      const args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", applier, "-AppPid", String(pid), "-From", staged.app, "-Installer", installer, "-Exe", execPath, "-Version", version, "-ResultFile", path.join(updatesDir, "last-apply.json"), "-LogFile", path.join(updatesDir, "apply.log")];
+      const args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", applier, "-AppPid", String(pid), "-Zip", staged.zip, "-Sha256", staged.sha256, "-Installer", installer, "-Exe", execPath, "-Version", version, "-ResultFile", path.join(updatesDir, "last-apply.json"), "-LogFile", path.join(updatesDir, "apply.log")];
       if (relaunch) args.push("-Relaunch");
       const childEnv = { ...env };
       delete childEnv.ELECTRON_RUN_AS_NODE;

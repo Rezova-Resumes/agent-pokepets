@@ -11,7 +11,10 @@
 //   7. move the staged app into place (a rename on the same volume: atomic) and validate it there
 //   8. on any failure after step 6, put the previous app back
 //   9. after success, delete the older backups (this install's folder is the one kept)
-// Every step is recorded in the backup folder's install.json.
+// Every step is recorded in the backup folder's install.json. "swapping" is written before the
+// first move, so if the installer dies between the two moves, the next install finds the previous
+// app in that backup and puts it back first (recoverInterrupted). One install per target at a
+// time: a lock file next to the target holds the installer's pid.
 //
 // The OS-facing pieces (validate, describe, copy, quit, ...) are passed in, so this is unit-tested
 // with plain folders.
@@ -57,6 +60,82 @@ function upgradeProblems(next, prev, { allowDowngrade = false } = {}) {
   return problems;
 }
 
+// ---------- one install at a time ----------
+
+const LOCK = ".pokepets-install.lock";
+const lockPath = (target) => path.join(path.dirname(target), LOCK);
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM"; // alive, owned by someone else
+  }
+}
+
+/** The running installer holding `target`'s lock ({ pid, at }), or null. */
+function lockHolder(target) {
+  try {
+    const l = JSON.parse(fs.readFileSync(lockPath(target), "utf8"));
+    return pidAlive(l.pid) ? l : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Takes `target`'s install lock, or fails if a live installer holds it. Returns the release function. */
+function acquireLock(target, { pid = process.pid } = {}) {
+  const file = lockPath(target);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let fd;
+    try {
+      fd = fs.openSync(file, "wx", 0o600);
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      const holder = lockHolder(target);
+      if (holder) fail(`Another install of ${path.basename(target)} is running (pid ${holder.pid}). Wait for it to finish, then try again.`);
+      fs.rmSync(file, { force: true }); // left by an installer that died
+      continue;
+    }
+    try {
+      fs.writeSync(fd, JSON.stringify({ pid, at: new Date().toISOString() }));
+    } finally {
+      fs.closeSync(fd);
+    }
+    return () => {
+      try {
+        if (JSON.parse(fs.readFileSync(file, "utf8")).pid === pid) fs.rmSync(file, { force: true });
+      } catch {}
+    };
+  }
+  fail("Couldn't take the install lock.");
+}
+
+// ---------- recovery ----------
+
+/**
+ * If an earlier install died between moving the previous app out and the new one in, the target
+ * is missing and that backup still says "swapping" or "previous-moved": put the previous app
+ * back. Returns the backup id it recovered from, or null.
+ */
+function recoverInterrupted({ target, backupRoot, log = () => {} }) {
+  if (fs.existsSync(target)) return null;
+  // "rolled-back"/"failed" too: their undo may have been what couldn't finish.
+  const b = backups(backupRoot).find((x) => ["swapping", "previous-moved", "rolled-back", "failed"].includes(x.state));
+  if (!b?.hasPrevious) return null;
+  fs.renameSync(path.join(b.dir, PREVIOUS), target);
+  try {
+    const m = JSON.parse(fs.readFileSync(path.join(b.dir, MANIFEST), "utf8"));
+    m.state = "recovered";
+    m.steps.push({ state: "recovered", at: new Date().toISOString() });
+    writeManifest(path.join(b.dir, MANIFEST), m);
+  } catch {}
+  log(`An earlier install (${b.id}) didn't finish; put the previous app back first`);
+  return b.id;
+}
+
 function nearestExisting(p) {
   while (!fs.existsSync(p)) p = path.dirname(p);
   return p;
@@ -76,6 +155,16 @@ function writeManifest(file, m) {
  */
 async function install({ source, target, backupRoot, id = stamp(), allowDowngrade = false, ...deps }) {
   const log = deps.log ?? (() => {});
+  const release = acquireLock(target);
+  try {
+    recoverInterrupted({ target, backupRoot, log });
+    return await installLocked({ source, target, backupRoot, id, allowDowngrade, log, ...deps });
+  } finally {
+    release();
+  }
+}
+
+async function installLocked({ source, target, backupRoot, id, allowDowngrade, log, ...deps }) {
   const p = plan({ target, backupRoot, id });
 
   log(`Validating ${source}`);
@@ -120,14 +209,18 @@ async function install({ source, target, backupRoot, id = stamp(), allowDowngrad
       record("data-backed-up", { data: await deps.backupData(path.join(p.backupDir, "data")) });
     }
 
-    if (prev) {
-      log(`Moving the previous app (${prev.version}) to ${p.previous}`);
-      fs.renameSync(target, p.previous);
-      moved = true;
-      record("previous-moved");
-    }
+    // Durable before either move: an installer that dies between them is undone by the next one.
+    record("swapping");
+    let placed = false;
     try {
+      if (prev) {
+        log(`Moving the previous app (${prev.version}) to ${p.previous}`);
+        fs.renameSync(target, p.previous);
+        moved = true;
+        record("previous-moved");
+      }
       fs.renameSync(p.staged, target);
+      placed = true;
       const installed = await deps.validate(target);
       if (installed.cdhash !== next.cdhash) fail(`The installed app differs from the staged one (cdhash ${installed.cdhash} vs ${next.cdhash}).`);
       record("installed", { installed, installedAt: new Date().toISOString() });
@@ -135,14 +228,23 @@ async function install({ source, target, backupRoot, id = stamp(), allowDowngrad
       const pruned = pruneBackups(backupRoot, { keep: id, log });
       return { id, backupDir: p.backupDir, previous: prev, installed, quit: pids, pruned };
     } catch (err) {
-      // Put the previous app back; keep the rejected one beside the backup to look at.
-      if (fs.existsSync(target)) fs.renameSync(target, path.join(p.backupDir, "rejected.app-backup"));
-      if (moved) fs.renameSync(p.previous, target);
-      record("rolled-back", { error: err.message });
+      // Put the previous app back, even if writing the manifest is what failed (a full disk).
+      // The rejected one stays beside the backup to look at.
+      try {
+        if (placed && fs.existsSync(target)) fs.renameSync(target, path.join(p.backupDir, "rejected.app-backup"));
+        if (moved && !fs.existsSync(target)) fs.renameSync(p.previous, target);
+      } catch (undo) {
+        err.message += ` Putting the previous app back failed too (${undo.message}); it's in ${p.previous}.`;
+      }
+      try {
+        record("rolled-back", { error: err.message });
+      } catch {}
       throw err;
     }
   } catch (err) {
-    if (manifest.state !== "rolled-back") record("failed", { error: err.message });
+    try {
+      if (manifest.state !== "rolled-back") record("failed", { error: err.message });
+    } catch {}
     throw err;
   } finally {
     // Only our own staging copy is removed; it's a duplicate of `source`.
@@ -171,9 +273,17 @@ function backupNames(backupRoot) {
     .reverse();
 }
 
-/** Every install backup under `backupRoot`, newest first. */
+/** Every install backup under `backupRoot`, newest first. Unreadable manifests are skipped. */
 function backups(backupRoot) {
   return backupNames(backupRoot)
+    .filter((d) => {
+      try {
+        JSON.parse(fs.readFileSync(path.join(backupRoot, d, MANIFEST), "utf8"));
+        return true;
+      } catch {
+        return false;
+      }
+    })
     .map((d) => ({ dir: path.join(backupRoot, d), hasPrevious: fs.existsSync(path.join(backupRoot, d, PREVIOUS)), ...JSON.parse(fs.readFileSync(path.join(backupRoot, d, MANIFEST), "utf8")) }));
 }
 
@@ -205,6 +315,15 @@ function pruneBackups(backupRoot, { keep, log = () => {} } = {}) {
  * backup stays in the folder to restore by hand if wanted.
  */
 async function rollback({ target, backupRoot, id, ...deps }) {
+  const release = acquireLock(target);
+  try {
+    return await rollbackLocked({ target, backupRoot, id, ...deps });
+  } finally {
+    release();
+  }
+}
+
+async function rollbackLocked({ target, backupRoot, id, ...deps }) {
   const log = deps.log ?? (() => {});
   const all = backups(backupRoot);
   const b = id ? all.find((x) => x.id === id) : all.find((x) => x.hasPrevious);
@@ -234,4 +353,4 @@ async function rollback({ target, backupRoot, id, ...deps }) {
   }
 }
 
-module.exports = { PREVIOUS, MANIFEST, InstallError, stamp, plan, upgradeProblems, install, backups, pruneBackups, rollback };
+module.exports = { PREVIOUS, MANIFEST, LOCK, InstallError, stamp, plan, upgradeProblems, install, backups, pruneBackups, recoverInterrupted, lockHolder, acquireLock, rollback };

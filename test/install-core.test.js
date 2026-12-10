@@ -87,7 +87,7 @@ test("install stages, quits, backs up, keeps the previous app and swaps in the n
   assert.deepEqual(fs.readdirSync(path.dirname(target)), ["Agent PokePets.app"]);
   const [b] = backups(deps.backupRoot);
   assert.equal(b.state, "installed");
-  assert.deepEqual(b.steps.map((s) => s.state), ["started", "staged", "quit", "data-backed-up", "previous-moved", "installed"]);
+  assert.deepEqual(b.steps.map((s) => s.state), ["started", "staged", "quit", "data-backed-up", "swapping", "previous-moved", "installed"]);
   assert.equal(fs.statSync(r.backupDir).mode & 0o777, 0o700);
 });
 
@@ -142,6 +142,62 @@ test("pruneBackups without keep keeps the newest", async (t) => {
   assert.deepEqual(pruneBackups(root).sort(), ["20261101-090000", "20261202-090000"]);
   assert.deepEqual(fs.readdirSync(root), ["20261203-090000"]);
   assert.deepEqual(pruneBackups(path.join(root, "missing")), []);
+});
+
+test("a full disk while recording the move still puts the previous app back", async (t) => {
+  const { install, backups } = await load();
+  const { root, target, deps } = setup(t);
+  // Fail the manifest write right after the previous app was moved out (ENOSPC).
+  const real = fs.writeFileSync;
+  t.after(() => (fs.writeFileSync = real));
+  let failed = false;
+  fs.writeFileSync = function (file, data, ...rest) {
+    if (!failed && String(file).endsWith("install.json.tmp") && String(data).includes('"previous-moved"')) {
+      failed = true; // once: the disk frees up in time to record the rollback
+      const err = new Error("ENOSPC: no space left on device");
+      err.code = "ENOSPC";
+      throw err;
+    }
+    return real.call(this, file, data, ...rest);
+  };
+  await assert.rejects(install(deps), /ENOSPC/);
+  fs.writeFileSync = real;
+  assert.equal(read(target).version, "0.1.0", "the previous app is back in place");
+  assert.deepEqual(fs.readdirSync(path.join(root, "Applications")), ["Agent PokePets.app"]);
+  assert.equal(backups(deps.backupRoot)[0].state, "rolled-back");
+});
+
+test("an installer that died mid-swap is undone by the next install", async (t) => {
+  const { install, backups, PREVIOUS, MANIFEST } = await load();
+  const { root, target, deps } = setup(t);
+  // What a killed installer leaves: the previous app moved into its backup, nothing in place.
+  const dead = path.join(deps.backupRoot, "20261206-120000");
+  fs.mkdirSync(dead, { recursive: true });
+  fs.renameSync(target, path.join(dead, PREVIOUS));
+  fs.writeFileSync(path.join(dead, MANIFEST), JSON.stringify({ id: "20261206-120000", state: "previous-moved", steps: [] }));
+  const logs = [];
+  const r = await install({ ...deps, log: (m) => logs.push(m) });
+  assert.ok(logs.some((m) => /didn't finish; put the previous app back first/.test(m)));
+  assert.equal(r.previous.version, "0.1.0", "the recovered app is what got replaced and backed up");
+  assert.equal(read(target).version, "0.2.0");
+  assert.equal(read(path.join(r.backupDir, PREVIOUS)).version, "0.1.0");
+  assert.deepEqual(backups(deps.backupRoot).map((b) => b.id), ["20261207-150000"], "the old backup is pruned after success");
+  assert.deepEqual(fs.readdirSync(path.join(root, "Applications")), ["Agent PokePets.app"]);
+});
+
+test("a second install of the same target waits its turn; a dead installer's lock is ignored", async (t) => {
+  const { install, LOCK } = await load();
+  const { target, deps } = setup(t);
+  const lock = path.join(path.dirname(target), LOCK);
+  // A live installer (this test process) holds it.
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: "now" }));
+  await assert.rejects(install(deps), /Another install of Agent PokePets.app is running/);
+  assert.equal(read(target).version, "0.1.0");
+  // A lock from a process that's gone doesn't block.
+  fs.writeFileSync(lock, JSON.stringify({ pid: 2 ** 22 + 12345, at: "then" }));
+  await install(deps);
+  assert.equal(read(target).version, "0.2.0");
+  assert.equal(fs.existsSync(lock), false, "released afterwards");
 });
 
 test("a failed check of the installed app puts the previous one back", async (t) => {

@@ -15,7 +15,7 @@ const mac = require("../src/main/update/mac-install");
 const { Updater, transition } = require("../src/main/update/updater");
 const { githubFeed, folderFeed, FeedError, USER_AGENT } = require("../src/main/update/feed");
 const { macTargetProblem } = require("../src/main/update/platform-mac");
-const { winTargetProblem, packageRoot, checkPackage } = require("../src/main/update/platform-win");
+const { winPlatform, winTargetProblem, packageRoot, checkPackage } = require("../src/main/update/platform-win");
 const { InstallError } = require("../src/main/update/install-core");
 
 const tmp = (t) => {
@@ -65,12 +65,31 @@ test("a test profile never targets the installed app, and odd install locations 
   assert.match(macTargetProblem({ bundle: "/private/var/folders/x/AppTranslocation/y/d/Agent PokePets.app", home, test: false, writable: ok }), /Move/);
   assert.match(macTargetProblem({ bundle: "/Applications/Agent PokePets.app", home, test: false, writable: () => false }), /Can't write/);
   assert.match(macTargetProblem({ bundle: "/usr/bin/node", home, test: false, writable: ok }), /Not running from an app/);
+  // However it's spelled: another case on a case-insensitive disk, or a path that's the same folder on disk.
+  assert.match(macTargetProblem({ bundle: "/applications/Agent PokePets.app", home, test: true, writable: ok }), /never update the installed app/);
+  assert.match(macTargetProblem({ bundle: "/Users/ME/applications/Agent PokePets.app", home, test: true, writable: ok }), /never update the installed app/);
+  assert.match(macTargetProblem({ bundle: "/tmp/link-to-apps/Agent PokePets.app", home, test: true, writable: ok, sameFolder: () => true }), /never update the installed app/);
+  assert.equal(macTargetProblem({ bundle: "/tmp/x/Agent PokePets.app", home, test: true, writable: ok, sameFolder: () => false }), null);
 
   const env = { LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local" };
   const exe = path.join(env.LOCALAPPDATA, "Programs", "Agent PokePets", "Agent PokePets.exe");
   assert.equal(winTargetProblem({ execPath: exe, env, test: false }), null);
   assert.match(winTargetProblem({ execPath: "C:\\dist\\Agent PokePets.exe", env, test: false }), /somewhere else/);
   assert.match(winTargetProblem({ execPath: exe, env, test: true }), /Test profiles stop before the swap/);
+});
+
+test("the Applications check compares folders on disk, so a symlink to ~/Applications counts", (t) => {
+  const { inApplications } = require("../src/main/update/platform-mac");
+  const applier = require("../src/main/update/applier");
+  const home = tmp(t);
+  fs.mkdirSync(path.join(home, "Applications"));
+  const link = path.join(home, "elsewhere");
+  fs.symlinkSync(path.join(home, "Applications"), link);
+  fs.mkdirSync(path.join(home, "other"));
+  for (const check of [inApplications, applier.inApplications]) {
+    assert.equal(check(path.join(link, "Agent PokePets.app"), home), true);
+    assert.equal(check(path.join(home, "other", "Agent PokePets.app"), home), false);
+  }
 });
 
 // ---------- version and channel selection ----------
@@ -288,10 +307,10 @@ test("state machine: errors, quiet failures, refusals and impossible events", ()
 
 // ---------- the updater, with a fake feed and platform ----------
 
-function harness(t, { releases, files = {}, current = "0.2.0", activity = { sessions: [], quickChatOpen: false }, prepare, verify } = {}) {
-  const dir = path.join(tmp(t), "updates");
+function harness(t, { releases, files = {}, current = "0.2.0", activity = { sessions: [], quickChatOpen: false }, prepare, verify, version = "0.3.0", beta = false, dir: givenDir } = {}) {
+  const dir = givenDir ?? path.join(tmp(t), "updates");
   const zip = Buffer.from("new app");
-  const name = "Agent-PokePets-0.3.0-arm64.zip";
+  const name = `Agent-PokePets-${version}-arm64.zip`;
   files = { [name]: zip, SHA256SUMS: `${sha(zip)}  ${name}\n`, ...files };
   const feed = {
     lists: 0,
@@ -318,10 +337,11 @@ function harness(t, { releases, files = {}, current = "0.2.0", activity = { sess
     apply: (staged, opts) => applied.push({ staged, ...opts }),
   };
   const act = { ...activity };
-  const u = new Updater({ current, policy: { enabled: true }, feed, platform, dir, settings: () => ({ beta: false }), activity: () => act, now: () => 1_000_000_000 });
+  const prefs = { beta };
+  const u = new Updater({ current, policy: { enabled: true }, feed, platform, dir, settings: () => prefs, activity: () => act, now: () => 1_000_000_000 });
   const statuses = [];
   u.on("change", (v) => statuses.push(v.status));
-  return { u, feed, platform, applied, dir, act, statuses };
+  return { u, feed, platform, applied, dir, act, prefs, statuses };
 }
 
 test("updater: finds, downloads, verifies the checksum, prepares and waits for the user", async (t) => {
@@ -504,6 +524,79 @@ test("a swap that can't start is an error, and the app doesn't quit", async (t) 
   assert.deepEqual([h.u.view().status, h.u.view().error], ["error", "Couldn't start the update: disk full"]);
 });
 
+test("a restart doesn't go ahead if Quick Chat opens or an agent starts while the build is verified", async (t) => {
+  let release;
+  const h = harness(t, { verify: () => new Promise((r) => (release = r)) });
+  await h.u.check();
+  release?.();
+  const pending = h.u.requestRestart();
+  await new Promise((r) => setImmediate(r));
+  h.act.quickChatOpen = true; // opened mid-verification
+  release();
+  assert.equal(await pending, false);
+  assert.equal(h.applied.length, 0);
+  assert.deepEqual([h.u.view().status, h.u.view().restartPending], ["ready", true], "waits again instead");
+  h.act.quickChatOpen = false;
+  h.platform.verify = async () => {};
+  assert.equal(await h.u.poke(), true);
+  assert.equal(h.applied.length, 1);
+});
+
+test("Cancel while the build is being verified stops the restart", async (t) => {
+  let release;
+  const h = harness(t, { activity: { sessions: [{ status: "working" }] } });
+  await h.u.check();
+  await h.u.requestRestart(); // pending: an agent is working
+  h.platform.verify = () => new Promise((r) => (release = r));
+  h.act.sessions = [];
+  const poked = h.u.poke();
+  await new Promise((r) => setImmediate(r));
+  h.u.cancelRestart();
+  release();
+  assert.equal(await poked, false);
+  assert.equal(h.applied.length, 0);
+  assert.equal(h.u.view().status, "ready");
+  assert.equal(await h.u.poke(), false, "and a later poke doesn't revive it");
+});
+
+test("turning Beta updates off drops a downloaded beta: now, at launch, and before either install path", async (t) => {
+  const beta = () => harness(t, { releases: [rel("v0.3.0-beta.1", { prerelease: true })], version: "0.3.0-beta.1", beta: true });
+  // Now: the settings change drops it and looks again.
+  const h = beta();
+  await h.u.check();
+  assert.deepEqual([h.u.view().status, h.u.view().version], ["ready", "0.3.0-beta.1"]);
+  h.prefs.beta = false;
+  await h.u.settingsChanged();
+  assert.equal(h.u.view().status, "idle");
+  assert.equal(fs.existsSync(path.join(h.dir, "0.3.0-beta.1")), false, "the download is deleted");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "state.json"), "utf8")).ready, null);
+  // Before installing, even if nothing told the updater the setting changed.
+  const q = beta();
+  await q.u.check();
+  q.prefs.beta = false;
+  assert.equal(q.u.onQuit({ installOnQuit: true }), false);
+  assert.equal(await q.u.requestRestart(), false);
+  assert.equal(q.applied.length, 0);
+  // At launch.
+  const r = beta();
+  await r.u.check();
+  const relaunched = harness(t, { dir: r.dir, beta: false });
+  await relaunched.u.start({ firstCheckMs: 1e9 });
+  t.after(() => relaunched.u.stop());
+  assert.equal(relaunched.u.view().status, "idle");
+});
+
+test("no swap starts while another installer holds the app's install lock", async (t) => {
+  const h = harness(t);
+  await h.u.check();
+  h.platform.busy = () => true;
+  assert.equal(h.u.onQuit({ installOnQuit: true }), false, "npm run install-app is quitting the app: leave it alone");
+  assert.equal(h.u.view().status, "ready");
+  assert.equal(await h.u.requestRestart(), false);
+  assert.match(h.u.view().error, /Another install is running/);
+  assert.equal(h.applied.length, 0);
+});
+
 // ---------- feeds ----------
 
 test("GitHub feed: no credentials, a generic User-Agent, quiet rate limits and offline", async () => {
@@ -560,6 +653,26 @@ test("the test feed reads a release folder", async (t) => {
 });
 
 // ---------- Windows packages ----------
+
+test("Windows: the swap installs from the kept zip, rechecked against its hash, never the unpacked files", async (t) => {
+  const d = tmp(t);
+  const root = path.join(d, "app", "Agent PokePets-win32-x64");
+  fs.mkdirSync(path.join(root, "resources", "app.asar"), { recursive: true });
+  fs.writeFileSync(path.join(root, "Agent PokePets.exe"), "MZ");
+  fs.writeFileSync(path.join(root, "resources", "app.asar", "package.json"), JSON.stringify({ version: "0.3.0" }));
+  const zip = path.join(d, "Agent-PokePets-0.3.0-win32-x64.zip");
+  fs.writeFileSync(zip, "zip bytes");
+  const env = { LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local" };
+  const plat = winPlatform({ pid: 1, execPath: "C:\\x\\Agent PokePets.exe", updatesDir: d, appRoot: d, powershell: "powershell.exe", env });
+  const staged = { app: root, version: "0.3.0", zip, sha256: sha(Buffer.from("zip bytes")) };
+  await plat.verify(staged);
+  fs.writeFileSync(zip, "tampered");
+  await assert.rejects(plat.verify(staged), /changed since it was checked/);
+  await assert.rejects(plat.verify({ ...staged, sha256: undefined }), /no checksum/);
+  fs.rmSync(zip);
+  await assert.rejects(plat.verify(staged), /is gone/);
+  assert.throws(() => winPlatform({ pid: 1, execPath: path.win32.join(env.LOCALAPPDATA, "Programs", "Agent PokePets", "Agent PokePets.exe"), updatesDir: d, appRoot: d, powershell: "powershell.exe", env }).apply({ app: root, version: "0.3.0" }, { relaunch: false, version: "0.3.0" }), /no checksum/);
+});
 
 test("Windows: the download must be a release package of the expected version", (t) => {
   const d = tmp(t);

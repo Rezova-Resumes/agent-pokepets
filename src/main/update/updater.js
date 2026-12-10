@@ -64,6 +64,9 @@ function transition(s, e) {
       return s.status === "ready" ? at("ready", { restartPending: Boolean(e.on) }) : null;
     case "apply":
       return s.status === "ready" ? at("applying", { restartPending: false }) : null;
+    case "drop":
+      // The downloaded release no longer fits the settings (Beta updates turned off).
+      return ["available", "downloading", "ready", "error"].includes(s.status) ? at("idle", { release: null, staged: null, progress: 0, error: null, manual: false, restartPending: false, lastError: null }) : null;
     default:
       return null;
   }
@@ -89,6 +92,33 @@ class Updater extends EventEmitter {
     this.saved = { lastCheckAt: null, rejected: {}, ready: null };
     this.timer = null;
     this.firstTimer = null;
+    this.restartToken = null; // set by a restart request, cleared by Cancel; a stale one never swaps
+  }
+
+  /** Whether `release` is allowed by the current settings: betas only with Beta updates on. */
+  eligible(release) {
+    return Boolean(release) && (!release.prerelease || Boolean(this.settings().beta));
+  }
+
+  /** Forgets a downloaded or found release the settings no longer allow. Returns true if it did. */
+  dropIneligible() {
+    const release = this.state.release ?? this.saved.ready?.release;
+    if (!release || this.eligible(release)) return false;
+    this.log(`dropping ${release.version}: beta updates are off`);
+    this.restartToken = null;
+    if (this.saved.ready) {
+      this.saved.ready = null;
+      this.save();
+    }
+    fs.rmSync(this.file(String(release.version)), { recursive: true, force: true });
+    this.dispatch({ type: "drop" });
+    return true;
+  }
+
+  /** Call when update settings change: drop what's no longer allowed, then look again. */
+  settingsChanged() {
+    this.dropIneligible();
+    return this.check().catch(() => {});
   }
 
   dispatch(event) {
@@ -208,6 +238,13 @@ class Updater extends EventEmitter {
   async restore(lastApply) {
     const r = this.saved.ready;
     if (!r) return;
+    if (!this.eligible(r.release)) {
+      this.log(`dropping the downloaded ${r.release?.version}: beta updates are off`);
+      this.saved.ready = null;
+      this.save();
+      fs.rmSync(this.file(String(r.release?.version)), { recursive: true, force: true });
+      return;
+    }
     try {
       await this.platform.verify(r.staged);
       const failed = lastApply && !lastApply.ok && lastApply.version === r.release.version ? `The last try didn't finish: ${lastApply.error}` : null;
@@ -276,6 +313,11 @@ class Updater extends EventEmitter {
         },
       });
       fs.renameSync(`${zip}.partial`, zip);
+      if (!this.eligible(release)) {
+        fs.rmSync(dir, { recursive: true, force: true });
+        this.dispatch({ type: "drop" });
+        return;
+      }
       await checkSum(zip, release.asset.name, fs.readFileSync(sumsFile, "utf8"));
       const staged = await this.platform.prepare({ zip, dir, release });
       this.saved.ready = { release, staged };
@@ -302,30 +344,39 @@ class Updater extends EventEmitter {
    */
   async requestRestart() {
     if (this.state.status !== "ready") return false;
+    const token = (this.restartToken = {});
     if (restartBlockers(this.activity()).length) {
       this.dispatch({ type: "restart-pending", on: true });
       return false;
     }
-    return this.apply({ relaunch: true });
+    return this.apply({ relaunch: true, token });
   }
 
   cancelRestart() {
+    this.restartToken = null;
     this.dispatch({ type: "restart-pending", on: false });
   }
 
   /** Call when agents or Quick Chat change. Resolves true when a pending restart should quit now. */
   async poke() {
-    if (this.state.status !== "ready" || !this.state.restartPending) return false;
+    if (this.state.status !== "ready" || !this.state.restartPending || !this.restartToken) return false;
     if (restartBlockers(this.activity()).length) {
       this.emit("change", this.view()); // "Restarts when …" may have changed
       return false;
     }
-    return this.apply({ relaunch: true });
+    return this.apply({ relaunch: true, token: this.restartToken });
   }
 
-  /** Verifies the downloaded build again and starts the swap. Resolves true if the app should quit. */
-  async apply({ relaunch }) {
+  /**
+   * Verifies the downloaded build again and starts the swap. Resolves true if the app should quit.
+   * Verifying takes a moment, so afterwards it checks again that the restart is still wanted
+   * (not canceled, `token` still current) and nothing became busy meanwhile.
+   */
+  async apply({ relaunch, token = null }) {
+    if (this.dropIneligible()) return false;
+    if (this.verifying) return false;
     const staged = this.state.staged;
+    this.verifying = true;
     try {
       await this.platform.verify(staged);
     } catch (err) {
@@ -334,13 +385,29 @@ class Updater extends EventEmitter {
       this.save();
       this.dispatch({ type: "fail", error: err.message, manual: Boolean(err.manual) });
       return false;
+    } finally {
+      this.verifying = false;
+    }
+    if (this.state.status !== "ready" || this.state.staged !== staged) return false;
+    if (relaunch && (!token || token !== this.restartToken)) return false; // canceled while verifying
+    if (relaunch && restartBlockers(this.activity()).length) {
+      this.dispatch({ type: "restart-pending", on: true }); // became busy while verifying: wait again
+      return false;
     }
     return this.startSwap({ relaunch });
   }
 
   /** Starts the detached swap. Synchronous, so it also works while the app is quitting. */
   startSwap({ relaunch }) {
+    if (this.state.status !== "ready" || !this.eligible(this.state.release)) return false;
+    if (this.platform.busy?.()) {
+      // npm run install-app (or another swap) is installing over this app right now.
+      this.log("another install is running; not starting the update");
+      if (relaunch) this.dispatch({ type: "fail", error: "Another install is running. Try again when it's done." });
+      return false;
+    }
     if (!this.dispatch({ type: "apply" })) return false;
+    this.restartToken = null;
     try {
       this.platform.apply(this.state.staged, { relaunch, version: this.state.release.version });
       this.log(`installing ${this.state.release.version} after quitting${relaunch ? ", then reopening" : ""}`);
@@ -355,6 +422,7 @@ class Updater extends EventEmitter {
   /** On a normal Quit: install a ready update without reopening, if the user wants that. */
   onQuit({ installOnQuit }) {
     if (!installOnQuit || this.state.status !== "ready") return false;
+    if (!this.eligible(this.state.release)) return false;
     return this.startSwap({ relaunch: false });
   }
 }

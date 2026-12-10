@@ -7,22 +7,50 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const mac = require("./mac-install");
+const installCore = require("./install-core");
 
 const APPLIER_FILES = ["applier.js", "install-core.js", "mac-install.js", "semver.js"];
 // Agents' hook configs kept in each backup, as scripts/install-app.mjs does.
 const agentConfigs = (bundleId) => [".claude/settings.json", ".codex/hooks.json", ".codex/config.toml", ".gemini/config/hooks.json", `Library/Preferences/${bundleId}.plist`];
 
 /**
- * Why the running app can't update itself in place, or null. Pure.
+ * Whether `dir` is the same folder as one of `others`, by device and inode, so spelling (case on
+ * a case-insensitive volume, symlinks, "..") can't make an Applications folder look different.
+ */
+function sameFolderAsAny(dir, others) {
+  let st;
+  try {
+    st = fs.statSync(dir);
+  } catch {
+    return false;
+  }
+  return others.some((o) => {
+    try {
+      const x = fs.statSync(o);
+      return x.dev === st.dev && x.ino === st.ino;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** True if `bundle` sits in /Applications or ~/Applications, however the path is spelled. */
+function inApplications(bundle, home, sameFolder = sameFolderAsAny) {
+  const dirs = ["/Applications", path.join(home, "Applications")];
+  const parent = path.dirname(bundle);
+  return dirs.some((d) => d.toLowerCase() === parent.toLowerCase()) || sameFolder(parent, dirs);
+}
+
+/**
+ * Why the running app can't update itself in place, or null.
  *   bundle  the running .app; home  the user's home; test  a throwaway test profile
  *   writable(dir) → whether the app may create and rename things in `dir`
+ *   sameFolder(dir, dirs) → whether dir is one of dirs on disk (default: by device and inode)
  */
-function macTargetProblem({ bundle, home, test, writable }) {
+function macTargetProblem({ bundle, home, test, writable, sameFolder = sameFolderAsAny }) {
   if (!bundle.endsWith(".app")) return "Not running from an app, so it can't update itself";
   if (bundle.includes("/AppTranslocation/") || bundle.startsWith("/Volumes/")) return "Move Agent PokePets to Applications to get updates";
-  if (test && [path.join("/Applications", path.basename(bundle)), path.join(home, "Applications", path.basename(bundle))].includes(bundle)) {
-    return "Test profiles never update the installed app";
-  }
+  if (test && inApplications(bundle, home, sameFolder)) return "Test profiles never update the installed app";
   if (!writable(path.dirname(bundle))) return `Can't write to ${path.dirname(bundle)}; install updates by hand`;
   return null;
 }
@@ -61,6 +89,8 @@ function macPlatform({ pid, execPath, updatesDir, profile, test = false, launchE
     arch: process.arch,
     bundle,
     problem: () => macTargetProblem({ bundle, home, test, writable }),
+    /** Another installer (npm run install-app, or an earlier swap) holds this app's install lock. */
+    busy: () => Boolean(installCore.lockHolder(bundle)),
 
     async prepare({ zip, dir, release }) {
       const app = await mac.unzipApp(zip, path.join(dir, "app"));
@@ -97,6 +127,7 @@ function macPlatform({ pid, execPath, updatesDir, profile, test = false, launchE
           exclude: ["updates", "install-backups", "DevToolsActivePort", "SingletonLock", "SingletonSocket", "SingletonCookie"],
         },
         relaunch: Boolean(relaunch),
+        test: Boolean(test),
         launchEnv: test ? launchEnv : null,
         launchArgs: test ? launchArgs : [],
         resultFile: path.join(updatesDir, "last-apply.json"),
@@ -118,4 +149,4 @@ function macPlatform({ pid, execPath, updatesDir, profile, test = false, launchE
   };
 }
 
-module.exports = { macPlatform, macTargetProblem, APPLIER_FILES };
+module.exports = { macPlatform, macTargetProblem, inApplications, sameFolderAsAny, APPLIER_FILES };

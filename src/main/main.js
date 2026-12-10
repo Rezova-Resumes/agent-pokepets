@@ -1450,7 +1450,7 @@ function applySettings(patch) {
   if (next.showOverFullScreen !== s.showOverFullScreen && petWin) applyPetSpaces();
   t3.recentMinutes = next.readyRetentionMin;
   // Turning beta updates on (or off) looks again straight away.
-  if (next.betaUpdates !== s.betaUpdates && updater?.policy.enabled) updater.check().catch(() => {});
+  if (next.betaUpdates !== s.betaUpdates && updater?.policy.enabled) updater.settingsChanged();
   refreshSessions();
   return next;
 }
