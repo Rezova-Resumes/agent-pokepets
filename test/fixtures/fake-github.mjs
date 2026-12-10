@@ -7,8 +7,8 @@ import path from "node:path";
 import { ReleaseError } from "../../scripts/lib/release-core.mjs";
 
 export class FakeGitHub {
-  name = "fake/repo (private)";
-  visibility = "PRIVATE";
+  name = "fake/repo";
+  visibility = "PUBLIC";
   releases = [];
   calls = [];
   /** op → "before" (fail, nothing happens) or "after" (happens, then the response is lost). */
@@ -37,7 +37,7 @@ export class FakeGitHub {
 
   async requireAccess() {
     this.#call("requireAccess");
-    if (this.visibility !== "PRIVATE") throw new ReleaseError(`fake/repo is ${this.visibility}, not private.`);
+    if (this.visibility !== "PUBLIC") throw new ReleaseError(`fake/repo is ${this.visibility}, not public.`);
   }
   async findRelease(tag) {
     this.#call("findRelease");

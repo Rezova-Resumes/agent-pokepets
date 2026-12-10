@@ -35,6 +35,9 @@ const { FocusHold, settleAfterHold } = require("./focus-hold");
 const { planVertical } = require("./quickchat/placement");
 const { Helper, helperPath } = require("./native");
 const { Appshots, appBundle, pngSize } = require("./appshots");
+const { Updater } = require("./update/updater");
+const { updatePolicy, restartBlockers, RELEASE_PAGE_PREFIX } = require("./update/policy");
+const { githubFeed, folderFeed } = require("./update/feed");
 
 const IS_MAC = process.platform === "darwin";
 const IS_WIN = process.platform === "win32";
@@ -140,6 +143,9 @@ const DEFAULT_SETTINGS = {
   menuBarCounts: true,
   // Off until you turn it on. commandCommand is null until the first time it's turned on.
   appshots: { enabled: false, commandCommand: null },
+  // In-app updates (installed app only): include prereleases; install a ready update on Quit.
+  betaUpdates: false,
+  installUpdatesOnQuit: true,
   [SHORTCUTS_KEY]: shortcuts.defaultShortcutSettings({ dev: DEV }),
 };
 // The pet window is a transparent canvas holding the pet plus its thread cards.
@@ -150,7 +156,7 @@ const TRAY_SPACE = 360; // room for the expanded stack: 6 cards plus the "View a
 const PET_PAD = 8;
 
 let settingsStore, gameStore, usageStore, uiStore;
-let tracker, t3, hooks, codexRead, frontApp, t3Read, sprites, cries, shortcutManager, t3Connection, quickChat, composer, appshots;
+let tracker, t3, hooks, codexRead, frontApp, t3Read, sprites, cries, shortcutManager, t3Connection, quickChat, composer, appshots, updater;
 // Counts Quick Chat closings, so an Appshot that finishes after its Quick Chat closed is dropped.
 let composerSession = 0;
 // Threads just started or messaged from Quick Chat, shown as a working card until T3's own
@@ -165,8 +171,12 @@ let sessionOpenAttempt = 0;
 let pendingSessionOpens = 0;
 const panelHold = new FocusHold(); // keeps Settings open through a Keychain prompt (throughKeychainPrompt)
 let quitting = false;
+let quittingForUpdate = false; // "Restart to update" already started the swap
+let systemShuttingDown = false; // no swap that logout or shutdown could cut short
 app.on("before-quit", () => {
   quitting = true;
+  // A normal Quit installs a downloaded update (without reopening), unless turned off.
+  if (!quittingForUpdate && !systemShuttingDown && updater && settingsStore) updater.onQuit({ installOnQuit: settings().installUpdatesOnQuit !== false });
 });
 let lastStatuses = new Map();
 const activity = new bonus.ActivityTracker(); // finished runs and reply times
@@ -293,6 +303,7 @@ function view() {
     shortcuts: shortcutManager?.view() ?? [],
     shortcutsSuspended: Boolean(shortcutManager?.suspended),
     appshots: appshots?.view() ?? null,
+    update: updater?.view() ?? null,
     layout: petLayout,
   };
 }
@@ -896,8 +907,15 @@ function trayMenu() {
     { label: "Party", click: () => togglePanel(tray.getBounds(), "party") },
     { label: "Settings…", click: () => togglePanel(tray.getBounds(), "settings") },
     { type: "separator" },
+    ...updateItems(),
     ...quitItems(),
   ]);
+}
+
+function updateItems() {
+  const u = updater?.view();
+  if (u?.status !== "ready") return [];
+  return [{ label: u.restartPending ? `Update to ${u.version} (waiting for agents)` : `Update to ${u.version}…`, enabled: !u.restartPending, click: () => confirmUpdate() }, { type: "separator" }];
 }
 
 function quitItems() {
@@ -919,6 +937,76 @@ function createTray() {
     togglePanel(tray.getBounds());
   });
   tray.on("right-click", () => tray.popUpContextMenu(trayMenu()));
+}
+
+// ---------- updates ----------
+
+/**
+ * Checks GitHub for updates in the installed app only (update/policy.js). A test profile can
+ * point at a fake release folder instead; see README → Updates.
+ */
+function createUpdater() {
+  let policy = updatePolicy({ kind: PROFILE.kind, packaged: app.isPackaged, debug: DEBUG, env: process.env });
+  const updatesDir = path.join(PROFILE.dataDir, "updates");
+  let platform = null;
+  if (policy.enabled) {
+    if (IS_MAC) {
+      // A test profile reopens with its own environment; `open` would start the installed profile.
+      const launchEnv = policy.test ? Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "ELECTRON_RUN_AS_NODE")) : null;
+      const launchArgs = policy.test ? process.argv.slice(1) : [];
+      platform = require("./update/platform-mac").macPlatform({ pid: process.pid, execPath: process.execPath, updatesDir, profile: PROFILE, test: policy.test, launchEnv, launchArgs });
+    } else {
+      platform = require("./update/platform-win").winPlatform({ pid: process.pid, execPath: process.execPath, updatesDir, appRoot: app.getAppPath(), powershell: hooksInstall.windowsPowerShellPath(), test: policy.test });
+    }
+    const problem = platform.problem();
+    // A Windows test profile still downloads and verifies; only its swap is refused.
+    if (problem && !(IS_WIN && policy.test)) policy = { enabled: false, reason: problem };
+  }
+  updater = new Updater({
+    current: app.getVersion(),
+    policy,
+    feed: !policy.enabled ? null : policy.feed === "github" ? githubFeed() : folderFeed(policy.feed.dir),
+    platform,
+    dir: updatesDir,
+    settings: () => ({ beta: settings().betaUpdates === true }),
+    activity: () => ({ sessions, quickChatOpen: Boolean(composer?.isVisible()) }),
+    log: (m) => console.log(`[update] ${m}`),
+  });
+  updater.on("change", broadcast);
+  powerMonitor.on("shutdown", () => (systemShuttingDown = true));
+  updater.start({ firstCheckMs: policy.test ? 500 : undefined }).catch((err) => console.error("[update]", err.message));
+  // A restart the user asked for waits until agents are idle and Quick Chat is closed.
+  setInterval(() => updater.state.restartPending && updater.poke().then((go) => go && quitForUpdate()), 3000).unref();
+}
+
+async function restartToUpdate() {
+  if (await updater.requestRestart()) quitForUpdate();
+  return updater.view();
+}
+
+function quitForUpdate() {
+  quittingForUpdate = true;
+  app.quit();
+}
+
+/** From the menu-bar menu: asks first, since it quits the app. */
+async function confirmUpdate() {
+  const u = updater.view();
+  if (u.status !== "ready") return;
+  const busy = restartBlockers({ sessions, quickChatOpen: Boolean(composer?.isVisible()) });
+  if (!HEADLESS) {
+    app.focus({ steal: true });
+    const { response } = await dialog.showMessageBox({
+      type: "info",
+      message: `Update to Agent PokePets ${u.version}?`,
+      detail: `${busy.length ? `It restarts once ${busy.join(" and ")}.` : "It quits, installs the update and opens again."} Your Pokémon and settings are kept.`,
+      buttons: ["Restart to Update", "Later"],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response !== 0) return;
+  }
+  await restartToUpdate();
 }
 
 // ---------- IPC ----------
@@ -1148,6 +1236,24 @@ function registerIpc() {
     throw new Error("bad op");
   });
   handle("t3-disconnect", () => t3Connection.disconnect());
+  handle("update-check", () => updater.check({ manual: true }));
+  handle("update-restart", () => restartToUpdate());
+  handle("update-cancel-restart", () => updater.cancelRestart());
+  // Only this repository's release pages.
+  handle("update-open-release", () => {
+    const url = updater.view().releaseUrl ?? `${RELEASE_PAGE_PREFIX}latest`;
+    if (!url.startsWith(RELEASE_PAGE_PREFIX)) throw new Error("Not a release page.");
+    return shell.openExternal(url);
+  });
+  // POKEPETS_DEBUG only, never in the installed profile: lets scripts/e2e-update.mjs drive an
+  // update against a fake release folder.
+  handle("debug-update", (op) => {
+    if (!DEBUG || PROFILE.kind === "prod") throw new Error("debug only");
+    if (op === "check") return updater.check({ manual: true });
+    if (op === "restart") return restartToUpdate();
+    if (op === "quit") return void setTimeout(() => app.quit(), 50);
+    return { ...updater.view(), appVersion: app.getVersion(), staged: updater.state.staged };
+  });
   registerQuickChatIpc();
   handle("toggle-panel", (tab) => togglePanel(undefined, tab));
   handle("hide-panel", () => panelWin?.hide());
@@ -1326,6 +1432,8 @@ function applySettings(patch) {
   next.soundVolume = clamp(Number.isFinite(Number(next.soundVolume)) ? Number(next.soundVolume) : 0.6, 0, 1);
   next.showOverFullScreen = next.showOverFullScreen !== false;
   next.menuBarCounts = next.menuBarCounts !== false;
+  next.betaUpdates = next.betaUpdates === true;
+  next.installUpdatesOnQuit = next.installUpdatesOnQuit !== false;
 
   if (next.encounterEvery !== s.encounterEvery) {
     game.retargetEncounters(gameStore.data, s.encounterEvery, next.encounterEvery);
@@ -1341,6 +1449,8 @@ function applySettings(patch) {
   if (next.petVisible !== s.petVisible) setPetVisible(next.petVisible);
   if (next.showOverFullScreen !== s.showOverFullScreen && petWin) applyPetSpaces();
   t3.recentMinutes = next.readyRetentionMin;
+  // Turning beta updates on (or off) looks again straight away.
+  if (next.betaUpdates !== s.betaUpdates && updater?.policy.enabled) updater.settingsChanged();
   refreshSessions();
   return next;
 }
@@ -1610,6 +1720,7 @@ app.whenReady().then(async () => {
   tracker.on("error", (err) => console.error("[usage]", err.message));
 
   registerIpc();
+  createUpdater();
   createTray();
   createPet();
   createPanel();
@@ -1774,6 +1885,7 @@ async function liveAppshotProbe(waitMs, shotsDir) {
 }
 
 app.on("will-quit", () => {
+  updater?.stop();
   composer?.close();
   shortcutManager?.stop();
   globalShortcut.unregisterAll();

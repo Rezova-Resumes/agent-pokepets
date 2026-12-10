@@ -908,6 +908,14 @@ await check("a stored launchAtLogin=true never reaches the macOS login-item API 
   eq(await devPanel.eval("window.pokepets.debugLoginItemCalls()"), 0, "calls after turning it off");
   eq(JSON.parse(fs.readFileSync(path.join(devData, "settings.json"), "utf8")).launchAtLogin, false, "stored value");
 });
+
+await check("npm start never checks for or installs updates", async () => {
+  const u = await devPanel.eval("window.pokepets.state().then((s) => s.update)");
+  eq([u.enabled, u.status, u.reason, u.current], [false, "disabled", "Off in development builds", JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version], "update state");
+  eq((await devPanel.eval("window.pokepets.updateCheck()")).status, "disabled", "Check now");
+  eq(await devPanel.eval("window.pokepets.updateRestart().then((v) => v.status)"), "disabled", "Restart");
+  eq(fs.existsSync(path.join(devData, "updates")), false, "no updates folder");
+});
 devPanel.close();
 await stopOwned(child);
 

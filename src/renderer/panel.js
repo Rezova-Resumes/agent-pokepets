@@ -631,6 +631,56 @@ async function previewCry(volume = state.settings.soundVolume ?? 0.6) {
   audio.play().catch(() => {});
 }
 
+// ---------- updates ----------
+
+let updateBusy = false;
+
+function updateAction(fn) {
+  if (updateBusy) return;
+  updateBusy = true;
+  render();
+  fn()
+    .catch(() => {}) // errors show up in state.update
+    .finally(() => {
+      updateBusy = false;
+      render();
+    });
+}
+
+/** The App section's Updates row: this version, what's happening, and the one useful action. */
+function updateRow() {
+  const u = state.update;
+  if (!u) return null;
+  const version = `Version ${u.current}${u.test ? " (test feed)" : ""}`;
+  // One focus key for every button the row shows, so focus follows it across states.
+  const btn = (label, onclick, { primary = false, disabled = false } = {}) =>
+    el("button", { class: primary ? "btn primary" : "btn", "aria-disabled": disabled || updateBusy ? "true" : null, "data-key": "update:action", onclick: () => !disabled && updateAction(onclick) }, label);
+  const hint = (...lines) => [el("small", {}, version), ...lines.filter(Boolean).map((l) => (typeof l === "string" ? el("small", {}, l) : l))];
+  const checkNow = (label = "Check now") => btn(label, () => api.updateCheck(), { disabled: u.status === "checking" });
+  if (!u.enabled) return field("Updates", hint(u.reason), null);
+  switch (u.status) {
+    case "checking":
+      return field("Updates", hint("Checking…"), checkNow());
+    case "available":
+    case "downloading":
+      return field("Updates", hint(`Downloading ${u.version}… ${Math.round((u.progress ?? 0) * 100)}%`), null);
+    case "ready":
+      if (u.restartPending) return field("Updates", hint(`${u.version} is ready`, `Restarts when ${u.waitingFor.join(" and ") || "it can"}`), btn("Cancel", () => api.updateCancelRestart()));
+      return field("Updates", hint(`Update to ${u.version} is ready`, u.lastError ? warn(u.lastError) : null), btn("Restart", () => api.updateRestart(), { primary: true }));
+    case "applying":
+      return field("Updates", hint(`Installing ${u.version}…`), null);
+    case "error":
+      return u.manual
+        ? field("Updates", hint(warn(u.error)), btn("Download", () => api.updateOpenRelease()))
+        : field("Updates", hint(warn(u.error)), checkNow("Try again"));
+    default: {
+      // Offline or rate limited: quiet unless you just pressed Check now.
+      const status = u.checkError ? (u.manualCheck ? warn(u.checkError) : `Couldn't check: ${u.checkError}`) : u.checkedAt ? `Up to date · checked ${ago(u.checkedAt) === "just now" ? "just now" : `${ago(u.checkedAt)} ago`}` : null;
+      return field("Updates", hint(status), checkNow());
+    }
+  }
+}
+
 // ---------- shortcuts ----------
 
 let recording = null; // { id, el, timer } while a shortcut is being recorded
@@ -1003,6 +1053,7 @@ function renderSettings() {
   ];
 
   const appRows = [
+    updateRow(),
     profile.manageLoginItem ? field("Open at login", null, toggle("Open at login", s.launchAtLogin, (v) => set({ launchAtLogin: v }))) : null,
     manageHooks ? field("Wake with agents", "A new Claude Code or Codex prompt opens the app", toggle("Wake with agents", s.wakeWithAgents !== false, (v) => set({ wakeWithAgents: v }))) : null,
   ];
@@ -1014,6 +1065,8 @@ function renderSettings() {
     field("Keep finished agents", "Unless you open or dismiss them", numberField("Keep finished agents", s.readyRetentionMin, { min: 5, max: 1440, step: 5, unit: "min", onchange: (v) => set({ readyRetentionMin: v }) })),
     IS_MAC ? field("Show over full-screen apps", null, toggle("Show over full-screen apps", s.showOverFullScreen !== false, (v) => set({ showOverFullScreen: v }))) : null,
     IS_MAC ? field("Menu bar counts", "Working and waiting agents beside the icon", toggle("Menu bar counts", s.menuBarCounts !== false, (v) => set({ menuBarCounts: v }))) : null,
+    state.update?.enabled ? field("Beta updates", "Also offer prereleases", toggle("Beta updates", s.betaUpdates === true, (v) => set({ betaUpdates: v }))) : null,
+    state.update?.enabled ? field("Update when quitting", "Installs a downloaded update on Quit", toggle("Update when quitting", s.installUpdatesOnQuit !== false, (v) => set({ installUpdatesOnQuit: v }))) : null,
     !manageHooks ? field(profile.dev ? "Development data" : "Custom data", [el("small", {}, "Separate from the installed app"), el("small", { class: "data-path" }, profile.dataDir)], null) : null,
     state.debug
       ? field("Add tokens", null, el("div", { class: "debug-tokens" }, [1e6, 1e7, 1e8, 1e9].map((n) => el("button", { class: "btn", "data-key": `debug:${n}`, onclick: () => api.debugAddTokens(n) }, `+${fmtTokens(n)}`))))

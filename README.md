@@ -155,11 +155,40 @@ Signing adds the keychain to the search list for a few seconds and puts the exac
 2. copies it to a hidden staging folder in `/Applications` and checks the copy
 3. pauses "Wake with agents" and quits the running app gracefully (never force-quits; if it doesn't quit, nothing changes)
 4. backs up the app's data folder, `~/.agent-pokepets` and the agents' hook configs, and checks every copy
-5. moves the old app into the backup and the new one into place, checks it, and reopens it if it was running; if anything fails, the old app goes back
+5. moves the old app into the backup and the new one into place, checks it, and reopens it if it was running; if anything fails, even writing its log on a full disk, the old app goes back
 
-Backups are in `~/Library/Application Support/Agent PokePets Backups/<time>/` and are never deleted automatically. `npm run install-app:status` lists them; `npm run install-app:rollback [-- <time>]` puts the previous app back (data is left alone; its copy is in the backup's `data/`).
+One install runs at a time: a lock file next to the app (`.pokepets-install.lock`, holding the installer's pid) stops a second one, and the app doesn't start an install-on-Quit while `npm run install-app` holds it. "swapping" is recorded before the first move, so if an installer is killed between the two moves, the next install puts the previous app back first.
+
+The in-app updater runs these same steps (`src/main/update/install-core.js` and `mac-install.js`; see [Updates](#updates)), checking the new build against the running app's signature instead of this Mac's identity.
+
+Backups are in `~/Library/Application Support/Agent PokePets Backups/<time>/`. Only the newest is kept: after an install succeeds, older backups are deleted (a failed install deletes nothing). On Windows the same goes for `%LOCALAPPDATA%\Programs\Agent PokePets Backups`. `npm run install-app:status` lists them; `npm run install-app:rollback [-- <time>]` puts the previous app back (data is left alone; its copy is in the backup's `data/`).
 
 The first release signed this way replaces an ad-hoc-signed install, so grant Input Monitoring and Screen Recording once more; later releases signed with the same identity keep them. On macOS 14, add the app with **+** in Screen & System Audio Recording if it isn't listed.
+
+## Updates
+
+The installed app updates itself from this repository's GitHub releases. Nothing else does: `npm start`, the dev app and any `POKEPETS_DATA_DIR` profile never check or install updates (Settings → App → Updates says "Off in development builds").
+
+- It checks GitHub's Releases API 30 seconds after launch and then every 6 hours, with no sign-in, no user data and a generic User-Agent. Offline or rate-limited checks fail quietly and try again later. Stable releases only, unless **Settings → Advanced → Beta updates** is on (then prereleases too). Turning it off drops a beta that's already downloaded, and a beta is never installed while it's off.
+- A newer release is downloaded in the background into the profile's data folder (`Application Support/Agent PokePets/updates/`), checked against the release's `SHA256SUMS`, unpacked and verified. Settings → App → Updates then shows **Update to x.y.z is ready · Restart**, and the menu-bar menu gets **Update to x.y.z…**.
+- Nothing restarts on its own. **Restart** waits until no agent card is working or waiting and Quick Chat is closed ("Restarts when your agents are idle"), with **Cancel**. A normal Quit also installs a ready update, without reopening (not when macOS is logging out or shutting down); turn that off with **Settings → Advanced → Update when quitting**. No notifications.
+- The swap runs after the app has quit, in a detached process that waits for its pid to exit. On macOS it's the app's own binary with `ELECTRON_RUN_AS_NODE=1` running `src/main/update/applier.js`, which uses the same staged install as `npm run install-app` (see [Installing a build](#installing-a-build)): verify, stage next to the app, pause "Wake with agents", back up the data and hook configs, swap, roll back on failure, reopen. The result is in `updates/last-apply.json` (shown in Settings if it failed) and the swap's log in `updates/apply.log`. Backups go to `Agent PokePets Backups/` like a manual install, and only the newest is kept.
+- On Windows it's `apply-win.ps1` (PowerShell, because Windows won't move the app's folder while its own binary runs). It checks the kept zip against the hash verified from `SHA256SUMS`, unpacks it into a fresh folder and runs `scripts/install-win.ps1 -From` that folder, so files that sat unpacked since the download are never what gets installed. It only updates an app installed in `%LOCALAPPDATA%\Programs\Agent PokePets`.
+
+**What makes a download trusted.** On macOS a build is installed only if it satisfies the **running app's own designated requirement** (`codesign --verify --deep --strict -R=<requirement>`, the rule Squirrel.Mac uses; the requirement is read from the running process), its native helper satisfies the running helper's, it matches `SHA256SUMS`, and it has the same bundle id, name and the release's version. Today that means "signed with the same local release identity as the app you have". Windows builds aren't signed yet, so there the only check is `SHA256SUMS`, fetched over https from the same GitHub release as the zip; that's weaker: anyone who can publish a release on the repo can ship a Windows update.
+
+**Switching to an Apple Developer ID.** Apps signed with today's local identity only accept updates signed with that same identity, so the first Developer ID release fails the check. Settings then says "x.y.z is signed differently from the app you have. Install this update by hand." with a **Download** button to the release page; it's never bypassed. Install that one release by hand by dragging it from the dmg into Applications (`scripts/install-app.mjs` won't take it, since it requires this Mac's local identity), and grant Input Monitoring and Screen Recording again. From then on every Developer ID release satisfies the new app's requirement (`anchor apple generic` plus the team id), so updates work again. The same applies today to a build you signed yourself with `npm run install-app`: each Mac's local identity is its own, so GitHub releases (signed on the release Mac) show up as "install by hand" there. A refused version is downloaded once, not at every check.
+
+**Releases the updater needs.** It looks for `Agent-PokePets-<v>-arm64.zip` (macOS, Apple silicon) or `Agent-PokePets-<v>-win32-<x64|arm64>.zip` plus `SHA256SUMS` in a published, non-draft release whose tag is `v<version>`; prereleases must be `-beta.N` versions and stable releases mustn't be. `npm run release` builds all of them on the Mac: the signed macOS zip and dmg, and unsigned Windows x64 and arm64 zips packaged with the same allowlist and checks (app.asar is exactly the tracked files at the release version, no dev marker, no signing material). The first version with the updater has to be installed by hand; versions after it update themselves.
+
+**Testing it** without a real release, on a copy of the app in a temporary folder:
+
+```sh
+npm run package && npm run sign:release
+npm run e2e:update      # a build signed by someone else, a bad checksum, a good update with Restart and with Quit
+```
+
+It runs the release-signed copy in a throwaway profile with `POKEPETS_DEBUG=1` and `POKEPETS_UPDATE_FEED=<folder>`, a fake feed laid out as `<folder>/releases.json` (GitHub's JSON) plus `<folder>/v<version>/<files>`. The feed variable is honored only by a packaged build in a `POKEPETS_DATA_DIR` profile with `POKEPETS_DEBUG=1`; the installed profile ignores it, and a test profile refuses to update an app in `/Applications` or `~/Applications`. The script checks that `/Applications` and the real backups folder are unchanged.
 
 ## Release
 
@@ -176,7 +205,7 @@ npm run package && npm run sign:release && npm run verify:upgrade   # rehearse a
 
 `prepare` runs `npm ci`, the unit and e2e tests, builds the native helper from source, and packages the app with only its runtime files (`package.json`, `src/`, `data/`, `assets/hook.sh`; see `scripts/lib/package-policy.mjs`) plus the helper. It signs it with the release identity and checks the version, bundle id, the exact signature (designated requirement) of the app and its helper, and that the helper is the one just built. It also checks that `app.asar` holds exactly the tracked, allowed files, unchanged and with nothing that looks like a credential. It then starts the app in a throwaway profile, builds `Agent-PokePets-<v>-arm64.zip` and `.dmg`, and writes `SHA256SUMS` and release notes to `dist/release/<v>/`. Finally it commits `Release v<v>` and tags it, both locally only. If it fails or you press Ctrl-C before the commit, it undoes its changes; after that, or if it was killed, run `abort`.
 
-`publish` re-checks the files against their checksums, that the repo is private, and asks you to type the version. It pushes the release commit and tag in one atomic push and creates a **draft** release. Then it uploads the files, downloads them again to compare checksums, and only then publishes the draft (as a prerelease for betas). If anything fails, such as the network, run `publish` again: it skips what's already done, replaces half-uploaded or mismatched files, and never makes a second release.
+`publish` re-checks the files against their checksums, that the repo is public (the in-app updater reads releases without signing in), and asks you to type the version. It pushes the release commit and tag in one atomic push and creates a **draft** release. Then it uploads the files, downloads them again to compare checksums, and only then publishes the draft (as a prerelease for betas). If anything fails, such as the network, run `publish` again: it skips what's already done, replaces half-uploaded or mismatched files, and never makes a second release.
 
 `abort` removes only what `prepare` made: the annotated tag (checked by its message and commit), the release commit when it only changes the version and sits directly on `origin/main` on no other branch, the version bump, and `dist/release/<v>`. Anything else makes it stop without changing anything.
 

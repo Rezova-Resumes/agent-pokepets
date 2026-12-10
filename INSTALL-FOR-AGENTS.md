@@ -47,8 +47,7 @@ git clone https://github.com/Rezova-Resumes/agent-pokepets.git
 Set-Location agent-pokepets
 ```
 
-The repo is private. If cloning fails with a 404 or an auth error, the user needs access to the
-Rezova-Resumes organization and to be logged in (`gh auth login`). Ask them, then retry.
+The repo is public, so cloning needs no sign-in. If it fails, check the network and retry.
 
 ## 2. Install, test and build
 
