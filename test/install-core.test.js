@@ -91,6 +91,59 @@ test("install stages, quits, backs up, keeps the previous app and swaps in the n
   assert.equal(fs.statSync(r.backupDir).mode & 0o777, 0o700);
 });
 
+test("a successful install keeps only its own backup; older ones are deleted", async (t) => {
+  const { install, backups, MANIFEST } = await load();
+  const { root, deps } = setup(t);
+  const old = (id, state) => {
+    const dir = path.join(deps.backupRoot, id);
+    fs.mkdirSync(path.join(dir, "data"), { recursive: true });
+    fs.writeFileSync(path.join(dir, MANIFEST), JSON.stringify({ id, state, steps: [] }));
+    return dir;
+  };
+  old("20261101-090000", "installed");
+  old("20261201-090000", "rolled-back");
+  // Not ours: no manifest, a stray file, and a symlink to a folder outside that must survive.
+  fs.mkdirSync(path.join(deps.backupRoot, "notes"));
+  fs.writeFileSync(path.join(deps.backupRoot, "README.txt"), "mine");
+  const outside = path.join(root, "outside");
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, MANIFEST), "{}");
+  fs.symlinkSync(outside, path.join(deps.backupRoot, "20261202-090000"));
+  const r = await install(deps);
+  assert.deepEqual(r.pruned.sort(), ["20261101-090000", "20261201-090000"]);
+  assert.deepEqual(backups(deps.backupRoot).map((b) => b.id), ["20261207-150000"]);
+  assert.deepEqual(fs.readdirSync(deps.backupRoot).sort(), ["20261202-090000", "20261207-150000", "README.txt", "notes"]);
+  assert.ok(fs.existsSync(path.join(outside, MANIFEST)), "a symlinked folder isn't followed");
+});
+
+test("a failed install deletes no backups", async (t) => {
+  const { install, MANIFEST } = await load();
+  const { target, deps } = setup(t);
+  const dir = path.join(deps.backupRoot, "20261101-090000");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, MANIFEST), JSON.stringify({ id: "20261101-090000", state: "installed", steps: [] }));
+  const validate = deps.validate;
+  deps.validate = (app) => {
+    if (app === target) throw new Error("bad signature after the move");
+    return validate(app);
+  };
+  await assert.rejects(install(deps), /bad signature/);
+  assert.ok(fs.existsSync(path.join(dir, MANIFEST)));
+});
+
+test("pruneBackups without keep keeps the newest", async (t) => {
+  const { pruneBackups, MANIFEST } = await load();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pp-prune-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const id of ["20261101-090000", "20261203-090000", "20261202-090000"]) {
+    fs.mkdirSync(path.join(root, id));
+    fs.writeFileSync(path.join(root, id, MANIFEST), "{}");
+  }
+  assert.deepEqual(pruneBackups(root).sort(), ["20261101-090000", "20261202-090000"]);
+  assert.deepEqual(fs.readdirSync(root), ["20261203-090000"]);
+  assert.deepEqual(pruneBackups(path.join(root, "missing")), []);
+});
+
 test("a failed check of the installed app puts the previous one back", async (t) => {
   const { install, backups } = await load();
   const { root, target, deps } = setup(t);

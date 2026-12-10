@@ -1,5 +1,6 @@
-// Staged, reversible installs of the packaged app over the one in /Applications. Nothing is
-// deleted: the previous app is moved into a backup folder, where `rollback` finds it again.
+// Staged, reversible installs of the packaged app over the one in /Applications. The previous app
+// is moved into a backup folder, where `rollback` finds it again. Only the newest backup is kept:
+// once an install succeeds, older backup folders are deleted.
 //
 //   1. validate the new app (the caller's checks: signature, identity, bundle id, no secrets)
 //   2. copy it to a hidden staging folder next to the target and validate the copy (same cdhash)
@@ -9,6 +10,7 @@
 //   6. move the previous app into the backup folder, renamed so LaunchServices won't offer it
 //   7. move the staged app into place (a rename on the same volume: atomic) and validate it there
 //   8. on any failure after step 6, put the previous app back
+//   9. after success, delete the older backups (this install's folder is the one kept)
 // Every step is recorded in the backup folder's install.json.
 //
 // The OS-facing pieces (validate, describe, copy, quit, ...) are passed in, so this is unit-tested
@@ -130,7 +132,8 @@ async function install({ source, target, backupRoot, id = stamp(), allowDowngrad
       if (installed.cdhash !== next.cdhash) fail(`The installed app differs from the staged one (cdhash ${installed.cdhash} vs ${next.cdhash}).`);
       record("installed", { installed, installedAt: new Date().toISOString() });
       log(`Installed ${installed.version} at ${target}`);
-      return { id, backupDir: p.backupDir, previous: prev, installed, quit: pids };
+      const pruned = pruneBackups(backupRoot, { keep: id, log });
+      return { id, backupDir: p.backupDir, previous: prev, installed, quit: pids, pruned };
     } catch (err) {
       // Put the previous app back; keep the rejected one beside the backup to look at.
       if (fs.existsSync(target)) fs.renameSync(target, path.join(p.backupDir, "rejected.app-backup"));
@@ -148,15 +151,52 @@ async function install({ source, target, backupRoot, id = stamp(), allowDowngrad
   }
 }
 
+/** Names of the install backup folders under `backupRoot`, newest first: real folders (never symlinks) with an install.json. */
+function backupNames(backupRoot) {
+  let names;
+  try {
+    names = fs.readdirSync(backupRoot);
+  } catch {
+    return [];
+  }
+  return names
+    .filter((d) => {
+      try {
+        return fs.lstatSync(path.join(backupRoot, d)).isDirectory() && fs.lstatSync(path.join(backupRoot, d, MANIFEST)).isFile();
+      } catch {
+        return false;
+      }
+    })
+    .sort()
+    .reverse();
+}
+
 /** Every install backup under `backupRoot`, newest first. */
 function backups(backupRoot) {
-  if (!fs.existsSync(backupRoot)) return [];
-  return fs
-    .readdirSync(backupRoot)
-    .filter((d) => fs.existsSync(path.join(backupRoot, d, MANIFEST)))
-    .sort()
-    .reverse()
+  return backupNames(backupRoot)
     .map((d) => ({ dir: path.join(backupRoot, d), hasPrevious: fs.existsSync(path.join(backupRoot, d, PREVIOUS)), ...JSON.parse(fs.readFileSync(path.join(backupRoot, d, MANIFEST), "utf8")) }));
+}
+
+/**
+ * Deletes every install backup under `backupRoot` except `keep` (default: the newest). Only real
+ * folders with an install.json are touched, never symlinks or anything else in the folder. A
+ * folder that can't be deleted is logged and skipped. Returns the ids removed.
+ */
+function pruneBackups(backupRoot, { keep, log = () => {} } = {}) {
+  const ours = backupNames(backupRoot);
+  const kept = keep ?? ours[0];
+  const removed = [];
+  for (const d of ours) {
+    if (d === kept) continue;
+    try {
+      fs.rmSync(path.join(backupRoot, d), { recursive: true, force: true }); // doesn't follow symlinks inside
+      removed.push(d);
+      log(`Removed old backup ${d}`);
+    } catch (err) {
+      log(`Couldn't remove old backup ${d}: ${err.message}`);
+    }
+  }
+  return removed;
 }
 
 /**
@@ -194,4 +234,4 @@ async function rollback({ target, backupRoot, id, ...deps }) {
   }
 }
 
-module.exports = { PREVIOUS, MANIFEST, InstallError, stamp, plan, upgradeProblems, install, backups, rollback };
+module.exports = { PREVIOUS, MANIFEST, InstallError, stamp, plan, upgradeProblems, install, backups, pruneBackups, rollback };

@@ -6,7 +6,8 @@
 //       On a clean, up-to-date main: bump the version, run unit and e2e tests, package with only
 //       allowlisted files, sign with the local release identity, validate the app, smoke-test it
 //       in a throwaway profile,
-//       build the .zip and .dmg, write SHA256SUMS and notes, then commit "Release vX" and tag it
+//       build the macOS .zip and .dmg and the Windows x64 and arm64 .zips (packaged here,
+//       unsigned, checked like the app), write SHA256SUMS and notes, then commit "Release vX" and tag it
 //       locally. Nothing leaves this Mac. --dry-run does the same from any clean branch and
 //       restores the version files, with no commit or tag.
 //   npm run release -- publish <x.y.z> [--confirm <x.y.z>]
@@ -41,6 +42,7 @@ const APP_NAME = "Agent PokePets";
 const BUNDLE_ID = "com.osirispatience.agent-pokepets";
 const APP = path.join(ROOT, `dist/${APP_NAME}-darwin-arm64/${APP_NAME}.app`);
 const REPO = "Rezova-Resumes/agent-pokepets";
+const WIN_ARCHES = ["x64", "arm64"];
 
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE; // set in T3 Code terminals; it breaks Electron and packaging
@@ -111,6 +113,60 @@ function validateApp(version, identity) {
   if (asarPkg.version !== version) fail(`app.asar package.json is ${asarPkg.version}, expected ${version}`);
   checkNoSigningMaterial(APP, "The app");
   return { ...facts, files: packaged.length };
+}
+
+/**
+ * Checks a packaged Windows build: the executable and app.asar are there, it's not a dev build,
+ * and app.asar is exactly the tracked, allowlisted files at `version`, like the macOS app. Windows
+ * builds aren't code-signed yet; the in-app updater trusts them through SHA256SUMS.
+ */
+function validateWinPackage(root, version, what) {
+  const exe = path.join(root, `${APP_NAME}.exe`);
+  if (!fs.existsSync(exe) || fs.statSync(exe).size === 0) fail(`${what} is missing ${APP_NAME}.exe`);
+  const resources = path.join(root, "resources");
+  const stray = fs.readdirSync(resources).filter((f) => f !== "app.asar");
+  if (stray.length) fail(`${what}: resources has unexpected files: ${stray.join(", ")}`);
+  const archive = path.join(resources, "app.asar");
+  const entries = asar.listPackage(archive, { isPack: false });
+  const packaged = entries.filter((f) => asar.statFile(archive, f.slice(1)).files === undefined);
+  const tracked = run("git", ["ls-files"], { capture: true }).split("\n").filter(Boolean).map((f) => `/${f}`);
+  const problems = auditPackage(packaged, tracked);
+  for (const f of packaged) {
+    const data = asar.extractFile(archive, f.slice(1));
+    if (f !== "/package.json" && !data.equals(fs.readFileSync(path.join(ROOT, f)))) problems.push(`${f} differs from the working tree`);
+    const found = secretsIn(data.toString("latin1"));
+    if (found.length) problems.push(`${f} looks like it contains a credential (${found.join(", ")})`);
+  }
+  if (problems.length) fail(`${what} doesn't match what should ship:\n  ${problems.slice(0, 10).join("\n  ")}`);
+  const pkg = JSON.parse(asar.extractFile(archive, "package.json").toString("utf8"));
+  if (pkg.version !== version) fail(`${what}: app.asar package.json is ${pkg.version}, expected ${version}`);
+  checkNoSigningMaterial(root, what);
+  return packaged.length;
+}
+
+/** Builds, zips and rechecks the Windows x64 and arm64 packages. Returns the zip names. */
+function buildWindows(version, out) {
+  const zips = [];
+  for (const arch of WIN_ARCHES) {
+    run("node", ["scripts/package.mjs", "--win", ...(arch === "arm64" ? ["--arm64"] : [])]);
+    const dir = path.join(ROOT, `dist/${APP_NAME}-win32-${arch}`);
+    const files = validateWinPackage(dir, version, `The Windows ${arch} build`);
+    // The name the in-app updater looks for (src/main/update/policy.js assetName).
+    const zip = `Agent-PokePets-${version}-win32-${arch}.zip`;
+    run("ditto", ["-c", "-k", "--norsrc", "--keepParent", dir, path.join(out, zip)]);
+    const check = fs.mkdtempSync(path.join(os.tmpdir(), "pp-unzip-win-"));
+    try {
+      run("ditto", ["-x", "-k", path.join(out, zip), check]);
+      const top = fs.readdirSync(check).filter((f) => !f.startsWith("."));
+      if (top.join(",") !== `${APP_NAME}-win32-${arch}`) fail(`${zip} holds unexpected files: ${top.join(", ")}`);
+      validateWinPackage(path.join(check, top[0]), version, zip);
+    } finally {
+      fs.rmSync(check, { recursive: true, force: true });
+    }
+    console.log(`  ${zip}: ${files} files in app.asar`);
+    zips.push(zip);
+  }
+  return zips;
 }
 
 /** Whether two signed binaries are the same code, ignoring their signatures (the app's copy is re-signed). */
@@ -266,7 +322,9 @@ async function build({ version, out }) {
       fs.rmdirSync(mount); // only once it's an empty folder again; never recursive over a mounted image
     } catch {}
   }
-  return { facts, artifacts: [zip, dmg] };
+  log("Windows builds");
+  const winZips = buildWindows(version, out);
+  return { facts, artifacts: [zip, dmg, ...winZips] };
 }
 
 /** GitHub through the gh CLI. Releases are looked up by listing, which includes drafts, so a re-run finds the draft it made. */

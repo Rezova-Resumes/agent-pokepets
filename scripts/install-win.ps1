@@ -61,6 +61,39 @@ function Assert-VerifiedCopy([string]$Root, [hashtable]$Expected) {
   }
 }
 
+# True if anything under $Root is a symbolic link or junction (Remove-Item could follow it).
+function Test-ContainsReparsePoint([string]$Root) {
+  $pending = New-Object 'System.Collections.Generic.Stack[string]'
+  $pending.Push($Root)
+  while ($pending.Count -gt 0) {
+    foreach ($item in Get-ChildItem -LiteralPath ($pending.Pop()) -Force) {
+      if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $true }
+      if ($item.PSIsContainer) { $pending.Push($item.FullName) }
+    }
+  }
+  return $false
+}
+
+# Keeps only the newest backup. Only our own backup folders (by name) are removed, never links,
+# and a folder that can't be removed is left with a warning; the install has already succeeded.
+function Remove-OldBackups([string]$Root) {
+  if (-not (Test-Path -LiteralPath $Root -PathType Container)) { return }
+  if ((Get-Item -LiteralPath $Root -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+  $old = Get-ChildItem -LiteralPath $Root -Directory -Force |
+    Where-Object { $_.Name -cmatch '^[0-9]{8}T[0-9]{9}Z-[0-9a-f]{8}$' } |
+    Sort-Object Name -Descending | Select-Object -Skip 1
+  foreach ($dir in $old) {
+    try {
+      if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "it's a link" }
+      if (Test-ContainsReparsePoint $dir.FullName) { throw "it contains a link" }
+      Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction Stop
+      Write-Host "Removed old backup $($dir.Name)"
+    } catch {
+      Write-Warning "Kept old backup $($dir.FullName): $($_.Exception.Message)"
+    }
+  }
+}
+
 # Match this installation by full path. Dev builds and other copies may use the same process name.
 function Assert-AppClosed([string]$Exe) {
   $running = Get-Process -Name "Agent PokePets" -ErrorAction SilentlyContinue |
@@ -199,6 +232,7 @@ try {
 
   Write-Host "Installed Agent PokePets to $target"
   Write-Host "Start Menu shortcut: $shortcut"
+  try { Remove-OldBackups $backupRoot } catch { Write-Warning "Couldn't prune old backups: $($_.Exception.Message)" }
 } finally {
   try {
     if ($wakePaused -and [IO.File]::Exists($pausedWake)) {

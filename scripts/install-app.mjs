@@ -11,8 +11,8 @@
 // helper, and no signing material inside. A zip is checked against the SHA256SUMS next to it.
 // Then it quits the running app gracefully (never force-quits), backs up the app's data folder,
 // the hook folder and the agents' hook configs, keeps the previous app, and only then swaps.
-// Backups go to ~/Library/Application Support/Agent PokePets Backups/<id>/ and are never deleted
-// by this script. Remove old ones yourself once you're happy with an update.
+// Backups go to ~/Library/Application Support/Agent PokePets Backups/<id>/. Only the newest is
+// kept: once an install succeeds, older backups are deleted.
 
 import fs from "node:fs";
 import os from "node:os";
