@@ -731,18 +731,21 @@ function setHover(pet, any) {
   setExpanded(pet || (expanded && any));
 }
 
-document.addEventListener("mousemove", (ev) => {
+function hoverAt(point) {
   if (pressing || dragging) return;
-  const t = document.elementFromPoint(ev.clientX, ev.clientY);
+  const t = point && document.elementFromPoint(point.x, point.y);
   // #hit is a fixed box that ignores hover transforms and sprite swaps, so the edge can't flicker.
   const onPet = Boolean(t?.closest("#hit") || t?.closest("#wild"));
   const onTray = Boolean(t?.closest(".card:not(.leave)") || t?.closest("#more"));
   setHover(onPet, onPet || onTray);
-  // (No cursor tracking: the pet stays put while the pointer moves over it.)
-});
-document.addEventListener("mouseleave", () => {
-  if (!pressing && !dragging) setHover(false, false);
-});
+}
+
+if (api.platform === "win32") {
+  api.onPetCursor(hoverAt);
+} else {
+  document.addEventListener("mousemove", (ev) => hoverAt({ x: ev.clientX, y: ev.clientY }));
+  document.addEventListener("mouseleave", () => hoverAt(null));
+}
 
 hit.addEventListener("pointerdown", (ev) => {
   if (ev.button !== 0) return;
@@ -751,10 +754,13 @@ hit.addEventListener("pointerdown", (ev) => {
   body.classList.add("pressed");
   api.petDragStart();
 });
-function release() {
-  if (!pressing) return;
+function clearPress() {
   pressing = false;
   body.classList.remove("pressed");
+}
+function release() {
+  if (!pressing) return;
+  clearPress();
   api.petDragEnd({});
 }
 hit.addEventListener("pointerup", release);
@@ -811,6 +817,7 @@ api.onPetDrag((d) => {
     body.style.setProperty("--tilt", `${Math.max(-5, Math.min(5, d.vx * 0.5)).toFixed(2)}deg`);
   } else if (d.phase === "end" || d.phase === "cancel") {
     const moved = d.phase === "end";
+    if (d.interrupted) clearPress();
     dragging = false;
     body.classList.remove("dragging");
     body.style.setProperty("--tilt", "0deg");
