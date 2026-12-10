@@ -250,10 +250,16 @@ test("stars: babies count from the form a Pokémon joined as, older saves from i
   assert.equal(game.petMaxStars({ speciesId: 133 }, POKEDEX), 2);
 });
 
-test("perks: legendaries unlock at 50 stars, 1 in 16 shinies at 100, a choice of 2 at 200", () => {
-  const legendary = (perks) => game.encounterPool(POKEDEX, game.initialState(), perks).filter((x) => x.p.legendary || x.p.mythical).length;
-  assert.equal(legendary(game.perksFor(49)), 0);
-  assert.ok(legendary(game.perksFor(50)) > 0);
+test("perks: rare species unlock at 50 stars, 1 in 16 shinies at 100, a choice of 2 at 200", () => {
+  const rare = (p) => p.legendary || p.mythical || p.ultraBeast;
+  const rarePool = (stars) => game.encounterPool(POKEDEX, game.initialState(), game.perksFor(stars)).filter(({ p }) => rare(p));
+  assert.equal(rarePool(49).length, 0);
+  const unlocked = rarePool(50);
+  assert.ok(unlocked.some(({ p }) => p.legendary));
+  assert.ok(unlocked.some(({ p }) => p.mythical));
+  assert.deepEqual(unlocked.filter(({ p }) => p.ultraBeast).map(({ p, weight }) => [p.id, weight]),
+    [793, 794, 795, 796, 797, 798, 799, 803, 805, 806].map((id) => [id, 0.7]));
+  assert.equal(POKEDEX[804 - 1].ultraBeast, true); // Naganadel is reached by evolving Poipole.
   assert.equal(game.perksFor(99).shinyOdds, 1 / 20);
   assert.equal(game.perksFor(100).shinyOdds, 1 / 16);
   assert.equal(game.perksFor(199).choices, 1);
@@ -264,7 +270,7 @@ test("perks: legendaries unlock at 50 stars, 1 in 16 shinies at 100, a choice of
   const s = starter(1);
   for (let i = 0; i < 2000; i++) {
     const { species } = game.rollEncounter(s, POKEDEX, Math.random);
-    assert.ok(!species.legendary && !species.mythical, `${species.name} before 50 stars`);
+    assert.ok(!rare(species), `${species.name} before 50 stars`);
   }
   // 49 Pokémon worth 4 each, plus the starter: 197 stars.
   for (let i = 0; i < 49; i++) s.pets.push({ uid: "x" + i, speciesId: 6, xp: game.xpForLevel(36) });
@@ -289,6 +295,28 @@ test("perks: legendaries unlock at 50 stars, 1 in 16 shinies at 100, a choice of
   assert.throws(() => game.chooseEncounter(s, choice.id, choice.options[0].speciesId));
 });
 
+test("Ultra Beasts roll rare encounter levels, capped below their first evolution", () => {
+  const s = game.initialState();
+  const perks = game.perksFor(50);
+  const nihilego = POKEDEX[793 - 1];
+  const poipole = POKEDEX[803 - 1];
+  assert.equal(game.rollEncounter(s, [nihilego], () => 0, perks).level, 40);
+  assert.equal(game.rollEncounter(s, [nihilego], () => 0.99, perks).level, 50);
+  assert.equal(game.rollEncounter(s, [poipole], () => 0.99, perks).level, poipole.evolvesTo[0].level - 1);
+});
+
+test("catching a saved encounter looks up its rarity without changing the save format", () => {
+  for (const [speciesId, rarity] of [[144, "legendary"], [151, "mythical"], [793, "ultra-beast"], [25, undefined]]) {
+    const s = starter(1);
+    const options = [{ speciesId, name: POKEDEX[speciesId - 1].name, level: 12, shiny: true, odds: 20 }];
+    s.pendingEncounters = [{ id: "enc100", milestone: 100, options }];
+    const [caught] = game.chooseEncounter(s, "enc100", speciesId, { pokedex: POKEDEX });
+    assert.equal(caught.rarity, rarity);
+    assert.equal(caught.shiny, true);
+    assert.equal(caught.odds, 20);
+  }
+});
+
 test("catching announces its star only when it unlocks a perk", () => {
   const s = starter(1);
   game.equipped(s).everstone = true; // keep evolution stars out of it
@@ -297,7 +325,7 @@ test("catching announces its star only when it unlocks a perk", () => {
   game.addTokens(s, 200_000_000, ctx());
   const [first, second] = s.pendingEncounters;
   let events = game.chooseEncounter(s, first.id, first.options[0].speciesId, { pokedex: POKEDEX });
-  assert.deepEqual(events[1], { type: "stars", from: 49, to: 50, unlocked: ["Legendary and mythical Pokémon can appear"] });
+  assert.deepEqual(events[1], { type: "stars", from: 49, to: 50, unlocked: ["Legendaries, Mythicals, Ultra Beasts"] });
   events = game.chooseEncounter(s, second.id, second.options[0].speciesId, { pokedex: POKEDEX });
   assert.equal(events.length, 1);
 });
