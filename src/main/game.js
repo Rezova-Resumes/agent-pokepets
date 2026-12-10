@@ -116,7 +116,7 @@ function checkEvolution(state, pet, pokedex, events) {
 const CATCH_STARS = 1;
 const EVO_STARS = [0, 1, 2]; // stars for reaching evolution stage 0 (base), 1, 2
 const PERKS = [
-  { stars: 50, id: "legendary", label: "Legendary and mythical Pokémon can appear" },
+  { stars: 50, id: "legendary", label: "Legendaries, Mythicals, Ultra Beasts" },
   { stars: 100, id: "shiny", label: "Shinies: 1 in 16 instead of 1 in 20" },
   { stars: 200, id: "choice2", label: "Choose 1 of 2 wild Pokémon" },
 ];
@@ -176,13 +176,20 @@ function starsEvent(before, after) {
   return { type: "stars", from: before, to: after, unlocked: unlocked.map((p) => p.label) };
 }
 
+function encounterRarity(species) {
+  if (species?.ultraBeast) return "ultra-beast";
+  if (species?.legendary) return "legendary";
+  if (species?.mythical) return "mythical";
+  return null;
+}
+
 function encounterPool(pokedex, state, perks = perksFor(0)) {
   const caught = new Set(state.dex.caught);
   return pokedex
     .filter((p) => p.pmd !== false) // the desktop pet needs PMD sprites
     .filter((p) => !p.evolvesFrom || byId(pokedex, p.evolvesFrom)?.baby)
     .map((p) => {
-      let weight = p.legendary || p.mythical ? perks.legendaryWeight : 1;
+      let weight = encounterRarity(p) ? perks.legendaryWeight : 1;
       if (!caught.has(p.id)) weight *= 2; // nudge toward filling the Pokédex
       return { p, weight };
     })
@@ -201,7 +208,7 @@ function rollEncounter(state, pokedex, rng, perks = perksFor(0), exclude = new S
       break;
     }
   }
-  const rare = species.legendary || species.mythical;
+  const rare = encounterRarity(species);
   let level = rare ? 40 + Math.floor(rng() * 11) : 5 + Math.floor(rng() * 11);
   const firstEvo = Math.min(...species.evolvesTo.map((e) => e.level), Infinity);
   if (level >= firstEvo) level = Math.max(2, firstEvo - 1);
@@ -271,8 +278,11 @@ function chooseEncounter(state, id, speciesId, { rng = Math.random, pokedex } = 
   if (!o) throw new Error("Not one of the choices");
   const [{ milestone }] = list.splice(i, 1);
   const before = pokedex ? totalStars(state, pokedex) : 0;
-  const events = [catchWild(state, o, milestone, rng)];
+  const caught = catchWild(state, o, milestone, rng);
+  const events = [caught];
   if (pokedex) {
+    const rarity = encounterRarity(byId(pokedex, speciesId));
+    if (rarity) caught.rarity = rarity;
     const stars = starsEvent(before, totalStars(state, pokedex));
     if (stars.unlocked.length) events.push(stars);
   }

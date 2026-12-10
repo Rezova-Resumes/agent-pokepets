@@ -577,22 +577,40 @@ function render(next) {
 
 // ---------- game events ----------
 
+const WILD_REVEAL_MS = 900;
+const WILD_REVEALS = {
+  legendary: { label: "Legendary", variants: ["pillar", "shockwave"] },
+  mythical: { label: "Mythical", variants: ["orbit", "wish"] },
+  "ultra-beast": { label: "Ultra Beast", variants: ["wormhole", "glitch"] },
+};
+
 async function playEncounter(e) {
   const wild = $("wild");
   const ball = $("ball");
-  const still = motion() === "still";
   lastActiveAt = Date.now();
   const wbox = await wildActor.setSpecies(e.speciesId, e.shiny, scaleFor, fallbackUrl(e.speciesId, e.shiny));
+  const still = motion() === "still";
   // Face each other, spaced by the width of those sideways poses.
   const left = root.dataset.side === "left";
   const petRow = left ? 6 : 2;
   const wildRow = left ? 2 : 6;
-  root.style.setProperty("--wild-off", `${Math.round(actor.halfWidth(petRow) + 12 + (wbox ? wildActor.halfWidth(wildRow) : 40))}px`);
+  const wildHalf = wbox ? wildActor.halfWidth(wildRow) : 40;
+  root.style.setProperty("--wild-off", `${Math.round(actor.halfWidth(petRow) + 12 + wildHalf)}px`);
   wildActor.play("Idle", { row: wildRow });
   wildActor.freeze(still);
   actor.play("Idle", { row: petRow, speed: 0.6 });
   const title = e.shiny ? `✨ A shiny ${e.name} appeared!` : `A wild ${e.name} appeared!`;
-  const card = pushEventCard({ title, line: `Lv ${e.level}${e.shiny ? ` · 1 in ${e.odds ?? 20}` : ""}`, action: "party" }, 4200);
+  const reveal = WILD_REVEALS[e.rarity];
+  const line = [`Lv ${e.level}`, reveal?.label, e.shiny && `1 in ${e.odds ?? 20}`].filter(Boolean).join(" · ");
+  const card = pushEventCard({ title, line, action: "party" }, 4200);
+  const animateReveal = reveal && wbox && !still && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (animateReveal) {
+    const { variants } = reveal;
+    wild.dataset.arrival = variants[Math.floor(Math.random() * variants.length)];
+    wild.style.setProperty("--wild-reveal-ms", `${WILD_REVEAL_MS}ms`);
+    wild.style.setProperty("--wild-width", `${wildHalf * 2}px`);
+    wild.style.setProperty("--wild-height", `${wbox.h}px`);
+  }
   wild.classList.remove("hidden", "caught");
   wild.classList.toggle("shiny", Boolean(e.shiny));
   if (e.shiny && !still) {
@@ -600,7 +618,7 @@ async function playEncounter(e) {
     setTimeout(() => $("sparkle").classList.add("hidden"), 2800);
   }
   if (!still) {
-    await sleep(700);
+    await sleep(animateReveal ? WILD_REVEAL_MS : 700);
     if (actor.has("Attack")) {
       actor.play("Attack", { row: petRow, loop: false, restart: true, onDone: () => actor.play("Idle", { row: petRow, speed: 0.6 }) });
       await sleep(Math.min(900, actor.duration("Attack")));
@@ -619,6 +637,7 @@ async function playEncounter(e) {
     await sleep(2500);
     wild.classList.add("hidden");
   }
+  delete wild.dataset.arrival;
   ball.className = "hidden";
   hop();
   removeEventCard(card);

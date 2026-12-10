@@ -6,6 +6,8 @@ import { writeFile, mkdir } from "node:fs/promises";
 const MAX_ID = 1025;
 const PMD = "https://raw.githubusercontent.com/PMDCollab/SpriteCollab/master/sprite";
 const API = "https://pokeapi.co/api/v2";
+// PokéAPI doesn't supply a species flag for Ultra Beasts.
+const ULTRA_BEAST_IDS = new Set([793, 794, 795, 796, 797, 798, 799, 803, 804, 805, 806]);
 
 // Levels used when an evolution isn't triggered by a level in the games.
 const FALLBACK_LEVEL = { friendship: 22, item: 28, trade: 34, other: 30 };
@@ -92,6 +94,7 @@ const pokedex = species.map((s, i) => ({
   evolvesTo: evolvesTo.get(s.id) ?? [],
   legendary: s.is_legendary,
   mythical: s.is_mythical,
+  ...(ULTRA_BEAST_IDS.has(s.id) ? { ultraBeast: true } : {}),
   baby: s.is_baby,
   captureRate: s.capture_rate,
   gen: genNumber(s),

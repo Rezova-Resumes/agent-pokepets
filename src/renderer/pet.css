@@ -618,6 +618,160 @@ body.dragging #shadow {
     filter: brightness(3);
   }
 }
+
+#wild-body {
+  position: relative;
+  transform-origin: 50% calc(var(--wild-height, 0px) * -0.5);
+}
+#wild-effects {
+  display: none;
+  position: absolute;
+  left: 0;
+  bottom: -5px;
+  width: clamp(76px, calc(var(--wild-width) + 16px), 148px);
+  height: clamp(64px, calc(var(--wild-height) + 14px), 184px);
+  translate: -50% 0;
+  pointer-events: none;
+  color: var(--wild-effect-color);
+}
+#wild[data-arrival]:not(.caught) {
+  animation: none;
+}
+#wild[data-arrival] #wild-body {
+  animation: var(--wild-entry) var(--wild-reveal-ms) var(--ease-out) backwards;
+}
+#wild[data-arrival] #wild-effects {
+  display: block;
+  animation: var(--wild-effect) var(--wild-reveal-ms) ease-out both;
+}
+#root:has(#wild[data-arrival]) #tray {
+  z-index: 5;
+}
+
+#wild:is([data-arrival="pillar"], [data-arrival="shockwave"]) {
+  --wild-effect-color: #ffd884;
+  --wild-entry: wild-descend;
+}
+#wild[data-arrival="pillar"] { --wild-effect: wild-pillar; }
+#wild[data-arrival="shockwave"] { --wild-effect: wild-shockwave; }
+#wild[data-arrival="pillar"] #wild-effects::before {
+  content: "";
+  position: absolute;
+  inset: -22px 4px 6px;
+  clip-path: polygon(31% 0, 69% 0, 100% 100%, 0 100%);
+  background: linear-gradient(90deg, transparent, #ffe29b99, transparent);
+}
+#wild:is([data-arrival="pillar"], [data-arrival="shockwave"]) #wild-effects::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 22px;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  box-shadow: 0 0 6px #e98c46, inset 0 0 8px #ffd88499;
+}
+#wild[data-arrival="shockwave"] #wild-effects::after {
+  outline: 1px solid currentColor;
+  outline-offset: 4px;
+}
+@keyframes wild-descend {
+  from { opacity: 0; transform: translateY(-22px); }
+  43% { opacity: 1; transform: translateY(2px); }
+  72%, to { opacity: 1; transform: translateY(0); }
+}
+@keyframes wild-pillar {
+  from { opacity: 0; transform: scaleX(0.14); }
+  32% { opacity: 1; transform: scaleX(1); }
+  to { opacity: 0; transform: scaleX(0.58); }
+}
+@keyframes wild-shockwave {
+  0%, 24% { opacity: 0; transform: scaleX(0.3); }
+  43% { opacity: 1; }
+  to { opacity: 0; transform: scaleX(1.25); }
+}
+
+#wild:is([data-arrival="orbit"], [data-arrival="wish"]) {
+  --wild-effect-color: #f2adff;
+}
+#wild[data-arrival="orbit"] { --wild-entry: wild-emerge; --wild-effect: wild-orbit; }
+#wild[data-arrival="wish"] { --wild-entry: wild-drift; --wild-effect: wild-wish; }
+#wild:is([data-arrival="orbit"], [data-arrival="wish"]) #wild-effects i {
+  position: absolute;
+  left: var(--star-x);
+  top: var(--star-y);
+  width: var(--star-size, 13px);
+  aspect-ratio: 1;
+  clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%);
+  background: currentColor;
+}
+#wild-effects i:nth-child(1) { --star-x: 5%; --star-y: 40%; }
+#wild-effects i:nth-child(2) { --star-x: 23%; --star-y: 7%; --star-size: 9px; }
+#wild-effects i:nth-child(3) { --star-x: 69%; --star-y: 12%; --star-size: 10px; }
+#wild-effects i:nth-child(4) { --star-x: 87%; --star-y: 57%; }
+#wild-effects i:nth-child(5) { --star-x: 34%; --star-y: 80%; --star-size: 8px; }
+@keyframes wild-emerge {
+  0%, 18% { opacity: 0; transform: scale(0.68); }
+  80%, to { opacity: 1; transform: scale(1); }
+}
+@keyframes wild-drift {
+  from { opacity: 0; transform: translate(calc(var(--wild-side, 1) * 27px), -20px); }
+  78%, to { opacity: 1; transform: translate(0, 0); }
+}
+@keyframes wild-orbit {
+  from { opacity: 0; transform: rotate(-75deg) scale(0.5); }
+  43% { opacity: 1; }
+  to { opacity: 0; transform: rotate(36deg) scale(1.16); }
+}
+@keyframes wild-wish {
+  from { opacity: 0; transform: translate(calc(var(--wild-side, 1) * 28px), -30px) rotate(-28deg) scale(0.75); }
+  38% { opacity: 1; }
+  to { opacity: 0; transform: translate(calc(var(--wild-side, 1) * -18px), 12px) rotate(-28deg) scale(1.08); }
+}
+
+#wild:is([data-arrival="wormhole"], [data-arrival="glitch"]) {
+  --wild-effect-color: #88eaff;
+}
+#wild[data-arrival="wormhole"] { --wild-entry: wild-emerge; --wild-effect: wild-wormhole; }
+#wild[data-arrival="glitch"] { --wild-entry: wild-scan; --wild-effect: wild-glitch; }
+#wild[data-arrival="wormhole"] #wild-effects::before,
+#wild[data-arrival="wormhole"] #wild-effects::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  clip-path: polygon(50% 0, 100% 46%, 62% 100%, 0 65%, 50% 0);
+  background: radial-gradient(ellipse, #3d347dd9, #8870e7 64%, currentColor);
+}
+#wild[data-arrival="wormhole"] #wild-effects::after {
+  clip-path: polygon(50% 0, 100% 46%, 62% 100%, 0 65%, 50% 0, 50% 8%, 7% 64%, 60% 92%, 92% 46%, 50% 8%);
+  background: currentColor;
+}
+#wild[data-arrival="glitch"] #wild-effects i {
+  position: absolute;
+  left: var(--star-x);
+  top: var(--star-y);
+  width: 24%;
+  height: 2px;
+  background: currentColor;
+  box-shadow: 7px 4px #c2a3ff;
+}
+@keyframes wild-wormhole {
+  from { opacity: 0; transform: scale(0.05, 0.55); }
+  34% { opacity: 0.92; transform: scale(1); }
+  65% { opacity: 0.8; transform: scale(1.05); }
+  to { opacity: 0; transform: scale(0.06, 0.45); }
+}
+@keyframes wild-scan {
+  from { opacity: 0; transform: translateX(-10px); clip-path: inset(calc(var(--wild-height) * -0.62) -150px calc(var(--wild-height) * 0.38) -150px); }
+  50% { opacity: 0.85; transform: translateX(7px); clip-path: inset(-110px -150px 12px -150px); }
+  82%, to { opacity: 1; transform: translateX(0); clip-path: inset(-250px); }
+}
+@keyframes wild-glitch {
+  from { opacity: 0; transform: translateX(16px); }
+  30% { opacity: 1; transform: translateX(-9px); }
+  57% { opacity: 0.75; transform: translateX(5px); }
+  to { opacity: 0; transform: translateX(0); }
+}
+
 #ball {
   position: absolute;
   width: 18px;
@@ -757,6 +911,7 @@ body[data-motion="still"] .card[data-status="working"] .glyph::before {
 
 #root[data-side="left"] #wild {
   left: calc(50% - var(--wild-off, 100px));
+  --wild-side: -1;
 }
 #root[data-side="left"] #ball {
   left: auto;
