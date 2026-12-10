@@ -2,8 +2,11 @@
 // development files (.env, notes, keys, editor folders, test data) can't ship by accident.
 // Paths are relative to the project root with a leading "/", as electron-packager passes them.
 
-/** Files and folders that ship. Folders end in "/". */
-export const SHIP = ["/package.json", "/src/", "/data/", "/assets/hook.sh", "/assets/hook.ps1", "/assets/icon.ico"];
+/**
+ * Files and folders that ship. Folders end in "/". The in-app updater (src/main/update/) ships with
+ * src/; on Windows it runs scripts/install-win.ps1, the same installer `npm run install-app:win` uses.
+ */
+export const SHIP = ["/package.json", "/src/", "/data/", "/assets/hook.sh", "/assets/hook.ps1", "/assets/icon.ico", "/scripts/install-win.ps1"];
 
 // Never ship these, even inside an allowed folder.
 const DENIED_NAMES = [

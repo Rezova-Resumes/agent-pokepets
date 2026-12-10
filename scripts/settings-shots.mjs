@@ -217,6 +217,25 @@ const STATES = {
   "t3-locked": `s.t3Connection = { status: "locked", error: null, access: null, expiresAt: null, label: null, origin: null };`,
   "t3-keychain-unavailable": `s.t3Connection = { status: "unavailable", readIssue: "unavailable", error: "macOS didn't let Agent PokePets use its Keychain key, so your T3 Code sign-in stays locked. Try again and choose Allow when macOS asks.", access: null, expiresAt: null, label: null, origin: null };`,
   "t3-keychain-unreadable": `s.t3Connection = { status: "unavailable", readIssue: "unreadable", error: "Your T3 Code sign-in couldn't be decrypted with this Mac's Keychain. Connect again to sign in fresh.", access: null, expiresAt: null, label: null, origin: null };`,
+  // In-app updates, as the installed app shows them (with Advanced open for the update toggles).
+  ...Object.fromEntries(
+    Object.entries({
+      "up-to-date": `{ status: "idle", checkedAt: Date.now() - 3 * 36e5 }`,
+      downloading: `{ status: "downloading", version: "0.3.0", progress: 0.42 }`,
+      ready: `{ status: "ready", version: "0.3.0" }`,
+      "ready-waiting": `{ status: "ready", version: "0.3.0", restartPending: true, waitingFor: ["your agents are idle", "Quick Chat closes"] }`,
+      "by-hand": `{ status: "error", version: "0.3.0", manual: true, error: "0.3.0 is signed differently from the app you have. Install this update by hand." }`,
+      "check-failed": `{ status: "idle", checkError: "Couldn't reach GitHub", manualCheck: true }`,
+    }).map(([name, u]) => [
+      `update-${name}`,
+      `s.dev = false;
+    s.profile = { ...s.profile, dev: false, kind: "installed", manageHooks: true, manageLoginItem: true };
+    s.health.hooks = { claude: { installed: true }, codex: { installed: true }, antigravity: { installed: false } };
+    s.update = { enabled: true, reason: null, current: "0.2.0", version: null, progress: 0, error: null, manual: false, lastError: null, checkedAt: null, checkError: null, manualCheck: false, restartPending: false, waitingFor: [], test: false, ...${u} };
+    const adv = document.querySelector("#tab-settings details.advanced");
+    if (adv) adv.open = true;`,
+    ]),
+  ),
 };
 await panel.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
 await panel.eval(`document.documentElement.style.background = ${JSON.stringify(BACKDROP.light)}; true`);

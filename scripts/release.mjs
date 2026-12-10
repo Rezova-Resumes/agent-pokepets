@@ -11,7 +11,7 @@
 //       restores the version files, with no commit or tag.
 //   npm run release -- publish <x.y.z> [--confirm <x.y.z>]
 //       Asks you to type the version (or takes --confirm), then pushes the release commit and
-//       tag in one atomic push, creates a draft GitHub release on the private repo, uploads the
+//       tag in one atomic push, creates a draft GitHub release on the public repo, uploads the
 //       files, downloads them to compare checksums, and only then publishes it (a prerelease
 //       for betas). Re-run it after any failure; it picks up where it stopped.
 //   npm run release -- abort <x.y.z>
@@ -271,11 +271,12 @@ async function build({ version, out }) {
 
 /** GitHub through the gh CLI. Releases are looked up by listing, which includes drafts, so a re-run finds the draft it made. */
 const github = {
-  name: `${REPO} (private)`,
+  name: REPO,
   async requireAccess() {
     run("gh", ["auth", "status"], { capture: true });
+    // The app's updater reads releases without signing in, so they must be on the public repo.
     const vis = run("gh", ["repo", "view", REPO, "--json", "visibility", "-q", ".visibility"], { capture: true });
-    if (vis !== "PRIVATE") fail(`${REPO} is ${vis}, not private. Releases are only published to a private repo.`);
+    if (vis !== "PUBLIC") fail(`${REPO} is ${vis}, not public. In-app updates read releases without signing in, so releases go to the public repo.`);
   },
   async findRelease(tag) {
     const jq = `.[] | select(.tag_name == ${JSON.stringify(tag)}) | {id, tag: .tag_name, draft, url: .html_url, assets: [.assets[] | {id, name, size, state}]}`;

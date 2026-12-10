@@ -150,11 +150,11 @@ test("publish needs the typed confirmation and does nothing without it", async (
   assert.equal(s.github.releases.length, 0);
 });
 
-test("publish refuses a repository that isn't private", async () => {
+test("publish refuses a repository that isn't public (the updater reads releases without signing in)", async () => {
   const s = await setup();
   await s.core.prepare(s.ctx, "patch");
-  s.github.visibility = "PUBLIC";
-  await assert.rejects(s.core.publish(s.ctx, "0.1.1"), /not private/);
+  s.github.visibility = "PRIVATE";
+  await assert.rejects(s.core.publish(s.ctx, "0.1.1"), /not public/);
   assert.ok(!remoteHas(s, "refs/tags/v0.1.1"));
 });
 
