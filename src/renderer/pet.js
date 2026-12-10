@@ -542,7 +542,10 @@ function detectTransitions() {
     if (s.status === "ready" && prev && prev !== "ready") {
       lastActiveAt = Date.now();
       playOnce(pick("Pose", "Hop"));
-    } else if (s.status === "waiting" && prev !== "waiting") hop();
+    } else if (s.status === "waiting" && prev !== "waiting") {
+      hop();
+      cry("needs-you");
+    }
     else if (s.status === "error" && prev && prev !== "error") {
       lastActiveAt = Date.now();
       playOnce(pick("Pain", "Hurt"));
@@ -564,6 +567,38 @@ function applyLayout(l) {
   if (flipped) skipFlip = true;
 }
 
+// ---------- sounds ----------
+
+const CRY_GAP_MS = 4000; // several agents needing you at once is one cry, not a chorus
+let lastCryAt = 0;
+
+/** Plays a Pokémon's cry if Sounds allows this kind ("needs-you" or "game"). */
+async function cry(kind, speciesId = equippedPet()?.formId) {
+  const mode = state?.settings.sounds ?? "off";
+  if (!speciesId || state?.quiet || mode === "off" || (kind === "game" && mode !== "all")) return;
+  const now = Date.now();
+  if (now - lastCryAt < CRY_GAP_MS) return;
+  lastCryAt = now;
+  const url = await api.cry(speciesId).catch(() => null);
+  if (!url) return;
+  const audio = new Audio(url);
+  audio.volume = Math.min(1, Math.max(0, state.settings.soundVolume ?? 0.6));
+  audio.play().catch(() => {});
+}
+
+// ---------- encounter hint ----------
+
+// Grass rustles beside the pet in the last stretch before a wild Pokémon: the last 1M tokens,
+// or the last tenth of a short custom interval.
+function renderRustle() {
+  const g = state.game;
+  const near = Math.min(1_000_000, g.encounterEvery * 0.1);
+  const show = !g.needsStarter && Boolean(equippedPet()) && !g.pendingEncounters.length && g.tokensToEncounter > 0 && g.tokensToEncounter <= near && !busy;
+  const el = $("rustle");
+  el.classList.toggle("hidden", !show);
+  if (show) el.title = `A wild Pokémon is close: ${PP.fmtTokens(g.tokensToEncounter)} tokens`;
+}
+
 function render(next) {
   state = next;
   body.dataset.size = state.settings.petSize;
@@ -573,6 +608,7 @@ function render(next) {
   detectTransitions();
   renderSprite();
   renderCards();
+  renderRustle();
 }
 
 // ---------- game events ----------
@@ -594,6 +630,7 @@ async function playEncounter(e) {
   const title = e.shiny ? `✨ A shiny ${e.name} appeared!` : `A wild ${e.name} appeared!`;
   const card = pushEventCard({ title, line: `Lv ${e.level}${e.shiny ? ` · 1 in ${e.odds ?? 20}` : ""}`, action: "party" }, 4200);
   wild.classList.remove("hidden", "caught");
+  cry("game", e.speciesId);
   wild.classList.toggle("shiny", Boolean(e.shiny));
   if (e.shiny && !still) {
     $("sparkle").classList.remove("hidden");
@@ -640,6 +677,7 @@ async function playEvolution(e) {
   const pet = state.game.pets.find((p) => p.uid === e.uid);
   await loadPetSprite(e.toId, pet?.shiny);
   bounce.classList.remove("evolving");
+  cry("game", e.toId);
   if (!still) {
     bounce.classList.add("reveal");
     await sleep(700);
@@ -651,14 +689,20 @@ async function playEvolution(e) {
   await sleep(800);
 }
 
-function playLevelUp(e) {
+function showFloat(text, kind = "level") {
   const f = $("float");
-  f.textContent = `Lv ${e.to}!`;
+  f.textContent = text;
+  f.dataset.kind = kind;
   f.classList.remove("hidden");
   f.style.animation = "none";
   void f.offsetWidth;
   f.style.animation = "";
-  setTimeout(() => f.classList.add("hidden"), 1800);
+  clearTimeout(showFloat.timer);
+  showFloat.timer = setTimeout(() => f.classList.add("hidden"), 1800);
+}
+
+function playLevelUp(e) {
+  showFloat(`Lv ${e.to}!`, "level");
   hop();
 }
 
@@ -679,8 +723,12 @@ async function drain() {
         }
       } else if (e.type === "evolved") await playEvolution(e);
       else if (e.type === "level-up") playLevelUp(e);
-      else if (e.type === "encounter-ready") {
+      else if (e.type === "bonus-xp") {
+        // A level-up right behind it gets the float instead.
+        if (!queue.some((q) => q.type === "level-up")) showFloat(e.streakBonus && e.streak > 1 ? `+XP · 🔥 ${e.streak}` : "+XP", "xp");
+      } else if (e.type === "encounter-ready") {
         hop();
+        cry("game");
       } else if (e.type === "stars") {
         const unlocked = e.unlocked.length ? `Unlocked: ${e.unlocked.join(", ")}` : `${e.to - e.from === 1 ? "A new star" : `${e.to - e.from} new stars`} for evolving your Pokémon`;
         pushEventCard({ title: `★ ${e.to} Trainer stars`, line: unlocked, action: "party" }, e.unlocked.length ? 12000 : 6000);

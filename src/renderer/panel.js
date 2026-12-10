@@ -454,7 +454,15 @@ function renderPartySummary(p, equippedUid) {
 }
 
 function renderPartyProgress(g) {
-  $("party-dex").textContent = `Pokédex ${g.dexCaught} / ${g.dexTotal} · ${fmtTokens(g.lifetimeTokens)} tokens since you started · Only the pet on your desktop earns XP`;
+  const dexKey = `${g.dexCaught}/${g.dexTotal}/${g.lifetimeTokens}`;
+  const line = $("party-dex");
+  if (line.dataset.key !== dexKey) {
+    line.dataset.key = dexKey;
+    line.replaceChildren(
+      el("button", { type: "button", class: "link", id: "open-pokedex", onclick: () => Sheets.show("pokedex") }, `Pokédex ${g.dexCaught} / ${g.dexTotal} ›`),
+      ` · ${fmtTokens(g.lifetimeTokens)} tokens since you started · Only the pet on your desktop earns XP`,
+    );
+  }
   const key = JSON.stringify([g.stars, g.perks.list]);
   if (key === partyPerksKey) return;
   partyPerksKey = key;
@@ -506,6 +514,15 @@ function renderParty() {
 function updatePartyResults() {
   renderParty();
   $("party-collection").scrollTop = 0;
+}
+
+/** From the Pokédex: show this Pokémon in Party, clearing anything that would hide it. */
+function showInParty(uid) {
+  selectedUid = uid;
+  favoritesOnly = false;
+  partyQuery.value = "";
+  setTab("party");
+  partyButton(uid, "select")?.scrollIntoView({ block: "nearest" });
 }
 
 const partyQuery = $("party-query");
@@ -592,6 +609,27 @@ function field(label, hint, control, attrs) {
 }
 
 const warn = (text, attrs) => el("small", { class: "warn", ...attrs }, text);
+
+function volumeSlider(value, onchange) {
+  const input = el("input", { type: "range", class: "volume", min: "0", max: "100", step: "5", value: String(Math.round(value * 100)), "aria-label": "Volume", "data-key": "Volume" });
+  // Saved on release, so dragging doesn't play a cry at every step.
+  input.addEventListener("change", () => {
+    onchange(Number(input.value) / 100);
+    input.blur();
+  });
+  return input;
+}
+
+/** Plays the desktop pet's cry so you hear what Sounds will sound like. */
+async function previewCry(volume = state.settings.soundVolume ?? 0.6) {
+  const pet = equippedPet();
+  if (!pet || state.quiet) return;
+  const url = await api.cry(pet.formId).catch(() => null);
+  if (!url) return;
+  const audio = new Audio(url);
+  audio.volume = Math.min(1, Math.max(0, volume));
+  audio.play().catch(() => {});
+}
 
 // ---------- shortcuts ----------
 
@@ -917,6 +955,18 @@ function renderSettings() {
     ),
     // Only the Always mode limits how many cards show before hovering.
     s.tray === "always" ? field("Cards shown", "Before you hover", numberField("Cards shown", s.trayMax, { min: 1, max: 6, step: 1, onchange: (v) => set({ trayMax: v }) })) : null,
+    field(
+      "Sounds",
+      { "needs-you": "When an agent needs you", all: "Also catches and evolutions" }[s.sounds] ?? null,
+      seg("Sounds", s.sounds ?? "off", [["off", "Off"], ["needs-you", "Needs you", { title: "Its cry when an agent needs your input" }], ["all", "All", { title: "Also catches and evolutions" }]], (v) => {
+        set({ sounds: v });
+        if (v !== "off") previewCry();
+      }),
+    ),
+    s.sounds && s.sounds !== "off" ? field("Volume", null, volumeSlider(s.soundVolume ?? 0.6, (v) => {
+      set({ soundVolume: v });
+      previewCry(v);
+    })) : null,
   ];
 
   // Only for a problem with this provider's own hook; the Hooks row covers "none installed".
@@ -1028,14 +1078,29 @@ function renderStarter() {
 
 // ---------- footer, tabs ----------
 
+// Today's glance: streak, finished runs and tokens. The per-agent split is in the tooltip and
+// the Trainer card, which a click opens.
 function renderFooter() {
   const today = state.usage.today;
   const total = Object.values(today).reduce((a, b) => a + b, 0);
   const parts = Object.entries(today)
     .sort((a, b) => b[1] - a[1])
     .map(([p, n]) => `${agentInfo(p).label} ${fmtTokens(n)}`);
+  const b = state.game.bonus;
+  const glance = [
+    b.streak >= 2 ? `🔥 ${b.streak}` : null,
+    b.runsToday ? `${b.runsToday}/${b.runsPerDay} runs` : null,
+    `Today ${fmtTokens(total)} tokens`,
+  ].filter(Boolean);
+  const runPercent = Math.round(b.runsToday * b.runPercent * 10) / 10;
+  const tip = [
+    b.streakToday ? `Streak day ${b.streak}: +${b.streakPercent}% of a level` : b.streak ? `Finish a run today to keep your ${b.streak}-day streak (+${b.nextStreakPercent}%)` : "Finish a run to start a streak",
+    `${b.runsToday} finished ${b.runsToday === 1 ? "run" : "runs"} today${runPercent ? `: +${runPercent}% of a level` : ""} (bonus for up to ${b.runsPerDay})`,
+    parts.length ? parts.join(" · ") : null,
+    "Click for your Trainer card",
+  ].filter(Boolean).join("\n");
   $("footer").replaceChildren(
-    el("span", {}, `Today ${fmtTokens(total)} tokens${parts.length ? ` · ${parts.join(" · ")}` : ""}`),
+    el("button", { type: "button", class: "footer-today", title: tip, "aria-label": `${glance.join(", ")}. Open Trainer card`, onclick: () => Sheets.show("trainer") }, glance.join(" · ")),
     el("span", { title: "Reading T3 Code's thread list" }, state.health.t3 ? "T3 ●" : "T3 ○"),
   );
 }
@@ -1065,10 +1130,16 @@ function render(next) {
   if (tab === "settings") renderSettings();
   renderFooter();
   renderStarter();
+  Sheets.render(state);
 }
 
 document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
-document.addEventListener("keydown", (e) => e.key === "Escape" && !recording && api.hidePanel());
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || recording) return;
+  if (Sheets.close()) return;
+  api.hidePanel();
+});
+$("avatar").addEventListener("click", () => state && !state.game.needsStarter && Sheets.show("trainer"));
 const cancelRecording = () => {
   if (!recording) return;
   stopRecording();
@@ -1077,7 +1148,12 @@ const cancelRecording = () => {
 window.addEventListener("blur", cancelRecording);
 window.addEventListener("pagehide", cancelRecording);
 document.addEventListener("visibilitychange", () => document.hidden && cancelRecording());
-api.onPanelTab((t) => setTab(t));
+api.onPanelTab((t) => {
+  Sheets.close();
+  setTab(t);
+});
+// A sheet is a detour: the panel opens on the tabs again next time.
+document.addEventListener("visibilitychange", () => document.hidden && Sheets.close());
 api.onGameEvent((e) => {
   if (e.type === "evolution-choice") bannerDismissed.delete(e.uid);
 });
