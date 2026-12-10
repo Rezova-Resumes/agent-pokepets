@@ -643,17 +643,21 @@ function createPet() {
     show: false,
     webPreferences: webPrefs(),
   });
+  const win = petWin;
+  const resetPetInput = () => {
+    abortDrag();
+    if (IS_WIN) win.setIgnoreMouseEvents(true);
+  };
   applyPetSpaces();
-  petWin.setIgnoreMouseEvents(true, { forward: true });
+  petWin.setIgnoreMouseEvents(true, { forward: !IS_WIN && !HEADLESS });
   if (HEADLESS) petWin.setOpacity(0);
   petWin.loadFile(path.join(RENDERER, "pet.html"));
   petWin.webContents.on("did-finish-load", () => petWin?.webContents.send("pet-layout", petLayout));
-  petWin.webContents.on("did-start-loading", abortDrag);
-  petWin.webContents.on("render-process-gone", abortDrag);
+  petWin.webContents.on("did-start-loading", resetPetInput);
+  petWin.webContents.on("render-process-gone", resetPetInput);
   // A crashed pet would leave an empty window until the app restarts, so it reloads, a few
   // times at most. After that the window is closed, so opening the app again, Show pet or the
   // next unlock or wake makes a fresh one.
-  const win = petWin;
   reloadAfterCrash(win, {
     isCurrent: () => petWin === win && !quitting,
     onGiveUp: () => {
@@ -664,11 +668,12 @@ function createPet() {
   // Shown once it has painted, with fallbacks for when that event never comes (screen locked
   // or display asleep at launch). Never shows a pet you hid.
   watchPetWindow(petWin, { wanted: () => Boolean(settingsStore?.data.petVisible), log: (msg) => console.error("[pet]", msg) });
-  petWin.on("hide", abortDrag);
+  petWin.on("hide", resetPetInput);
   petWin.on("closed", () => {
     if (petWin === win) petWin = null; // not a replacement made since
     abortDrag();
   });
+  if (IS_WIN) watchPetCursor(win);
 }
 
 // Keeps the pet on every Space, and over full-screen apps unless turned off.
@@ -1124,11 +1129,14 @@ function registerIpc() {
   });
 
   // Pet window pointer handling: click-through except over the pet and bubble.
-  ipcMain.on("pet-hover", (_e, over) => petWin?.setIgnoreMouseEvents(!over, { forward: true }));
-  ipcMain.on("pet-drag-start", () => {
-    if (!petWin || drag) return;
+  ipcMain.on("pet-hover", (e, over) => {
+    if (HEADLESS || drag || !petWin?.isVisible() || e.sender !== petWin.webContents) return;
+    petWin.setIgnoreMouseEvents(!over, { forward: !IS_WIN });
+  });
+  ipcMain.on("pet-drag-start", (e) => {
+    if (!petWin?.isVisible() || e.sender !== petWin.webContents || drag) return;
     const c = cursorPoint();
-    petWin.setIgnoreMouseEvents(false);
+    if (!HEADLESS) petWin.setIgnoreMouseEvents(false);
     const [wx, wy] = petWin.getPosition();
     drag = { cx: c.x, cy: c.y, wx, wy, anchor: { ...petLayout.anchor }, dx: 0, dy: 0, moved: false, last: c, lastAt: Date.now(), vx: 0, vy: 0 };
     drag.timer = setInterval(dragTick, 16);
@@ -1137,8 +1145,45 @@ function registerIpc() {
   ipcMain.on("pet-layout-ready", () => pendingSwap && finishSwap(pendingSwap));
 }
 
-let debugCursor = null; // POKEPETS_DEBUG only: lets tests drive a drag without real mouse input
+let debugCursor = null; // POKEPETS_DEBUG only: lets tests drive pointer interactions without real mouse input
 const cursorPoint = () => debugCursor ?? screen.getCursorScreenPoint();
+
+// On Windows, forwarded mouse moves depend on a low-level hook that the OS can silently remove.
+// Sample the cursor directly so the renderer can hit-test even while the window is click-through.
+function watchPetCursor(win) {
+  const contents = win.webContents;
+  let timer = null;
+  let inside = false;
+  const stop = () => {
+    clearInterval(timer);
+    timer = null;
+    inside = false;
+  };
+  win.on("show", () => {
+    if (timer) return;
+    timer = setInterval(() => {
+      if (drag || contents.isLoadingMainFrame() || contents.isCrashed()) return;
+      const cursor = HEADLESS ? debugCursor : cursorPoint();
+      if (cursor) {
+        const bounds = win.getContentBounds();
+        const x = cursor.x - bounds.x;
+        const y = cursor.y - bounds.y;
+        if (x >= 0 && y >= 0 && x < bounds.width && y < bounds.height) {
+          inside = true;
+          contents.send("pet-cursor", { x, y });
+          return;
+        }
+      }
+      if (inside) contents.send("pet-cursor", null);
+      inside = false;
+    }, 32);
+  });
+  win.on("hide", () => {
+    stop();
+    if (!contents.isLoadingMainFrame() && !contents.isCrashed()) contents.send("pet-cursor", null);
+  });
+  win.once("closed", stop);
+}
 
 function dragTick() {
   if (!drag || !petWin) return;
@@ -1195,7 +1240,7 @@ function endDrag(what) {
     // You moved the pet: that's its new saved spot, also after Quick Chat closes.
     settingsStore.data.petAnchor = layout.anchor;
     settingsStore.saveSoon();
-    petWin.webContents.send("pet-drag", { phase: "end" });
+    petWin.webContents.send("pet-drag", { phase: "end", interrupted: what?.interrupted });
     if (quickChatLayout) {
       quickChatLayout = planQuickChatLayout(composer.height, { from: layout.anchor });
       swapPetLayout(currentPetLayout());
@@ -1214,10 +1259,10 @@ function endDrag(what) {
  */
 function abortDrag() {
   if (!drag) return;
-  if (drag.moved) return endDrag();
+  if (drag.moved) return endDrag({ interrupted: true });
   clearInterval(drag.timer);
   drag = null;
-  petWin?.webContents.send("pet-drag", { phase: "cancel" });
+  petWin?.webContents.send("pet-drag", { phase: "cancel", interrupted: true });
 }
 
 function applySettings(patch) {

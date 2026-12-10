@@ -54,6 +54,7 @@ contextBridge.exposeInMainWorld("pokepets", {
   onState: (fn) => ipcRenderer.on("state", (_e, v) => fn(v)),
   onGameEvent: (fn) => ipcRenderer.on("game-event", (_e, v) => fn(v)),
   onPanelTab: (fn) => ipcRenderer.on("panel-tab", (_e, v) => fn(v)),
+  onPetCursor: (fn) => ipcRenderer.on("pet-cursor", (_e, v) => fn(v)),
   onPetLayout: (fn) => ipcRenderer.on("pet-layout", (_e, v) => fn(v)),
   onPetLayoutShown: (fn) => ipcRenderer.on("pet-layout-shown", () => fn()),
   petLayoutReady: () => ipcRenderer.send("pet-layout-ready"),
