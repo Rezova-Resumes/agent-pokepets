@@ -409,6 +409,9 @@ class UsageTracker extends EventEmitter {
     const day = localDay(record.timestampMs);
     const bucket = (t.byDay[day] ??= {});
     bucket[record.provider] = (bucket[record.provider] ?? 0) + tokens;
+    // Tokens per local hour, for the Trainer card's busiest hours.
+    const hours = ((t.byHour ??= {})[day] ??= new Array(24).fill(0));
+    hours[new Date(record.timestampMs).getHours()] += tokens;
     credited.push({
       provider: record.provider,
       sessionId: record.sessionId,
@@ -426,6 +429,10 @@ class UsageTracker extends EventEmitter {
     const days = Object.keys(draft.totals.byDay).sort();
     for (const day of days.slice(0, Math.max(0, days.length - DAY_RETENTION))) {
       delete draft.totals.byDay[day];
+    }
+    const hourDays = Object.keys(draft.totals.byHour ?? {}).sort();
+    for (const day of hourDays.slice(0, Math.max(0, hourDays.length - DAY_RETENTION))) {
+      delete draft.totals.byHour[day];
     }
   }
 

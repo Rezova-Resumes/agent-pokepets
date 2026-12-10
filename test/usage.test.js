@@ -9,7 +9,7 @@ const { parseClaudeLine } = require("../src/main/usage/claude");
 const { parseCodexLine, initialState } = require("../src/main/usage/codex");
 const { parseAntigravityLine, sessionIdFromPath } = require("../src/main/usage/antigravity");
 const { parseKiroLine, initialKiroState, contextWindowForModel } = require("../src/main/usage/kiro");
-const { UsageTracker } = require("../src/main/usage/tracker");
+const { UsageTracker, localDay } = require("../src/main/usage/tracker");
 const { saveGameCredit } = require("../src/main/usage/credit");
 const { JsonStore } = require("../src/main/store");
 const game = require("../src/main/game");
@@ -139,6 +139,12 @@ test("tracker: starts fresh, dedupes Claude content blocks, and resumes by offse
   fs.writeFileSync(file, [claudeLine(installedAt - 5000, "old", usage), claudeLine(installedAt + 10, "a", usage), claudeLine(installedAt + 10, "a", usage)].join("\n") + "\n");
   await tracker.scan();
   assert.equal(store.data.totals.lifetime, 115);
+  // Tokens also land in the local hour they were used, for the Trainer card.
+  const when = new Date(installedAt + 10);
+  const hours = store.data.totals.byHour[localDay(installedAt + 10)];
+  assert.equal(hours.length, 24);
+  assert.equal(hours[when.getHours()], 115);
+  assert.equal(hours.reduce((a, b) => a + b, 0), 115);
 
   // A partial line is held until it is complete.
   fs.appendFileSync(file, claudeLine(installedAt + 20, "b", usage).slice(0, 30));

@@ -16,6 +16,8 @@ const { WaitingNotices } = require("./waiting-notices");
 const { openSessionDestination, activateT3 } = require("./session-destination");
 const game = require("./game");
 const { SpriteCache } = require("./sprites");
+const { CryCache } = require("./cries");
+const bonus = require("./bonus");
 const hooksInstall = require("./hooks-install");
 const { trayImage } = require("./icons");
 const shortcuts = require("./shortcuts");
@@ -128,6 +130,8 @@ const DEFAULT_SETTINGS = {
   encounterEvery: 100_000_000,
   tokensPerXp: 25_000,
   notifications: "off", // "off" | "needs-you" | "all"
+  sounds: "off", // the pet's cry: "off" | "needs-you" | "all" (also catches and evolutions)
+  soundVolume: 0.6,
   launchAtLogin: false,
   wakeWithAgents: true,
   petVisible: true,
@@ -146,7 +150,7 @@ const TRAY_SPACE = 360; // room for the expanded stack: 6 cards plus the "View a
 const PET_PAD = 8;
 
 let settingsStore, gameStore, usageStore, uiStore;
-let tracker, t3, hooks, codexRead, frontApp, t3Read, sprites, shortcutManager, t3Connection, quickChat, composer, appshots;
+let tracker, t3, hooks, codexRead, frontApp, t3Read, sprites, cries, shortcutManager, t3Connection, quickChat, composer, appshots;
 // Counts Quick Chat closings, so an Appshot that finishes after its Quick Chat closed is dropped.
 let composerSession = 0;
 // Threads just started or messaged from Quick Chat, shown as a working card until T3's own
@@ -165,6 +169,7 @@ app.on("before-quit", () => {
   quitting = true;
 });
 let lastStatuses = new Map();
+const activity = new bonus.ActivityTracker(); // finished runs and reply times
 const waitingNotices = new WaitingNotices();
 let broadcastTimer = null;
 let drag = null;
@@ -263,12 +268,17 @@ function view() {
       pendingEncounters: g.pendingEncounters ?? [],
       dexCaught: g.dex.caught.length,
       dexTotal: POKEDEX.length,
+      caught: g.dex.caught,
+      bonus: bonus.bonusView(g),
+      journey: journey(g),
     },
     usage: {
       today: tracker.today(),
       lifetime: tracker.totals.lifetime,
       byProvider: tracker.totals.byProvider,
       since: usageStore.data.installedAt,
+      byDay: usageStore.data.totals?.byDay ?? {},
+      byHour: usageStore.data.totals?.byHour ?? {},
     },
     health: {
       t3: t3.available,
@@ -277,6 +287,7 @@ function view() {
     },
     debug: DEBUG,
     dev: DEV,
+    quiet: HEADLESS, // no sounds from invisible test windows
     profile: publicProfile(PROFILE),
     t3Connection: t3Connection?.view() ?? { status: "signed-out" },
     shortcuts: shortcutManager?.view() ?? [],
@@ -284,6 +295,22 @@ function view() {
     appshots: appshots?.view() ?? null,
     layout: petLayout,
   };
+}
+
+/** Newest first: the starter, catches and evolutions, for the Trainer card. */
+function journey(g) {
+  const items = (g.log ?? [])
+    .filter((e) => e.type === "caught" || e.type === "evolved")
+    .map((e) => (e.type === "caught"
+      ? { type: "caught", speciesId: e.speciesId, name: speciesName(e.speciesId), at: e.at }
+      : { type: "evolved", speciesId: e.toId, name: speciesName(e.toId), fromName: speciesName(e.fromId), at: e.at }));
+  for (const p of g.pets) {
+    if (p.origin !== "starter") continue;
+    // Saves from before caughtAsId: starters always begin as the base form.
+    const id = p.caughtAsId ?? game.formsOf(p.speciesId, POKEDEX)[0];
+    items.push({ type: "starter", speciesId: id, name: speciesName(id), at: p.caughtAt });
+  }
+  return items.filter((e) => e.at).sort((a, b) => b.at - a.at).slice(0, 30);
 }
 
 function safeHookStatus() {
@@ -364,8 +391,18 @@ function refreshSessions() {
   waitingNotices.sync(sessions);
   const finished = sessions.some((s) => s.status === "ready" && lastStatuses.has(s.id) && lastStatuses.get(s.id) !== "ready");
   if (finished) sendEvent({ type: "session-finished" });
+  trackRunsAndReplies(sessions);
   lastStatuses = next;
   broadcast();
+}
+
+/** Bonus XP for runs that finish, and how long you took to answer agents that needed you. */
+function trackRunsAndReplies(list) {
+  const { events, changed } = activity.update(gameStore.data, list, lastStatuses, { pokedex: POKEDEX });
+  if (!changed) return;
+  if (events.some((e) => e.type === "level-up" || e.type === "evolved")) gameStore.save();
+  else gameStore.saveSoon();
+  if (events.length) handleGameEvents(events);
 }
 
 function notify(title, body, onClick) {
@@ -902,6 +939,10 @@ function registerIpc() {
     if (!Number.isInteger(id) || id < 1 || id > POKEDEX.length) throw new Error("bad id");
     return sprites.get(id, opts ?? {});
   });
+  handle("cry", (id) => {
+    if (!Number.isInteger(id) || id < 1 || id > POKEDEX.length) throw new Error("bad id");
+    return cries.get(id);
+  });
   handle("pmd-anim", (id, anim, opts) => {
     if (!Number.isInteger(id) || id < 1 || id > POKEDEX.length) throw new Error("bad id");
     return sprites.getAnim(id, String(anim), { shiny: Boolean(opts?.shiny) });
@@ -1281,6 +1322,8 @@ function applySettings(patch) {
   if (!["always", "hover", "off"].includes(next.tray)) next.tray = "always";
   next.trayMax = clamp(Math.round(Number(next.trayMax) || 3), 1, 6);
   next.notifications = normalizeNotifications(next.notifications);
+  if (!["off", "needs-you", "all"].includes(next.sounds)) next.sounds = "off";
+  next.soundVolume = clamp(Number.isFinite(Number(next.soundVolume)) ? Number(next.soundVolume) : 0.6, 0, 1);
   next.showOverFullScreen = next.showOverFullScreen !== false;
   next.menuBarCounts = next.menuBarCounts !== false;
 
@@ -1440,6 +1483,7 @@ app.whenReady().then(async () => {
   uiStore.data.reviewed ??= {};
   pruneReviewed();
   sprites = new SpriteCache(path.join(dir, "sprites"));
+  cries = new CryCache(path.join(dir, "cries"));
 
   const { token, port } = hooksInstall.ensureAppDir({ dir: PROFILE.appDir, port: PROFILE.port, writeScript: PROFILE.writeHookScript });
   ensureWindowsStartMenuShortcut();
