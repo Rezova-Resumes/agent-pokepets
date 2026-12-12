@@ -321,6 +321,70 @@ await check("the collapsed tray shows the waiting card and flags hidden attentio
   }
 });
 
+await check("subagent progress survives grouping, flags exceptions and clears on the same parent card", async () => {
+  const pet = new Renderer(await devtoolsPort());
+  await pet.connect("pet");
+  try {
+    const result = await pet.eval(`(async () => {
+      const base = await window.pokepets.state();
+      const wasExpanded = expanded;
+      const now = Date.now();
+      const parent = { id: "p", title: "Checkout review", agent: "claude", status: "working", startedAt: now, updatedAt: now };
+      const other = { ...parent, id: "other", title: "Search", updatedAt: now + 1 };
+      const show = (done, total, exception) => {
+        const settings = { ...base.settings, sources: {}, showSubagents: false, tray: "always", trayMax: 3 };
+        const runWorkers = Array.from({ length: total }, (_, i) => ({
+          child: "child-" + i, status: i < done ? "completed" : i === done && exception === "failed" ? "failed" : "running",
+        }));
+        const live = runWorkers.filter((w) => w.status === "running").map((w, i) => ({
+          ...parent, id: "t3:" + w.child, subagent: true, parentId: parent.id, title: "Run tests",
+          status: i === 0 && exception === "waiting" ? "waiting" : "working",
+        }));
+        const sessions = mergeSessions({ t3: [{ ...parent, runWorkers }, other, ...live], settings });
+        render({ ...base, sessions, summary: summarize(sessions), settings });
+        const card = cardEls.get(expanded || exception ? "p" : "group:working");
+        const badge = card.querySelector(".subagents");
+        return [badge.textContent, badge.dataset.state, badge.querySelectorAll("i").length,
+          badge.querySelectorAll(".done").length, card.dataset.status, card.offsetWidth, card.offsetHeight];
+      };
+      try {
+        expanded = false;
+        const group = show(2, 4);
+        const line = cardEls.get("group:working").querySelector(".line").textContent;
+        expanded = true;
+        const half = show(2, 4);
+        expanded = false;
+        const waiting = show(2, 4, "waiting");
+        const request = cardEls.get("p").querySelector(".line").textContent;
+        const failure = show(2, 4, "failed");
+        expanded = true;
+        const six = show(4, 6);
+        const seven = show(5, 7);
+        const all = show(4, 4);
+        const card = cardEls.get("p");
+        updateCard(card, sessionItem({ ...parent, status: "ready" }), false);
+        const badge = card.querySelector(".subagents");
+        return { group, line, half, waiting, request, failure, six, seven, all, ready: [card.dataset.status, badge.hidden, badge.childElementCount] };
+      } finally {
+        expanded = wasExpanded;
+        render(base);
+      }
+    })()`);
+    const half = ["2/4 subagents", "", 4, 2, "working", 296, 46];
+    eq(result, {
+      group: half, line: "Checkout review", half,
+      waiting: ["1 needs you", "waiting", 4, 2, "waiting", 296, 46], request: "Run tests",
+      failure: ["1 failed", "failed", 4, 2, "working", 296, 46],
+      six: ["4/6 subagents", "", 6, 4, "working", 296, 46],
+      seven: ["5/7 subagents", "", 0, 0, "working", 296, 46],
+      all: ["4/4 subagents", "complete", 4, 4, "working", 296, 46],
+      ready: ["ready", true, 0],
+    }, "progress");
+  } finally {
+    pet.close();
+  }
+});
+
 await check("a successful sprite retry releases an interrupted one-shot animation", async () => {
   const pet = new Renderer(await devtoolsPort());
   await pet.connect("pet");

@@ -233,7 +233,8 @@ const TONE = { waiting: "var(--amber)", working: "var(--blue)", ready: "var(--gr
 function sessionItem(s) {
   const detail = s.detail ? s.detail : null;
   let line;
-  if (s.status === "waiting") line = detail ? `Needs you · ${detail}` : "Needs your input";
+  if (s.subagentRequest) line = s.subagentRequest;
+  else if (s.status === "waiting") line = detail ? `Needs you · ${detail}` : "Needs your input";
   else if (s.status === "working") line = detail || `${PP.agentInfo(s.agent).label} is working…`;
   else if (s.status === "error") line = detail ? `Failed · ${detail}` : "Run failed";
   else line = detail ? `Ready · ${detail}` : "Ready for review";
@@ -248,22 +249,37 @@ function sessionItem(s) {
     agent: s.agent,
     when: PP.ago(s.status === "working" ? s.startedAt : s.updatedAt),
     subagentCount: s.subagentCount,
+    subagentProgress: s.subagentProgress,
     dismissable: s.status === "ready" || s.status === "error",
   };
 }
 
-/** All running threads as one card; the newest activity is its progress line. */
+// A group has a fraction only when every contributing parent has a known total.
+function groupProgress(parents) {
+  if (!parents.length || parents.some((s) => !s.subagentProgress?.total)) return null;
+  const sum = { done: 0, total: 0, waiting: 0, failed: 0 };
+  for (const s of parents) {
+    for (const key of Object.keys(sum)) sum[key] += s.subagentProgress[key];
+  }
+  return sum;
+}
+
+/** If one parent owns all the progress, put its name next to the fraction. */
 function groupItem(running) {
   const latest = [...running].sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  const parents = running.filter((s) => s.subagentProgress || s.subagentCount);
+  const progress = groupProgress(parents);
   const agents = [...new Set(running.map((r) => r.agent))].slice(0, 3);
   return {
     id: "group:working",
     kind: "group",
     status: "working",
     title: `${running.length} agents working`,
-    line: latest.detail ? `${latest.title} · ${latest.detail}` : latest.title,
+    line: progress && parents.length === 1 ? parents[0].title
+      : latest.detail ? `${latest.title} · ${latest.detail}` : latest.title,
     agents,
     when: PP.ago(Math.min(...running.map((r) => r.startedAt))),
+    subagentProgress: progress,
     subagentCount: running.reduce((n, s) => n + (s.subagentCount ?? 0), 0),
     dismissable: false,
   };
@@ -364,6 +380,44 @@ function buildCard() {
   return el;
 }
 
+function updateSubagents(el, { subagentCount: count, subagentProgress: progress }) {
+  const { total, done, waiting, failed } = progress ?? {};
+  const key = [count, total, done, waiting, failed].join(":");
+  if (el.dataset.key === key) return;
+  el.dataset.key = key;
+  el.hidden = !(count || progress);
+  el.replaceChildren();
+  el.removeAttribute("aria-label");
+  el.dataset.state = "";
+  if (el.hidden) return;
+  let label = count === 1 ? "1 subagent" : `${count} subagents`;
+  if (total) {
+    label = `${done}/${total} ${total === 1 ? "subagent" : "subagents"}`;
+    if (done === total) el.dataset.state = "complete";
+    if (total <= 6) {
+      const track = PP.el("span", { class: "segments", "aria-hidden": "true" });
+      const segments = { done, waiting, failed, running: total - done - waiting - failed };
+      for (const [state, size] of Object.entries(segments)) {
+        for (let i = 0; i < size; i++) track.append(PP.el("i", { class: state }));
+      }
+      el.append(track);
+    }
+  }
+  if (waiting) {
+    el.dataset.state = "waiting";
+    label = waiting === 1 ? "1 needs you" : `${waiting} need you`;
+  } else if (failed) {
+    el.dataset.state = "failed";
+    label = `${failed} failed`;
+  }
+  el.append(label);
+  const summary = [];
+  if (total) summary.push(`${done} of ${total} subagents finished`);
+  if (waiting) summary.push(`${waiting} waiting for input`);
+  if (failed) summary.push(`${failed} failed`);
+  if (summary.length) el.setAttribute("aria-label", summary.join(", "));
+}
+
 function updateCard(el, item, isNew) {
   const prevStatus = el.dataset.status;
   el.dataset.id = item.id;
@@ -392,9 +446,7 @@ function updateCard(el, item, isNew) {
     }
   }
   el.querySelector(".when").textContent = item.when ?? "";
-  const subagents = el.querySelector(".subagents");
-  subagents.hidden = !item.subagentCount;
-  subagents.textContent = item.subagentCount ? `${item.subagentCount} ${item.subagentCount === 1 ? "subagent" : "subagents"}` : "";
+  updateSubagents(el.querySelector(".subagents"), item);
   const agents = item.agents ?? (item.agent ? [item.agent] : []);
   const dots = el.querySelector(".agents");
   const key = agents.join(",");
