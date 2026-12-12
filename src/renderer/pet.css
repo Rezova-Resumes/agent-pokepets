@@ -302,6 +302,30 @@ body.dragging #tray {
   color: var(--fg-2);
   font-size: 10px;
 }
+.card .subagents:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+.subagents .segments {
+  display: flex;
+  gap: 2px;
+}
+.segments i {
+  width: 6px;
+  height: 5px;
+  border-radius: 1.5px;
+  background: color-mix(in srgb, var(--fg) 22%, transparent);
+}
+.segments .done { background: var(--blue); }
+.segments .waiting { background: var(--amber); }
+.segments .failed { background: var(--red); }
+.subagents[data-state="complete"] .done { background: var(--green); }
+.subagents[data-state="complete"] { color: var(--ok); }
+.subagents[data-state="waiting"] { color: var(--warn); }
+.subagents[data-state="failed"] { color: light-dark(#bd272e, #ff8989); }
 .card .agents {
   display: flex;
 }

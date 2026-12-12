@@ -11,32 +11,72 @@
 // Priority matches ChatGPT pets: needs input, then failed, then ready, then running.
 const ORDER = { waiting: 0, error: 1, ready: 2, working: 3, idle: 4 };
 
+// Live threads determine whether the parent stays open. Run items supply outcomes
+// even after T3 removes a child from the visible list. A retry replaces its old result.
+function workerProgress(items, children, activeCount) {
+  const waiting = children.filter((c) => c.status === "waiting").length;
+  const workers = new Map();
+  let known = activeCount === children.length;
+  for (const item of items) {
+    if (item.child) workers.set(`t3:${item.child}`, item);
+    else known = false;
+  }
+  // Live children can outlast the run that launched them. If any worker (including
+  // a hook-only one) can't be tied to this run, fall back to the active count.
+  for (const child of children) {
+    if (!workers.delete(child.id)) known = false;
+  }
+  let done = 0;
+  let failed = 0;
+  let nativeActive = 0;
+  for (const { status, native } of workers.values()) {
+    if (status === "completed") done++;
+    else if (status === "failed") failed++;
+    // Native workers have no separate T3 run. Don't resurrect settled app-owned threads.
+    else if (native && ["pending", "running", "waiting"].includes(status)) nativeActive++;
+    else if (!["interrupted", "cancelled"].includes(status)) known = false;
+  }
+  const total = known ? activeCount + done + failed + nativeActive : 0;
+  return total || waiting || failed ? { total, done, failed, waiting } : null;
+}
+
 function mergeSessions({ t3 = [], hooks = [], t3Detail = () => null, subagents = () => [], codexRead = () => false, reviewed = {}, settings, now = Date.now() }) {
   const retentionMs = (settings.readyRetentionMin ?? 60) * 60_000;
   const out = [];
-  const childIds = new Map();
-  const childWaiting = new Set();
+  const children = new Map();
   for (const child of t3) {
     if (child.settled || !child.subagent || !child.parentId || !["working", "waiting"].includes(child.status)) continue;
-    const ids = childIds.get(child.parentId) ?? [];
-    ids.push(child.providerThreadId ? `${child.agent}:${child.providerThreadId}` : child.id);
-    childIds.set(child.parentId, ids);
-    if (child.status === "waiting") childWaiting.add(child.parentId);
+    const list = children.get(child.parentId) ?? [];
+    list.push(child);
+    children.set(child.parentId, list);
   }
-  const consider = (s) => {
+  const consider = ({ runWorkers = [], ...s }) => {
     if (settings.sources?.[s.source] === false) return;
     if (s.settled) return;
     if (s.subagent && !settings.showSubagents) return;
     if (s.status === "stopped") return;
-    if (childIds.has(s.id) && (s.status === "ready" || s.status === "working")) {
-      // Only T3's own child threads hold a parent open: they come from T3's database, while a
-      // missed SubagentStop hook could keep a finished parent working for hours.
-      const n = new Set([...childIds.get(s.id), ...subagents(s.id)]).size;
-      const hiddenAsk = !settings.showSubagents && childWaiting.has(s.id);
-      const detail = hiddenAsk ? "A subagent needs your input"
-        : s.status === "ready" ? `Waiting on ${n} ${n === 1 ? "subagent" : "subagents"}` : s.detail;
-      out.push({ ...s, status: hiddenAsk ? "waiting" : "working", detail, subagentCount: n });
-      return;
+    const live = children.get(s.id) ?? [];
+    const ids = live.map((c) => c.providerThreadId ? `${c.agent}:${c.providerThreadId}` : c.id);
+    const n = new Set([...ids, ...subagents(s.id)]).size;
+    if (n) s.subagentCount = n;
+    // A missed hook or stale turn item must never hold a finished parent open.
+    if (live.length && s.status === "ready") {
+      s.status = "working";
+      s.detail = `Waiting on ${n} ${n === 1 ? "subagent" : "subagents"}`;
+    }
+    if (s.status === "working" || s.status === "waiting") {
+      const progress = workerProgress(runWorkers, live, n);
+      if (progress) s.subagentProgress = progress;
+      if (!settings.showSubagents && s.status === "working") {
+        if (progress?.waiting) {
+          s.status = "waiting";
+          s.detail = "A subagent needs your input";
+          s.subagentRequest = live.find((c) => c.status === "waiting").title;
+        } else if (progress?.failed) {
+          // Draw attention without turning a recoverable child failure into a failed parent.
+          s.subagentFailure = true;
+        }
+      }
     }
     if (s.status === "ready" && (s.seen || (s.source === "codex" && codexRead(s)))) return;
     const finished = s.status === "ready" || s.status === "error";
@@ -45,8 +85,7 @@ function mergeSessions({ t3 = [], hooks = [], t3Detail = () => null, subagents =
       if (now - (s.finishedAt ?? s.updatedAt) > retentionMs) return;
     }
     if (s.status === "idle" && now - s.updatedAt > retentionMs) return;
-    const workers = new Set([...(childIds.get(s.id) ?? []), ...subagents(s.id)]);
-    out.push(workers.size ? { ...s, subagentCount: workers.size } : s);
+    out.push(s);
   };
 
   for (const s of t3) {
@@ -57,7 +96,8 @@ function mergeSessions({ t3 = [], hooks = [], t3Detail = () => null, subagents =
   }
   hooks.forEach(consider);
 
-  out.sort((a, b) => (ORDER[a.status] ?? 9) - (ORDER[b.status] ?? 9) || b.updatedAt - a.updatedAt);
+  const priority = (s) => s.subagentFailure ? ORDER.error : ORDER[s.status] ?? 9;
+  out.sort((a, b) => priority(a) - priority(b) || b.updatedAt - a.updatedAt);
   return out;
 }
 
@@ -69,6 +109,10 @@ function summarize(sessions) {
 }
 
 const ATTENTION = new Set(["waiting", "error", "ready"]);
+function attentionStatus(s) {
+  if (s?.subagentFailure) return "error";
+  return ATTENTION.has(s?.status) ? s.status : undefined;
+}
 
 /**
  * What the card stack shows. Collapsed: threads that need you, failed or finished each get a
@@ -84,13 +128,14 @@ function trayEntries(sessions, { max = 3, room = 6, expanded = false } = {}) {
     return {
       entries: shown.map((session) => ({ type: "session", session })),
       hidden: hidden.length,
-      hiddenAttention: hidden.find((s) => ATTENTION.has(s.status))?.status,
+      hiddenAttention: attentionStatus(hidden.find(attentionStatus)),
     };
   }
-  const attention = sessions.filter((s) => ATTENTION.has(s.status));
-  const running = sessions.filter((s) => s.status === "working");
+  const attention = sessions.filter(attentionStatus);
+  const running = sessions.filter((s) => s.status === "working" && !s.subagentFailure);
   const limit = Math.max(1, Math.min(max, room));
-  const showRunning = running.length > 0 && attention[limit - 1]?.status !== "waiting";
+  const lastSlot = attention[limit - 1];
+  const showRunning = running.length > 0 && lastSlot?.status !== "waiting" && !lastSlot?.subagentFailure;
   const attentionSlots = showRunning ? limit - 1 : limit;
   const shown = attention.slice(0, attentionSlots);
   const entries = shown.map((session) => ({ type: "session", session }));
@@ -99,7 +144,7 @@ function trayEntries(sessions, { max = 3, room = 6, expanded = false } = {}) {
   return {
     entries,
     hidden: attention.length - shown.length + (showRunning ? 0 : running.length),
-    hiddenAttention: attention[attentionSlots]?.status,
+    hiddenAttention: attentionStatus(attention[attentionSlots]),
   };
 }
 
