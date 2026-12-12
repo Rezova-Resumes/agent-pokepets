@@ -1,8 +1,8 @@
 # Agent PokePets
 
-A desktop Pokémon that watches your coding agents, modeled on ChatGPT/Codex pets. It sits on your desktop, shows whether agents are working, need you, or are ready for review, and opens the thread or its app when you click. It levels up from the tokens your agents burn.
+See which coding agent needs you without cycling through terminals. Your desktop Pokémon hops when a run needs input or finishes. Click its card to jump back into the thread or app.
 
-Agent PokePets runs on macOS and Windows 10/11, with experimental Linux builds.
+**[Download the latest release](https://github.com/Rezova-Resumes/agent-pokepets/releases/latest)** · [Mac](#get-started-on-mac) · [Windows](#windows-1011) · [Linux](#linux-experimental) · [First launch](#first-launch)
 
 <!-- downloads:start · written by npm run release; edit readmeDownloads in scripts/lib/release-core.mjs -->
 **Download:** [Mac · Apple silicon (v0.2.0)](https://github.com/Rezova-Resumes/agent-pokepets/releases/download/v0.2.0/Agent-PokePets-0.2.0-arm64.dmg)
@@ -10,7 +10,121 @@ Agent PokePets runs on macOS and Windows 10/11, with experimental Linux builds.
 All files and checksums: [latest release](https://github.com/Rezova-Resumes/agent-pokepets/releases/latest). The latest release has no [Windows](#windows-1011) or [Linux](#linux-experimental) download yet. Use the source install in that section.
 <!-- downloads:end -->
 
-Mac builds need Apple silicon and macOS 13+. Windows builds need Windows 10 or 11. See [Install](#install).
+Mac builds need Apple silicon and macOS 13+. Windows builds need Windows 10 or 11.
+
+<p align="center">
+  <img src="docs/screenshots/agent-cards.png" width="340" alt="Three cards above the desktop pet. Cart styles are ready for review, search tests are running, and checkout totals need approval.">
+</p>
+
+**Which thread do you open first?** Click the amber checkout card to review the approval request in your agent. Leave the search tests running and come back to the green review card when you're ready.
+
+## First launch
+
+If your computer shows a warning, check that you downloaded Agent PokePets from [this project's GitHub releases](https://github.com/Rezova-Resumes/agent-pokepets/releases). Only continue if you trust the download. If your system reports malware or a damaged file, stop.
+
+**Mac — “Apple could not verify…”** The app is locally signed and Apple hasn’t notarized it. After trying to open it from Applications, go to **System Settings → Privacy & Security**. Find Agent PokePets under Security, click **Open Anyway**, then confirm **Open**. [See Apple’s screenshot](https://support.apple.com/en-us/102445).
+
+**Windows — “Windows protected your PC”** The Windows installer and app are unsigned. If SmartScreen shows this message, select **More info**, check the filename, then choose **Run anyway** if available. Your browser may also warn that the file isn’t commonly downloaded; keep it only if it came from this project’s releases. If Windows blocks the app without a **Run anyway** option, for example because Smart App Control is on, leave your security settings enabled. Smart App Control has no per-app exception, so Agent PokePets can’t run on that PC yet. [Why Windows shows this warning](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation).
+
+<details>
+<summary>Check the download against SHA256SUMS</summary>
+
+Find your file’s exact name in `SHA256SUMS` on the same release. In the download folder, replace `FILENAME` below with the name of the file you downloaded.
+
+- **Mac Terminal** — `shasum -a 256 "FILENAME"`
+- **Windows PowerShell** — `Get-FileHash -Algorithm SHA256 "FILENAME"`
+- **Linux terminal** — `sha256sum "FILENAME"`
+
+Compare all 64 characters, ignoring capitalization. If they differ, don’t open the file.
+
+</details>
+
+## Get started on Mac
+
+1. Open the DMG and drag **Agent PokePets** into **Applications**. If macOS can’t verify it, see [First launch](#first-launch).
+2. Launch the app and pick a starter. Drag your pet anywhere on the desktop. Click it to open **Agents**, **Party**, or **Settings**.
+3. Start a run in **T3 Code**. Its threads appear automatically. For standalone **Claude Code**, **Codex**, or **Antigravity**, install the matching hook in **Settings → Hooks**. Approve Codex hooks in Codex too.
+
+## Windows 10/11
+
+1. Download the Windows installer from the links at the top: **x64** for Intel or AMD, **ARM64** for Windows on Arm. **Settings → System → About → System type** shows which one you have. If no Windows link is listed, the latest release doesn’t have a Windows build yet; install from source below.
+2. Run `Agent-PokePets-Setup-win-….exe`. It’s unsigned, so Windows may warn first; see [First launch](#first-launch). It installs for your Windows account only, without administrator rights, into `%LOCALAPPDATA%\Programs\Agent PokePets`, and adds Agent PokePets to the Start menu.
+3. On the last page, leave **Open Agent PokePets now** checked. Check **Add a desktop shortcut** if you want one. Pick a starter and connect your agents as on Mac.
+
+The installed app updates itself from **Settings → App → Updates**. Running the installer again replaces the app and keeps your Pokémon and settings.
+
+**Uninstall** from **Settings → Apps** (**Installed apps** on Windows 11, **Apps & features** on Windows 10): choose Agent PokePets, then **Uninstall**. It removes the app, its Start menu and desktop shortcuts, and the previous version kept for rollback. Your Pokémon, settings and agent hooks stay in your user profile. To remove the hooks too, use **Settings → Hooks** in the app before uninstalling.
+
+<details>
+<summary>Prefer no installer? Use the portable ZIP</summary>
+
+The same release has `Agent-PokePets-<version>-win32-x64.zip` and `…-win32-arm64.zip`. Extract the entire ZIP to a writable folder and open **Agent PokePets.exe**. Keep the other files beside it. SmartScreen may warn when you first open it.
+
+For in-app updates, place the extracted folder in `%LOCALAPPDATA%\Programs` and rename it to `Agent PokePets`. The executable should be directly inside `%LOCALAPPDATA%\Programs\Agent PokePets`. Other locations require manual updates.
+
+</details>
+
+<details>
+<summary>No Windows build in the latest release? Install from source with Git and Node.js 22.13+</summary>
+
+In PowerShell, run
+
+```powershell
+git clone https://github.com/Rezova-Resumes/agent-pokepets.git
+cd agent-pokepets
+npm ci
+npm run install-app:win
+```
+
+Open **Agent PokePets** from Start, choose a starter, and connect your agents as above. An agent can also follow the [source installation guide](INSTALL-FOR-AGENTS.md).
+
+</details>
+
+## Linux (experimental)
+
+Use an X11 or XWayland desktop with GTK 3, NSS, ALSA and GBM. Standalone agent hooks need `/usr/bin/curl`. Quick Chat needs a working system keyring.
+
+1. Download the Linux tarball from the links at the top: **x64** for Intel or AMD, **ARM64** for 64-bit ARM. If no Linux link is listed, build from a checkout as shown below.
+2. Extract the archive and open **Agent PokePets** inside the extracted folder. From a terminal in that folder, run `./"Agent PokePets"`.
+3. Pick a starter. T3 links use your desktop’s registered URL handler. For terminal sessions, the card opens the project folder when available.
+
+Updates are manual. Open at login, wake with agents, and Appshots are unavailable.
+
+<details>
+<summary>No Linux archive yet? Build from a checkout with Linux support</summary>
+
+With Node.js 22.13+ installed, run these commands in the project folder.
+
+```sh
+npm ci
+npm run package:linux
+"./dist/Agent PokePets-linux-x64/Agent PokePets"
+```
+
+On ARM64, use `npm run package:linux:arm64` and replace `linux-x64` with `linux-arm64` in the path.
+
+</details>
+
+## Send a follow-up from your desktop
+
+Connect **Settings → T3 Code sign-in** for Quick Chat. On Mac, press **Option-Space** (check **Settings → Keyboard shortcuts** if it’s already taken), choose the checkout thread, and ask for a regression test. If the agent is busy, T3 queues your message.
+
+<img src="docs/screenshots/quick-chat.png" width="392" alt="Quick Chat draft asking for a regression test for the rounding bug.">
+
+## Grow your party
+
+The Pokémon on your desktop earns XP from agent tokens. Switch companions in **Party** to train a different one. By default, every 100 million tokens brings a wild encounter. You can change that threshold in **Settings**.
+
+<img src="docs/screenshots/party.png" width="310" alt="Party showing Charmeleon and a wild encounter waiting to be caught."> <img src="docs/screenshots/pokedex.png" width="310" alt="Pokédex showing caught Pokémon and silhouettes of missing species.">
+
+Screenshots use sample data from `main`, which can include features newer than the latest release.
+
+## Privacy and access
+
+Agent PokePets reads local T3 thread data for status and local usage logs for XP. Kiro threads in T3 Code get status cards. Standalone Kiro sessions contribute XP only. Monitoring T3 works without signing in. Quick Chat requires permission to send messages through T3. The app downloads sprites on first use.
+
+<details>
+<summary><strong>Agent integrations, controls, game mechanics, and permissions on main</strong></summary>
 
 ## What it reads
 
@@ -38,13 +152,13 @@ Tokens are counted the way T3 Code's usage page counts them: fresh input + cache
 ## Use
 
 - Thread cards stack above the pet, like ChatGPT pets: working (spinner), needs you (amber), ready for review (green check). Click a card to open the thread; hover a finished one for × to dismiss. Hover the pet to see up to 6.
-- Ready cards clear automatically when Codex Desktop or T3 records that you have seen that specific reply. On Windows, Pok?Pets relies on T3?s read mark because it cannot tell whether T3 was in the foreground. Claude Code outside T3 keeps its Ready card until you open or dismiss it, or continue the conversation.
+- Ready cards clear automatically when Codex Desktop or T3 records that you have seen that specific reply. On Windows, PokePets relies on T3’s read mark because it cannot tell whether T3 was in the foreground. Claude Code outside T3 keeps its Ready card until you open or dismiss it, or continue the conversation.
 - A parent card shows its active subagent count under the timestamp. The **Show subagent threads** setting also shows linked T3 workers as individual threads.
 - Near the top of the screen the cards flip below the pet.
 - The panel's footer shows today at a glance: your streak (from day 2), finished runs out of 20 and today's tokens. Hover it for the breakdown.
 - Click the header's Pokémon, or the footer, for the **Trainer card**: today's streak and runs, tokens per day by agent (week, month or all time), runs finished, how fast you answer agents that need you, your busiest hours, and a journey of catches and evolutions. Daily token totals go back 45 days; runs, reply times and busiest hours count from this version on.
 - Party → **Pokédex** shows every species by generation. Ones you haven't caught are silhouettes; click one for details, or **Show in party** for one you have.
-- Click the pet for the agent list, party and settings. Drag it anywhere; it walks in the direction you carry it and lands with a bounce. Control-Option-P (macOS) or Ctrl+Alt+P (Windows) hides or shows it. Change the shortcut in Settings ? Keyboard shortcuts.
+- Click the pet for the agent list, party and settings. Drag it anywhere; it walks in the direction you carry it and lands with a bounce. Control-Option-P (macOS) or Ctrl+Alt+P (Windows) hides or shows it. Change the shortcut in Settings → Keyboard shortcuts.
 - Click the menu-bar (macOS) or system-tray (Windows) Poké Ball for the same panel; right-click for the menu.
 - Control-Option-Shift-Q (macOS) or Ctrl+Alt+Shift+Q (Windows) quits the app, the same as **Quit** in that menu. Change or turn it off in Settings → Keyboard shortcuts.
 
@@ -87,96 +201,10 @@ Settings → T3 Code sign-in → Connect opens T3 Code's approval page in your b
 - `npm run verify:keychain` checks this against the real Keychain: dev and packaged test profiles each get their own key and can't decrypt each other's data. It never starts the installed profile and removes the Keychain items it creates.
 - Nothing polls T3 for this. Projects, threads and models are fetched when needed and cached for 10 minutes.
 
-## Install
-
-Handing this to someone else's coding agent? Point it at [INSTALL-FOR-AGENTS.md](INSTALL-FOR-AGENTS.md).
-
-### First launch
-
-If your computer shows a warning, check that you downloaded Agent PokePets from [this project's GitHub releases](https://github.com/Rezova-Resumes/agent-pokepets/releases). Only continue if you trust the download. If your system reports malware or a damaged file, stop.
-
-**Mac — “Apple could not verify…”** The app is locally signed and Apple hasn’t notarized it. After trying to open it from Applications, go to **System Settings → Privacy & Security**. Find Agent PokePets under Security, click **Open Anyway**, then confirm **Open**. [See Apple’s screenshot](https://support.apple.com/en-us/102445).
-
-**Windows — “Windows protected your PC”** The Windows installer and app are unsigned. If SmartScreen shows this message, select **More info**, check the filename, then choose **Run anyway** if available. Your browser may also warn that the file isn’t commonly downloaded; keep it only if it came from this project’s releases. If Windows blocks the app without a **Run anyway** option, for example because Smart App Control is on, leave your security settings enabled. Smart App Control has no per-app exception, so Agent PokePets can’t run on that PC yet. [Why Windows shows this warning](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation).
-
-<details>
-<summary>Check the download against SHA256SUMS</summary>
-
-Find your file’s exact name in `SHA256SUMS` on the same release. In the download folder, replace `FILENAME` below with the name of the file you downloaded.
-
-- **Mac Terminal** — `shasum -a 256 "FILENAME"`
-- **Windows PowerShell** — `Get-FileHash -Algorithm SHA256 "FILENAME"`
-- **Linux terminal** — `sha256sum "FILENAME"`
-
-Compare all 64 characters, ignoring capitalization. If they differ, don’t open the file.
-
-</details>
-
-### Get started on Mac
-
-1. Open the DMG and drag **Agent PokePets** into **Applications**. If macOS can’t verify it, see [First launch](#first-launch).
-2. Launch the app and pick a starter. Drag your pet anywhere on the desktop. Click it to open **Agents**, **Party**, or **Settings**.
-3. Start a run in **T3 Code**. Its threads appear automatically. For standalone **Claude Code**, **Codex**, or **Antigravity**, install the matching hook in **Settings → Hooks**. Approve Codex hooks in Codex too.
-
-### Windows 10/11
-
-1. Download the Windows installer from the links at the top: **x64** for Intel or AMD, **ARM64** for Windows on Arm. **Settings → System → About → System type** shows which one you have. If no Windows link is listed, the latest release doesn’t have a Windows build yet; install from source below.
-2. Run `Agent-PokePets-Setup-win-….exe`. It’s unsigned, so Windows may warn first; see [First launch](#first-launch). It installs for your Windows account only, without administrator rights, into `%LOCALAPPDATA%\Programs\Agent PokePets`, and adds Agent PokePets to the Start menu.
-3. On the last page, leave **Open Agent PokePets now** checked. Check **Add a desktop shortcut** if you want one. Pick a starter and connect your agents as on Mac.
-
-The installed Mac and Windows apps can update from GitHub releases. Linux requires manual updates. `npm start`, the dev app and any `POKEPETS_DATA_DIR` profile never check or install updates (Settings → App → Updates says "Off in development builds").
-
-**Uninstall** from **Settings → Apps** (**Installed apps** on Windows 11, **Apps & features** on Windows 10): choose Agent PokePets, then **Uninstall**. It removes the app, its Start menu and desktop shortcuts, and the previous version kept for rollback. Your Pokémon, settings and agent hooks stay in your user profile. To remove the hooks too, use **Settings → Hooks** in the app before uninstalling.
-
-<details>
-<summary>Prefer no installer? Use the portable ZIP</summary>
-
-The same release has `Agent-PokePets-<version>-win32-x64.zip` and `…-win32-arm64.zip`. Extract the entire ZIP to a writable folder and open **Agent PokePets.exe**. Keep the other files beside it. SmartScreen may warn when you first open it.
-
-For in-app updates, place the extracted folder in `%LOCALAPPDATA%\Programs` and rename it to `Agent PokePets`. The executable should be directly inside `%LOCALAPPDATA%\Programs\Agent PokePets`. Other locations require manual updates.
-
 </details>
 
 <details>
-<summary>No Windows build in the latest release? Install from source with Git and Node.js 22.13+</summary>
-
-In PowerShell, run
-
-```powershell
-git clone https://github.com/Rezova-Resumes/agent-pokepets.git
-cd agent-pokepets
-npm ci
-npm run install-app:win
-```
-
-Open **Agent PokePets** from Start, choose a starter, and connect your agents as above. An agent can also follow the [source installation guide](INSTALL-FOR-AGENTS.md).
-
-</details>
-
-### Linux (experimental)
-
-Use an X11 or XWayland desktop with GTK 3, NSS, ALSA and GBM. Standalone agent hooks need `/usr/bin/curl`. Quick Chat needs a working system keyring.
-
-1. Download the Linux tarball from the links at the top: **x64** for Intel or AMD, **ARM64** for 64-bit ARM. If no Linux link is listed, build from a checkout as shown below.
-2. Extract the archive and open **Agent PokePets** inside the extracted folder. From a terminal in that folder, run `./"Agent PokePets"`.
-3. Pick a starter. T3 links use your desktop’s registered URL handler. For terminal sessions, the card opens the project folder when available.
-
-Updates are manual. Open at login, wake with agents, and Appshots are unavailable.
-
-<details>
-<summary>No Linux archive yet? Build from a checkout with Linux support</summary>
-
-With Node.js 22.13+ installed, run these commands in the project folder.
-
-```sh
-npm ci
-npm run package:linux
-"./dist/Agent PokePets-linux-x64/Agent PokePets"
-```
-
-On ARM64, use `npm run package:linux:arm64` and replace `linux-x64` with `linux-arm64` in the path.
-
-</details>
+<summary><strong>Development, signing, updates, and releases</strong></summary>
 
 ## Develop
 
@@ -262,7 +290,7 @@ The first release signed this way replaces an ad-hoc-signed install, so grant In
 
 ## Updates
 
-The installed app updates itself from this repository's GitHub releases. Nothing else does: `npm start`, the dev app and any `POKEPETS_DATA_DIR` profile never check or install updates (Settings → App → Updates says "Off in development builds").
+The installed Mac and Windows apps can update from GitHub releases. Linux requires manual updates. `npm start`, the dev app and any `POKEPETS_DATA_DIR` profile never check or install updates (Settings → App → Updates says "Off in development builds").
 
 - It checks GitHub's Releases API 30 seconds after launch and then every 6 hours, with no sign-in, no user data and a generic User-Agent. Offline or rate-limited checks fail quietly and try again later. Stable releases only, unless **Settings → Advanced → Beta updates** is on (then prereleases too). Turning it off drops a beta that's already downloaded, and a beta is never installed while it's off.
 - A newer release is downloaded in the background into the profile's data folder (`Application Support/Agent PokePets/updates/`), checked against the release's `SHA256SUMS`, unpacked and verified. Settings → App → Updates then shows **Update to x.y.z is ready · Restart**, and the menu-bar menu gets **Update to x.y.z…**.
@@ -310,10 +338,19 @@ npm run package && npm run sign:release && npm run verify:upgrade   # rehearse a
 
 Releases keep the bundle id and app name, so saves and settings carry over when the new app replaces the old one in Applications. `npm run verify:upgrade` checks that on a copy of your data: it runs the packaged build on copies of your save files and checks every Pokémon, XP, the Pokédex, settings, usage history and the hook folder survive, without touching the originals. The app is signed with a local self-signed certificate and not notarized, so macOS may ask you to confirm the first launch in System Settings → Privacy & Security.
 
+</details>
+
+<details>
+<summary><strong>Install or remove agent hooks</strong></summary>
+
 Install hooks from Settings or with `npm run hooks:install`. Both keep existing AgentPet hooks. To explicitly replace AgentPet's hooks, run `npm run hooks:install -- --remove-agentpet`. Remove Agent PokePets hooks with `npm run hooks:uninstall`. Every change backs up the file next to it as `*.pokepets-backup-<time>`.
 
 If you installed Codex hooks before Failed cards supported usage limits, run `npm run hooks:install` again to add the new hook. Review and trust it in Codex if prompted.
 
 Enable Antigravity in **Settings → Hooks → Antigravity → Install**, or run `npm run hooks:install -- --antigravity`. To remove it, use the same Settings row or run `npm run hooks:uninstall -- --antigravity`. The [Antigravity hooks](https://antigravity.google/docs/hooks/) report work, explicit agent questions, and how a turn ended. Completed cards stay until opened, dismissed, or expired. The hooks don't report other approval dialogs, whether a conversation was read, or token totals.
+
+</details>
+
+## Credits
 
 Party/panel sprites come from [PokeAPI/sprites](https://github.com/PokeAPI/sprites); desktop pet sprites come from [PMD SpriteCollab](https://github.com/PMDCollab/SpriteCollab) (CC BY-NC 4.0, credit to its artists). Both are downloaded on first use. Pokémon is © Nintendo, Game Freak and The Pokémon Company. This is a personal project; don't redistribute it with the sprites.
