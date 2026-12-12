@@ -1241,7 +1241,46 @@ function fitStarterSprite(img) {
   img.style.transform = `translate(${dx}%, ${dy}%) scale(${scale})`;
 }
 
+const evoLevel = (stage) => (stage.method && stage.method !== "level" ? `Lv. ${stage.level} · ${stage.method.replace(/-stone$/, " stone").replace(/ \(.*\)$/, "")}` : `Lv. ${stage.level}`);
+
+function evoArt(id, size) {
+  const img = el("img", { alt: "", draggable: "false", class: "sprite-px" });
+  img.addEventListener("load", () => fitStarterSprite(img));
+  setSprite(img, id, { animated: false });
+  return el("span", { class: `starter-art evo-art ${size}` }, img);
+}
+
+/** The evolution preview under the starter grid, for the starter being hovered or focused. */
+function starterEvolution(s) {
+  const { stages, branches } = s.line;
+  if (branches.length) {
+    const levels = [...new Set(branches.map((b) => b.level))].sort((a, b) => a - b);
+    return [
+      el("div", { class: "evo-head" }, el("b", {}, `${s.name} can evolve ${branches.length} ways`), el("small", {}, "You pick when it’s ready")),
+      el("div", { class: "evo-branches" }, branches.map((b) => el("span", { class: "evo-branch", title: `${b.name} · ${evoLevel(b)}` }, evoArt(b.id, "small"), el("small", {}, `Lv. ${b.level}`)))),
+      el("small", { class: "evo-note" }, `Ready at Lv. ${levels.join(" or ")}.`),
+    ];
+  }
+  const row = [];
+  stages.forEach((st, i) => {
+    if (i) row.push(el("span", { class: "evo-arrow", "aria-hidden": "true" }, "→"));
+    row.push(el("span", { class: "evo-stage" }, evoArt(st.id, "big"), el("b", {}, st.name), el("small", { class: i ? "" : "start" }, i ? evoLevel(st) : "Your starter")));
+  });
+  return [
+    el("div", { class: "evo-head" }, el("b", {}, stages.length > 1 ? "Evolution line" : `${s.name} doesn’t evolve`), el("small", {}, stages.length > 1 ? "Earn XP to level up" : "")),
+    el("div", { class: "evo-line" }, row),
+  ];
+}
+
 function guideStarter() {
+  const evo = el("div", { class: "starter-evo", "aria-live": "polite" });
+  let shown = null;
+  const preview = (s) => {
+    if (shown === s.id) return;
+    shown = s.id;
+    evo.replaceChildren(...starterEvolution(s));
+  };
+  if (state.game.starters[0]) preview(state.game.starters[0]);
   return [
     el("h2", { id: "guide-title" }, "Choose your starter"),
     el(
@@ -1259,10 +1298,14 @@ function guideStarter() {
         const img = el("img", { alt: "", draggable: "false", class: "sprite-px" });
         img.addEventListener("load", () => fitStarterSprite(img));
         setSprite(img, s.id, { animated: state.settings.animation !== "still" });
-        return el("button", { type: "button", class: "mon", "data-key": `starter:${s.id}`, "data-default": i === 0 ? "" : null, onclick: () => guideChooseStarter(s.id), title: s.name }, el("span", { class: "starter-art" }, img), el("span", { class: "n" }, s.name));
+        const b = el("button", { type: "button", class: "mon", "data-key": `starter:${s.id}`, "data-default": i === 0 ? "" : null, onclick: () => guideChooseStarter(s.id), title: s.name }, el("span", { class: "starter-art" }, img), el("span", { class: "n" }, s.name));
+        b.addEventListener("mouseenter", () => preview(s));
+        b.addEventListener("focus", () => preview(s));
+        return b;
       }),
     ),
     guide.flow === "full" ? el("div", { class: "guide-actions start" }, guideButton("Back", "guide:back", () => guideTo("welcome"))) : null,
+    el("div", { class: "starter-foot" }, evo),
   ];
 }
 

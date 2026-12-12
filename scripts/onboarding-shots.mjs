@@ -206,12 +206,21 @@ check((await focusedKey(panel))?.startsWith("starter:"), "Enter goes to the star
 await shootPanel(panel, "02-starter", "Choose your starter");
 check(await panel.eval(`document.querySelector(".guide-body p").textContent.includes(state.settings.tokensPerXp.toLocaleString()) && document.querySelector(".guide-body p").textContent.includes("evolve")`), "starter picker explains the configured XP rate and evolution");
 check(await panel.eval(`document.querySelector("#guide-title").textContent === "Choose your starter"`), "starter heading");
-check(await panel.eval(`[...document.querySelectorAll(".starter-art")].every(box => box.offsetWidth === 42 && box.offsetHeight === 42)`), "equal starter artwork slots");
+check(await panel.eval(`[...document.querySelectorAll(".starter-grid .starter-art")].every(box => box.offsetWidth === 42 && box.offsetHeight === 42)`), "equal starter artwork slots");
+
+const evoText = () => panel.eval(`document.querySelector(".starter-evo").innerText.replace(/\\s+/g, " ")`);
+check(/Bulbasaur Your starter → Ivysaur Lv\. 16 → Venusaur Lv\. 32/.test(await evoText()), "the evolution preview starts on the focused first starter");
+check(await panel.eval(`(() => { const f = document.querySelector(".starter-foot").getBoundingClientRect(), o = document.getElementById("starter").getBoundingClientRect(); return Math.abs(f.bottom - o.bottom) < 2; })()`), "the evolution preview is pinned to the bottom of the panel");
+await panel.eval(`document.querySelector('[data-key="starter:133"]').focus(); true`);
+check(/Eevee can evolve 8 ways/.test(await evoText()) && /Ready at Lv\. 22 or 28/.test(await evoText()), "focusing Eevee shows its branches");
+await shootPanel(panel, "02b-starter-eevee", "Choose your starter, Eevee focused");
+await panel.eval(`document.querySelector('[data-key="starter:1"]').focus(); true`);
 
 // Tab to the second starter and pick it with Enter.
 await panel.press("Tab");
 const chosen = await focusedKey(panel);
 check(chosen?.startsWith("starter:"), "Tab moves between starters");
+check(/Charmander Your starter → Charmeleon Lv\. 16 → Charizard Lv\. 36/.test(await evoText()), "Tab updates the evolution preview");
 await panel.press("Enter");
 await until(async () => (await step(panel)) === "agents", "agents step");
 check(await panel.eval("document.body.classList.contains('guide-mode') && !document.body.classList.contains('starter-mode')"), "picking a starter with Enter continues to Connect your agents");

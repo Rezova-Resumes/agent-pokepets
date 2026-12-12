@@ -123,6 +123,8 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 const POKEDEX = require("../../data/pokedex.json");
+// Starters and their evolution lines for the starter picker; built once.
+const STARTER_VIEW = game.STARTERS.map((id) => ({ id, name: POKEDEX[id - 1]?.name ?? `#${id}`, line: game.evolutionLine(id, POKEDEX) }));
 const RENDERER = path.join(__dirname, "..", "renderer");
 // This app's bundle ids (installed, dev build, and plain Electron for `npm start`).
 const OWN_BUNDLE_IDS = ["com.osirispatience.agent-pokepets", "com.osirispatience.agent-pokepets.dev", "com.github.Electron"];
@@ -271,7 +273,7 @@ function view() {
     settings: s,
     game: {
       needsStarter: g.pets.length === 0,
-      starters: game.STARTERS.map((id) => ({ id, name: speciesName(id) })),
+      starters: STARTER_VIEW,
       equippedUid: g.equippedUid,
       pets: g.pets.map(petView),
       lifetimeTokens: g.lifetimeTokens,

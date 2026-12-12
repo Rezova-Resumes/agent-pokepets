@@ -336,3 +336,16 @@ test("shiny encounters carry the odds they were rolled at", () => {
   assert.equal(shiny(game.perksFor(0)).odds, 20);
   assert.equal(shiny(game.perksFor(100)).odds, 16);
 });
+
+test("evolutionLine lists each stage with the level that reaches it, and branch options", () => {
+  const charmander = game.evolutionLine(4, POKEDEX);
+  assert.deepEqual(charmander.stages.map((st) => [st.name, st.level]), [["Charmander", null], ["Charmeleon", 16], ["Charizard", 36]]);
+  assert.deepEqual(charmander.branches, []);
+  const eevee = game.evolutionLine(133, POKEDEX);
+  assert.deepEqual(eevee.stages.map((st) => st.name), ["Eevee"]);
+  assert.equal(eevee.branches.length, 8);
+  assert.ok(eevee.branches.some((b) => b.name === "Vaporeon" && b.level === 28 && b.method === "water-stone"));
+  const pikachu = game.evolutionLine(25, POKEDEX);
+  assert.deepEqual(pikachu.stages.map((st) => [st.name, st.level, st.method]), [["Pikachu", null, null], ["Raichu", 28, "thunder-stone"]]);
+  for (const id of game.STARTERS) assert.ok(game.evolutionLine(id, POKEDEX).stages.length >= 1, `starter ${id}`);
+});
