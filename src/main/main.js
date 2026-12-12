@@ -38,9 +38,13 @@ const { Appshots, appBundle, pngSize } = require("./appshots");
 const { Updater } = require("./update/updater");
 const { updatePolicy, restartBlockers, RELEASE_PAGE_PREFIX } = require("./update/policy");
 const { githubFeed, folderFeed } = require("./update/feed");
+const onboarding = require("./onboarding");
 
 const IS_MAC = process.platform === "darwin";
 const IS_WIN = process.platform === "win32";
+const IS_LINUX = process.platform === "linux";
+// Native Wayland cannot provide global cursor positions or move the pet to absolute coordinates.
+if (IS_LINUX && !app.commandLine.hasSwitch("ozone-platform")) app.commandLine.appendSwitch("ozone-platform", "x11");
 const APP_ID = "com.osirispatience.agent-pokepets";
 
 // Development and production keep separate data, hook dirs, ports and app names (the name also
@@ -60,7 +64,8 @@ const PROFILE = (() => {
     // "appData" ignores HOME, which would let a test with a temporary HOME write real data.
     const home = require("node:os").homedir();
     const appData = process.platform === "darwin" ? path.join(home, "Library", "Application Support") : app.getPath("appData");
-    return resolveProfile({ packaged: app.isPackaged, channel: packagedChannel(), env: process.env, home, appData });
+    const profile = resolveProfile({ packaged: app.isPackaged, channel: packagedChannel(), env: process.env, home, appData });
+    return IS_LINUX ? { ...profile, manageLoginItem: false } : profile;
   } catch (err) {
     console.error(err.message);
     process.exit(1);
@@ -88,6 +93,7 @@ function testCipher() {
   const crypto = require("node:crypto");
   const key = crypto.randomBytes(32);
   return {
+    getSelectedStorageBackend: () => "gnome_libsecret", // Simulated for the isolated test profile.
     isEncryptionAvailable: () => true,
     encryptString(text) {
       const iv = crypto.randomBytes(12);
@@ -157,6 +163,7 @@ const PET_PAD = 8;
 
 let settingsStore, gameStore, usageStore, uiStore;
 let tracker, t3, hooks, codexRead, frontApp, t3Read, sprites, cries, shortcutManager, t3Connection, quickChat, composer, appshots, updater;
+const agentFolders = onboarding.cachedAgentFolders({ home: require("node:os").homedir(), env: process.env });
 // Counts Quick Chat closings, so an Appshot that finishes after its Quick Chat closed is dropped.
 let composerSession = 0;
 // Threads just started or messaged from Quick Chat, shown as a working card until T3's own
@@ -193,7 +200,7 @@ const APP_PATH_FILE = path.join(PROFILE.appDir, "app-path");
 /** The hook script opens the app on a new agent prompt while this file exists. */
 function syncWakeFlag(on = settings().wakeWithAgents) {
   try {
-    if (on) fs.writeFileSync(WAKE_FILE, "");
+    if (on && !IS_LINUX) fs.writeFileSync(WAKE_FILE, "");
     else fs.rmSync(WAKE_FILE, { force: true });
     // On Windows, hook.ps1 reads app-path to know which executable to launch when waking.
     if (IS_WIN && PROFILE.kind === "prod") fs.writeFileSync(APP_PATH_FILE, process.execPath);
@@ -294,6 +301,7 @@ function view() {
       t3: t3.available,
       hookEvents: hooks.lastEventAt,
       hooks: safeHookStatus(),
+      agents: agentFolders(),
     },
     debug: DEBUG,
     dev: DEV,
@@ -460,20 +468,29 @@ function handleGameEvents(events) {
 
 // ---------- opening sessions ----------
 
-/** Ensures the Windows Start Menu shortcut carries our AppUserModelId for toast notifications. */
-function ensureWindowsStartMenuShortcut() {
+/**
+ * Keeps the Start Menu shortcut (it carries our AppUserModelId, which toasts need) and the
+ * opt-in Desktop shortcut pointing at this exe. Installed app only. See windows-shortcuts.js.
+ */
+function ensureWindowsShortcuts(argv = process.argv) {
   if (!IS_WIN || PROFILE.kind !== "prod") return;
   try {
-    const startMenu = path.join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
-    fs.mkdirSync(startMenu, { recursive: true });
-    const lnkPath = path.join(startMenu, "Agent PokePets.lnk");
-    shell.writeShortcutLink(lnkPath, fs.existsSync(lnkPath) ? "update" : "create", {
-      target: process.execPath,
-      cwd: path.dirname(process.execPath),
-      icon: process.execPath,
-      iconIndex: 0,
-      description: "Desktop Pokémon pet for your coding agents",
-      appUserModelId: APP_ID,
+    const { syncWindowsShortcuts } = require("./windows-shortcuts");
+    const { installDir } = require("./update/platform-win");
+    let desktopDir = null;
+    try {
+      desktopDir = app.getPath("desktop");
+    } catch {}
+    syncWindowsShortcuts({
+      shell,
+      execPath: process.execPath,
+      installedExe: process.env.LOCALAPPDATA ? path.join(installDir(), "Agent PokePets.exe") : null,
+      appId: APP_ID,
+      startMenuDir: path.join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs"),
+      desktopDir,
+      stateFile: path.join(PROFILE.dataDir, "windows-shortcuts.json"),
+      argv,
+      log: (msg) => console.error("[shortcut]", msg),
     });
   } catch (err) {
     console.error("[shortcut]", err.message);
@@ -694,10 +711,10 @@ function createPet() {
   const win = petWin;
   const resetPetInput = () => {
     abortDrag();
-    if (IS_WIN) win.setIgnoreMouseEvents(true);
+    if (!IS_MAC) win.setIgnoreMouseEvents(true);
   };
   applyPetSpaces();
-  petWin.setIgnoreMouseEvents(true, { forward: !IS_WIN && !HEADLESS });
+  petWin.setIgnoreMouseEvents(true, { forward: IS_MAC && !HEADLESS });
   if (HEADLESS) petWin.setOpacity(0);
   petWin.loadFile(path.join(RENDERER, "pet.html"));
   petWin.webContents.on("did-finish-load", () => petWin?.webContents.send("pet-layout", petLayout));
@@ -721,7 +738,7 @@ function createPet() {
     if (petWin === win) petWin = null; // not a replacement made since
     abortDrag();
   });
-  if (IS_WIN) watchPetCursor(win);
+  if (!IS_MAC) watchPetCursor(win);
 }
 
 // Keeps the pet on every Space, and over full-screen apps unless turned off.
@@ -921,7 +938,7 @@ function updateItems() {
 function quitItems() {
   // Shows the Quit shortcut next to the item it does the same thing as.
   const accelerator = shortcutManager?.activeAccelerator("quit") ?? undefined;
-  return settings().wakeWithAgents && PROFILE.manageHooks
+  return !IS_LINUX && settings().wakeWithAgents && PROFILE.manageHooks
     ? [
         { label: "Quit (wakes when an agent starts)", accelerator, click: () => app.quit() },
         { label: "Quit until I reopen it", click: () => quitUntilReopened() },
@@ -1278,7 +1295,7 @@ function registerIpc() {
   // Pet window pointer handling: click-through except over the pet and bubble.
   ipcMain.on("pet-hover", (e, over) => {
     if (HEADLESS || drag || !petWin?.isVisible() || e.sender !== petWin.webContents) return;
-    petWin.setIgnoreMouseEvents(!over, { forward: !IS_WIN });
+    petWin.setIgnoreMouseEvents(!over, { forward: IS_MAC });
   });
   ipcMain.on("pet-drag-start", (e) => {
     if (!petWin?.isVisible() || e.sender !== petWin.webContents || drag) return;
@@ -1295,7 +1312,7 @@ function registerIpc() {
 let debugCursor = null; // POKEPETS_DEBUG only: lets tests drive pointer interactions without real mouse input
 const cursorPoint = () => debugCursor ?? screen.getCursorScreenPoint();
 
-// On Windows, forwarded mouse moves depend on a low-level hook that the OS can silently remove.
+// Linux lacks forwarded moves. On Windows, forwarded mouse moves depend on a low-level hook that the OS can silently remove.
 // Sample the cursor directly so the renderer can hit-test even while the window is click-through.
 function watchPetCursor(win) {
   const contents = win.webContents;
@@ -1564,6 +1581,8 @@ function reopen() {
   reopenAction({ wanted: () => Boolean(settings().petVisible), setPetVisible, ensure: ensurePetVisible, showAgents: () => togglePanel(undefined, "agents") });
 }
 app.on("second-instance", reopen);
+// An installer may launch the app with --create-desktop-shortcut while it already runs.
+app.on("second-instance", (_e, argv) => ensureWindowsShortcuts(argv));
 // macOS: `open`, Spotlight, Launchpad and Finder activate the running app instead of starting
 // a second one.
 app.on("activate", reopen);
@@ -1596,7 +1615,7 @@ app.whenReady().then(async () => {
   cries = new CryCache(path.join(dir, "cries"));
 
   const { token, port } = hooksInstall.ensureAppDir({ dir: PROFILE.appDir, port: PROFILE.port, writeScript: PROFILE.writeHookScript });
-  ensureWindowsStartMenuShortcut();
+  ensureWindowsShortcuts();
   // Re-arm on every launch: a "Quit until I reopen it" ends once you reopen the app.
   syncWakeFlag();
   // Keep the login item pointing at wherever the app lives now.

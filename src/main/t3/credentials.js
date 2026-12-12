@@ -9,10 +9,18 @@ const path = require("node:path");
 
 class CredentialStore {
   /**
-   * @param {{ file: string, service: string, cipher: { isEncryptionAvailable(): boolean, encryptString(s: string): Buffer, decryptString(b: Buffer): string }, now?: () => number }} opts
+   * @param {{ file: string, service: string, cipher: { isEncryptionAvailable(): boolean, encryptString(s: string): Buffer, decryptString(b: Buffer): string, getSelectedStorageBackend?(): string }, platform?: string, now?: () => number }} opts
    */
-  constructor({ file, service, cipher, now = Date.now }) {
-    Object.assign(this, { file, service, cipher, now });
+  constructor({ file, service, cipher, platform = process.platform, now = Date.now }) {
+    Object.assign(this, { file, service, cipher, platform, now });
+  }
+
+  // Electron can report encryption available even when Linux uses its fixed fallback key.
+  canEncrypt() {
+    if (!this.cipher.isEncryptionAvailable()) return false;
+    if (this.platform !== "linux") return true;
+    const backend = this.cipher.getSelectedStorageBackend?.();
+    return ["gnome_libsecret", "kwallet", "kwallet5", "kwallet6"].includes(backend);
   }
 
   /** The stored sign-in for this T3, or null. Never throws. */
@@ -42,7 +50,7 @@ class CredentialStore {
     }
     let text;
     try {
-      if (!this.cipher.isEncryptionAvailable()) return { cred: null, reason: "unavailable" };
+      if (!this.canEncrypt()) return { cred: null, reason: "unavailable" };
     } catch {
       return { cred: null, reason: "unavailable" };
     }
@@ -63,7 +71,10 @@ class CredentialStore {
   }
 
   save(cred) {
-    if (!this.cipher.isEncryptionAvailable()) throw new Error("macOS Keychain encryption isn't available, so the sign-in can't be stored safely.");
+    if (!this.canEncrypt()) {
+      const storage = this.platform === "darwin" ? "macOS Keychain" : "System keyring";
+      throw new Error(storage + " encryption isn't available, so the sign-in can't be stored safely.");
+    }
     const data = this.cipher.encryptString(JSON.stringify({ v: 1, service: this.service, savedAt: this.now(), ...cred }));
     fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
     const tmp = `${this.file}.${process.pid}.tmp`;

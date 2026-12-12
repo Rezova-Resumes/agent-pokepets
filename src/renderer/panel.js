@@ -22,7 +22,7 @@ function renderHeader() {
   const pet = equippedPet();
   const g = state.game;
   if (!pet) {
-    $("hero-name").textContent = "No partner yet";
+    $("hero-name").textContent = "No starter yet";
     $("hero-level").textContent = "";
     $("xp-fill").style.width = "0%";
     $("xp-text").textContent = "";
@@ -634,6 +634,7 @@ async function previewCry(volume = state.settings.soundVolume ?? 0.6) {
 // ---------- updates ----------
 
 let updateBusy = false;
+let releaseOpenFailed = false;
 
 function updateAction(fn) {
   if (updateBusy) return;
@@ -657,7 +658,18 @@ function updateRow() {
     el("button", { class: primary ? "btn primary" : "btn", "aria-disabled": disabled || updateBusy ? "true" : null, "data-key": "update:action", onclick: () => !disabled && updateAction(onclick) }, label);
   const hint = (...lines) => [el("small", {}, version), ...lines.filter(Boolean).map((l) => (typeof l === "string" ? el("small", {}, l) : l))];
   const checkNow = (label = "Check now") => btn(label, () => api.updateCheck(), { disabled: u.status === "checking" });
-  if (!u.enabled) return field("Updates", hint(u.reason), null);
+  const releases = () => btn("View releases", async () => {
+    releaseOpenFailed = false;
+    try {
+      await api.updateOpenRelease();
+    } catch {
+      releaseOpenFailed = true;
+    }
+  });
+  const manualUpdate = (message) => field("Updates", hint(message, releaseOpenFailed
+    ? warn("Couldn't open your browser. Visit github.com/Rezova-Resumes/agent-pokepets/releases", { role: "alert" })
+    : null), releases());
+  if (!u.enabled) return state.profile?.kind === "prod" ? manualUpdate(u.reason) : field("Updates", hint(u.reason), null);
   switch (u.status) {
     case "checking":
       return field("Updates", hint("Checking…"), checkNow());
@@ -671,7 +683,7 @@ function updateRow() {
       return field("Updates", hint(`Installing ${u.version}…`), null);
     case "error":
       return u.manual
-        ? field("Updates", hint(warn(u.error)), btn("Download", () => api.updateOpenRelease()))
+        ? manualUpdate(warn(u.error))
         : field("Updates", hint(warn(u.error)), checkNow("Try again"));
     default: {
       // Offline or rate limited: quiet unless you just pressed Check now.
@@ -1038,6 +1050,7 @@ function renderSettings() {
       s.notifications === "all" ? "Includes encounters and evolutions" : null,
       seg("Notifications", s.notifications, [["off", "Off"], ["needs-you", "Needs you", { title: "When an agent needs your input" }], ["all", "All", { title: "Also encounters and evolutions" }]], (v) => set({ notifications: v })),
     ),
+    field("Setup guide", "Check your agent connections", el("button", { type: "button", class: "btn", "data-key": "guide:open", onclick: openGuide }, "Open")),
   ];
 
   const hookRows = hooks.error
@@ -1055,7 +1068,7 @@ function renderSettings() {
   const appRows = [
     updateRow(),
     profile.manageLoginItem ? field("Open at login", null, toggle("Open at login", s.launchAtLogin, (v) => set({ launchAtLogin: v }))) : null,
-    manageHooks ? field("Wake with agents", "A new Claude Code or Codex prompt opens the app", toggle("Wake with agents", s.wakeWithAgents !== false, (v) => set({ wakeWithAgents: v }))) : null,
+    manageHooks && api.platform !== "linux" ? field("Wake with agents", "A new Claude Code or Codex prompt opens the app", toggle("Wake with agents", s.wakeWithAgents !== false, (v) => set({ wakeWithAgents: v }))) : null,
   ];
 
   const advancedRows = [
@@ -1097,36 +1110,227 @@ function renderSettings() {
   }
 }
 
-// ---------- starter ----------
+// ---------- setup guide ----------
+// A fresh profile opens on Welcome → Starter → Agents. "Skip intro" goes straight to
+// the starter picker (the app needs a starter), and every step after it can be skipped.
+// Profiles that already have a Pokémon only see it from Settings → Agents → Setup guide.
 
-function renderStarter() {
-  const overlay = $("starter");
-  document.body.classList.toggle("starter-mode", state.game.needsStarter);
-  if (!state.game.needsStarter) {
-    overlay.classList.add("hidden");
-    return;
+const GUIDE_STEPS = { full: ["welcome", "starter", "agents"], again: ["agents"], picker: ["starter"] };
+let guide = null; // { step, flow: "full" | "again" | "picker" }
+let guideKey = null;
+let guideShownStep = null;
+let guideChose = false; // the starter was picked in the guide, so it carries on afterwards
+let guideStarterError = null;
+const guideHooks = { busy: null, error: null };
+
+function guideTo(step, flow = guide?.flow ?? "full") {
+  guide = { step, flow };
+  render();
+}
+
+function openGuide() {
+  guideTo("agents", "again");
+}
+
+function closeGuide() {
+  const fromSettings = guide?.flow === "again";
+  guide = null;
+  render();
+  if (fromSettings) $("tab-settings").querySelector('[data-key="guide:open"]')?.focus({ preventScroll: true });
+}
+
+async function guideChooseStarter(id) {
+  guideChose = guide?.flow === "full";
+  guideStarterError = null;
+  try {
+    await api.chooseStarter(id);
+  } catch {
+    guideChose = false;
+    guideStarterError = "Couldn’t choose that starter. Try again.";
+    render();
   }
-  if (!overlay.classList.contains("hidden")) return;
-  overlay.classList.remove("hidden");
-  overlay.replaceChildren(
-    el("h2", {}, "Choose your partner"),
+}
+
+async function guideInstall(antigravity) {
+  if (guideHooks.busy) return;
+  guideHooks.busy = antigravity ? "antigravity" : "terminal";
+  guideHooks.error = null;
+  render();
+  try {
+    await api.installHooks(antigravity ? { antigravity: true } : undefined);
+  } catch (err) {
+    guideHooks.error = `Install failed. ${err.message}`;
+  } finally {
+    guideHooks.busy = null;
+    render();
+  }
+}
+
+const guideButton = (label, key, onclick, { primary = false, busy = false, attrs = {} } = {}) =>
+  el("button", { type: "button", class: primary ? "btn primary" : "btn", "data-key": key, "aria-disabled": busy ? "true" : null, onclick: () => !busy && onclick(), ...attrs }, label);
+
+function guideTop(steps) {
+  const n = steps.indexOf(guide.step) + 1;
+  const skip =
+    guide.step === "welcome"
+      ? guideButton("Skip intro", "guide:skip", () => guideTo("starter", "picker"), { attrs: { class: "link guide-skip" } })
+      : guide.step === "agents"
+        ? guideButton(guide.flow === "again" ? "Close" : "Skip", "guide:skip", closeGuide, { attrs: { class: "link guide-skip" } })
+        : null;
+  return el(
+    "div",
+    { class: "guide-top" },
+    steps.length > 1
+      ? el("div", { class: "guide-dots", role: "img", "aria-label": `Step ${n} of ${steps.length}` }, steps.map((_, i) => el("i", { class: i < n - 1 ? "done" : i === n - 1 ? "on" : "" })))
+      : el("span"),
+    skip,
+  );
+}
+
+function guideWelcome() {
+  const img = el("img", { alt: "", draggable: "false", class: "sprite-px" });
+  setSprite(img, 25, { animated: state.settings.animation !== "still" });
+  const point = (tone, title, text) => el("li", {}, el("i", { class: "guide-dot", style: `--dot:${tone}` }), el("span", {}, el("b", {}, title), " ", text));
+  return [
+    el("div", { class: "guide-hero" }, img),
+    el("h2", { id: "guide-title" }, "Welcome to Agent PokePets"),
+    el("p", {}, "A Pokémon lives on your desktop and keeps an eye on your coding agents."),
+    el(
+      "ul",
+      { class: "guide-points" },
+      point(STATUS.working.color, "Working.", "See which agents are busy."),
+      point(STATUS.waiting.color, "Needs you.", "Know when one is waiting for an answer."),
+      point(STATUS.ready.color, "Ready for review.", "Click its card to open the thread."),
+      point("var(--accent)", "Levels up.", "It earns XP from the tokens your agents use."),
+    ),
+    el("div", { class: "guide-actions" }, guideButton("Get started", "guide:next", () => guideTo("starter"), { primary: true, attrs: { "data-default": "" } })),
+  ];
+}
+
+// Sprites come with different amounts of transparent padding, so measure the visible
+// bounds (the first frame, for GIFs) and fit them into the same square. A little headroom
+// keeps later animation frames, which can reach further out, from being clipped.
+function fitStarterSprite(img) {
+  const w = img.naturalWidth, h = img.naturalHeight;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(img, 0, 0);
+  const pixels = ctx.getImageData(0, 0, w, h).data;
+  let left = w, right = 0, top = h, bottom = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (!pixels[(y * w + x) * 4 + 3]) continue;
+      left = Math.min(left, x);
+      right = Math.max(right, x + 1);
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y + 1);
+    }
+  }
+  if (right <= left) return;
+  const size = Math.max(right - left, bottom - top);
+  const scale = (0.9 * Math.max(w, h)) / size;
+  const dx = (45 * (w - left - right)) / size;
+  const dy = (45 * (h - top - bottom)) / size;
+  img.style.transform = `translate(${dx}%, ${dy}%) scale(${scale})`;
+}
+
+function guideStarter() {
+  return [
+    el("h2", { id: "guide-title" }, "Choose your starter"),
     el(
       "p",
       {},
-      "Your partner sits on your desktop and shows what your agents are doing. It earns XP from every token they burn, the same count T3 Code shows. A wild Pokémon appears every ",
+      "Your starter earns XP as your agents work. A wild Pokémon appears every ",
       fmtTokens(state.settings.encounterEvery),
       " tokens.",
     ),
+    guideStarterError ? el("p", { class: "warn", role: "alert" }, guideStarterError) : null,
     el(
       "div",
       { class: "starter-grid" },
-      state.game.starters.map((s) => {
+      state.game.starters.map((s, i) => {
         const img = el("img", { alt: "", draggable: "false", class: "sprite-px" });
-        setSprite(img, s.id, { animated: true });
-        return el("button", { class: "mon", onclick: () => api.chooseStarter(s.id) }, img, el("span", { class: "n" }, s.name));
+        img.addEventListener("load", () => fitStarterSprite(img));
+        setSprite(img, s.id, { animated: state.settings.animation !== "still" });
+        return el("button", { type: "button", class: "mon", "data-key": `starter:${s.id}`, "data-default": i === 0 ? "" : null, onclick: () => guideChooseStarter(s.id), title: s.name }, el("span", { class: "starter-art" }, img), el("span", { class: "n" }, s.name));
       }),
     ),
+    guide.flow === "full" ? el("div", { class: "guide-actions start" }, guideButton("Back", "guide:back", () => guideTo("welcome"))) : null,
+  ];
+}
+
+function guideAgents() {
+  const statuses = Onboarding.agentStatuses(state);
+  const offer = Onboarding.setupOffer(state);
+  const rows = statuses.map((a) =>
+    el(
+      "li",
+      { class: "guide-agent", dataset: { tone: a.tone, agent: a.id } },
+      el("div", { class: "guide-agent-name" }, el("b", {}, a.name), el("small", {}, a.how)),
+      el("span", { class: "guide-status" }, a.label),
+      el("small", { class: "guide-agent-hint" }, a.hint),
+    ),
   );
+  const install = [];
+  if (offer.terminal) {
+    install.push(
+      el("p", {}, "Install hooks so Claude Code and Codex report their terminal sessions. Their settings files are backed up first, and Settings → Hooks removes them."),
+      guideButton(guideHooks.busy === "terminal" ? "Installing…" : "Install hooks", "guide:install", () => guideInstall(false), { primary: true, busy: Boolean(guideHooks.busy), attrs: { "data-default": "" } }),
+    );
+  }
+  if (offer.antigravity) {
+    install.push(guideButton(guideHooks.busy === "antigravity" ? "Adding…" : "Add Antigravity hooks", "guide:install-antigravity", () => guideInstall(true), { busy: Boolean(guideHooks.busy) }));
+  }
+  if (guideHooks.error) install.push(el("p", { class: "warn", role: "alert" }, guideHooks.error));
+  return [
+    el("h2", { id: "guide-title" }, "Connect your agents"),
+    el("p", {}, "PokePets shows what these agents report. It only changes their settings when you press Install."),
+    el("ul", { class: "guide-agents", "aria-label": "Supported agents" }, rows),
+    install.length ? el("div", { class: "guide-offer" }, install) : null,
+    offer.blocked ? el("p", { class: "guide-note" }, "This is a development or test copy, so it never changes agent hooks. The installed app can add them.") : null,
+    el("div", { class: "guide-actions" }, guideButton("Done", "guide:done", closeGuide, { primary: !offer.terminal, attrs: offer.terminal ? {} : { "data-default": "" } })),
+  ];
+}
+
+function renderGuide() {
+  const overlay = $("starter");
+  const g = state.game;
+  if (g.needsStarter) {
+    if (!guide || !["welcome", "starter"].includes(guide.step)) guide = { step: "welcome", flow: "full" };
+  } else if (guide && ["welcome", "starter"].includes(guide.step)) {
+    // A starter was chosen. Carry on only if it was picked in the guide; tests and the old
+    // starter flow choose one directly and land on the tabs, as before.
+    guide = guideChose ? { step: "agents", flow: "full" } : null;
+    guideChose = false;
+  }
+  document.body.classList.toggle("starter-mode", g.needsStarter);
+  document.body.classList.toggle("guide-mode", Boolean(guide) && !g.needsStarter);
+  overlay.classList.toggle("hidden", !guide);
+  if (!guide) {
+    guideKey = guideShownStep = null;
+    return;
+  }
+
+  const data = {
+    welcome: () => [state.settings.animation],
+    starter: () => [g.starters, state.settings.encounterEvery, guideStarterError],
+    agents: () => [Onboarding.agentStatuses(state), Onboarding.setupOffer(state), guideHooks],
+  }[guide.step]();
+  const key = JSON.stringify([guide, data]);
+  if (key === guideKey) return;
+  guideKey = key;
+
+  const focusKey = overlay.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  const stepChanged = guideShownStep !== `${guide.flow}:${guide.step}`;
+  guideShownStep = `${guide.flow}:${guide.step}`;
+  const body = { welcome: guideWelcome, starter: guideStarter, agents: guideAgents }[guide.step]();
+  overlay.dataset.step = guide.step;
+  overlay.replaceChildren(el("div", { class: "guide" }, guideTop(GUIDE_STEPS[guide.flow]), el("div", { class: "guide-body" }, body.filter(Boolean))));
+  if (stepChanged) overlay.scrollTop = 0;
+  const target = (!stepChanged && focusKey && overlay.querySelector(`[data-key="${CSS.escape(focusKey)}"]`)) || (stepChanged || focusKey ? overlay.querySelector("[data-default]") : null);
+  target?.focus({ preventScroll: !stepChanged });
 }
 
 // ---------- footer, tabs ----------
@@ -1182,7 +1386,7 @@ function render(next) {
   if (tab === "party") renderParty();
   if (tab === "settings") renderSettings();
   renderFooter();
-  renderStarter();
+  renderGuide();
   Sheets.render(state);
 }
 
@@ -1190,9 +1394,11 @@ document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("cli
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || recording) return;
   if (Sheets.close()) return;
+  // Past the starter pick, Escape skips the rest of the guide.
+  if (guide && state && !state.game.needsStarter) return void closeGuide();
   api.hidePanel();
 });
-$("avatar").addEventListener("click", () => state && !state.game.needsStarter && Sheets.show("trainer"));
+$("avatar").addEventListener("click", () => state && !state.game.needsStarter && !guide && Sheets.show("trainer"));
 const cancelRecording = () => {
   if (!recording) return;
   stopRecording();
@@ -1203,6 +1409,7 @@ window.addEventListener("pagehide", cancelRecording);
 document.addEventListener("visibilitychange", () => document.hidden && cancelRecording());
 api.onPanelTab((t) => {
   Sheets.close();
+  if (guide && state && !state.game.needsStarter) guide = null; // asked for a tab: show it
   setTab(t);
 });
 // A sheet is a detour: the panel opens on the tabs again next time.

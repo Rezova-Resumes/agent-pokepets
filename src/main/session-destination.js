@@ -29,6 +29,7 @@ function focusWindowsApp(processNames) {
 }
 
 function activateT3({ platform = process.platform, openApp = launchApp, focusWindow = focusWindowsApp } = {}) {
+  if (platform === "linux") return Promise.resolve(); // The registered URL handler raises T3.
   return platform === "win32" ? focusWindow(WINDOWS_APPS.get(T3_BUNDLE)) : openApp(T3_BUNDLE);
 }
 
@@ -57,7 +58,7 @@ async function openSessionDestination(session, { shell, openApp = launchApp, pla
         if (!session.cwd) throw new Error("Couldn?t open the session app.");
       }
     }
-  } else if (target?.kind === "app" && typeof target.bundleId === "string" && /^[\w.-]+$/.test(target.bundleId)) {
+  } else if (platform === "darwin" && target?.kind === "app" && typeof target.bundleId === "string" && /^[\w.-]+$/.test(target.bundleId)) {
     try {
       await openApp(target.bundleId);
     } catch {

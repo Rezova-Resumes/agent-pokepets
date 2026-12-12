@@ -16,7 +16,96 @@ import { isDeepStrictEqual } from "node:util";
 import { next as nextVersion, parse as parseVersion } from "./semver.mjs";
 
 export const VERSION_FILES = ["package.json", "package-lock.json"];
+export const README = "README.md";
+/** Files a release commit may change: the version files, and README's generated download links. */
+export const RELEASE_FILES = [...VERSION_FILES, README];
 export const SUMS = "SHA256SUMS";
+
+// ---------- artifact names and download links ----------
+
+const RELEASES = "https://github.com/Rezova-Resumes/agent-pokepets/releases";
+
+/**
+ * Release file names. The ZIPs the in-app updater downloads keep the version in their names
+ * (src/main/update/policy.js assetName). What people download by hand has a stable name, so
+ * README can link to releases/latest/download/<name> and the links follow each new release.
+ * Local previews (`npm run downloads`) put "<version>-local" in every name instead.
+ */
+export function artifactName(kind, version, { arch = "arm64", local = false } = {}) {
+  const v = local ? `${version}-local` : version;
+  const stable = (rest) => (local ? `Agent-PokePets-${v}-${rest}` : `Agent-PokePets-${rest}`);
+  if (kind === "mac-zip") return `Agent-PokePets-${v}-arm64.zip`;
+  if (kind === "win-zip") return `Agent-PokePets-${v}-win32-${arch}.zip`;
+  if (kind === "mac-dmg") return stable("mac-arm64.dmg");
+  if (kind === "win-setup") return stable(`Setup-win-${arch}.exe`);
+  if (kind === "linux") return stable(`linux-${arch}.tar.gz`);
+  throw new Error(`Unknown artifact kind ${kind}`);
+}
+
+/** What a release file is, from its name; null for files people don't download (SHA256SUMS). */
+export function describeArtifact(name) {
+  const arch = (name.match(/-(x64|arm64)(?:\.[a-z.]+)$/) ?? [])[1];
+  const cpu = { x64: "x64", arm64: "ARM64" }[arch];
+  if (/-Setup-win-(x64|arm64)\.exe$/.test(name)) return { platform: "win", arch, label: `Windows · ${cpu} · installer`, short: `Windows · ${cpu}` };
+  if (/-win32-(x64|arm64)\.zip$/.test(name)) return { platform: "win", arch, label: `Windows · ${cpu} · portable ZIP` };
+  if (/-linux-(x64|arm64)\.tar\.gz$/.test(name)) return { platform: "linux", arch, label: `Linux (experimental) · ${cpu} · tar.gz`, short: `Linux · ${cpu}` };
+  if (/-arm64\.dmg$/.test(name)) return { platform: "mac", arch: "arm64", label: "Mac · Apple silicon · DMG", short: "Mac · Apple silicon" };
+  if (/-arm64\.zip$/.test(name)) return { platform: "mac", arch: "arm64", label: "Mac · Apple silicon · ZIP" };
+  return null;
+}
+
+/** Release notes: every file this build made, plus SHA256SUMS, linked at this tag (works for betas too). */
+export function downloadLinks(tag, artifacts) {
+  return [...artifacts, SUMS].map((name) => {
+    const label = describeArtifact(name)?.label ?? (name === SUMS ? "SHA256SUMS (checksums)" : name);
+    return `- [${label}](${RELEASES}/download/${tag}/${encodeURIComponent(name)})`;
+  });
+}
+
+export const DOWNLOADS_START = "<!-- downloads:start";
+export const DOWNLOADS_END = "<!-- downloads:end -->";
+const PLATFORM_ORDER = ["mac", "win", "linux"];
+const ARCH_ORDER = ["x64", "arm64"];
+
+/**
+ * README's download line for a stable release with these files. Only files the release has are
+ * linked, so README never points at something that doesn't exist yet. Stable-named files link to
+ * releases/latest/download, which keeps working (and stays current) across releases; files with a
+ * version in their name (releases before stable names) link to their tag.
+ */
+export function readmeDownloads(tag, artifacts) {
+  const picks = artifacts
+    .map((name) => ({ name, d: describeArtifact(name) }))
+    .filter(({ d }) => d?.short)
+    .sort((a, b) => PLATFORM_ORDER.indexOf(a.d.platform) - PLATFORM_ORDER.indexOf(b.d.platform) || ARCH_ORDER.indexOf(a.d.arch) - ARCH_ORDER.indexOf(b.d.arch));
+  const pinned = (name) => /^Agent-PokePets-\d/.test(name);
+  const links = picks.map(({ name, d }) =>
+    pinned(name)
+      ? `[${d.short} (${tag})](${RELEASES}/download/${tag}/${encodeURIComponent(name)})`
+      : `[${d.short}](${RELEASES}/latest/download/${encodeURIComponent(name)})`,
+  );
+  const have = new Set(picks.map(({ d }) => d.platform));
+  const missing = [
+    !have.has("win") && "[Windows](#windows-1011)",
+    !have.has("linux") && "[Linux](#linux-experimental)",
+  ].filter(Boolean);
+  const lines = [
+    `${DOWNLOADS_START} · written by npm run release; edit readmeDownloads in scripts/lib/release-core.mjs -->`,
+    `**Download:** ${links.join(" · ")}`,
+    "",
+    `All files and checksums: [latest release](${RELEASES}/latest).${missing.length ? ` The latest release has no ${missing.join(" or ")} download yet. Use the source install in that section.` : ""}`,
+    DOWNLOADS_END,
+  ];
+  return lines.join("\n");
+}
+
+/** `text` with its download block replaced by `block`, or null if it doesn't have exactly one. */
+export function replaceDownloads(text, block) {
+  const start = text.indexOf(DOWNLOADS_START);
+  const end = text.indexOf(DOWNLOADS_END);
+  if (start < 0 || end < start || text.indexOf(DOWNLOADS_START, start + 1) >= 0 || text.indexOf(DOWNLOADS_END, end + 1) >= 0) return null;
+  return text.slice(0, start) + block + text.slice(end + DOWNLOADS_END.length);
+}
 
 export class ReleaseError extends Error {}
 const fail = (msg) => {
@@ -100,8 +189,12 @@ function bumpedVersionFiles(ctx, version) {
   return out;
 }
 
-/** The two JSON files are equal apart from their version fields. */
+/** The two versions of a release file are equal apart from what a release changes in it. */
 function sameExceptVersion(file, a, b) {
+  if (file === README) {
+    const [x, y] = [a, b].map((t) => replaceDownloads(t, ""));
+    return x !== null && x === y;
+  }
   const strip = (text) => {
     const j = JSON.parse(text);
     delete j.version;
@@ -112,20 +205,48 @@ function sameExceptVersion(file, a, b) {
 }
 
 /**
- * Version files that a prepare bumped and that can be put back. Fails if either file has any
- * other change, since that isn't ours to discard.
+ * Release files (version bump, README download links) that a prepare changed and that can be put
+ * back. Fails if one has any other change, since that isn't ours to discard.
  */
 function versionFilesToRestore(ctx, marker) {
   const restore = [];
-  for (const f of VERSION_FILES) {
+  for (const f of RELEASE_FILES) {
     const file = path.join(ctx.root, f);
     if (!fs.existsSync(file)) continue;
+    const committed = gitMaybe(ctx, "show", `HEAD:${f}`);
+    if (committed === null) continue; // not tracked, so a prepare never wrote it
     const current = fs.readFileSync(file, "utf8");
-    if (current.trim() === git(ctx, "show", `HEAD:${f}`)) continue;
+    if (current.trim() === committed) continue;
     if (marker?.bumped?.[f] !== shaOf(current)) fail(`${f} has changes that aren't this release's version bump. Restore it by hand.`);
     restore.push(f);
   }
   return restore;
+}
+
+/** README with its download block regenerated for this release, or null if nothing changes. */
+function readmeForRelease(ctx, tag, artifacts) {
+  const file = path.join(ctx.root, README);
+  if (!fs.existsSync(file)) return null;
+  const text = fs.readFileSync(file, "utf8");
+  const next = replaceDownloads(text, readmeDownloads(tag, artifacts));
+  if (next === null) {
+    log(ctx, `  ${README} has no single download block (${DOWNLOADS_START} … ${DOWNLOADS_END}); leaving it alone`);
+    return null;
+  }
+  return next === text ? null : next;
+}
+
+/** The Install section of the release notes, for the platforms this release has. */
+export function installNotes(artifacts) {
+  const has = (platform, re = /./) => artifacts.some((n) => describeArtifact(n)?.platform === platform && re.test(n));
+  return [
+    has("win", /\.exe$/) &&
+      "- **Windows 10/11** — Run the installer: x64 for Intel or AMD, ARM64 for Windows on Arm. It installs for your account without administrator rights, into `%LOCALAPPDATA%\\Programs\\Agent PokePets`, and updates itself from there. It isn't code-signed yet: if SmartScreen says \"Windows protected your PC\", choose **More info**, then **Run anyway**. With Smart App Control on, Windows blocks unsigned apps and offers no exception. Prefer no installer? Extract a whole portable ZIP and run `Agent PokePets.exe`.",
+    !has("win", /\.exe$/) && has("win") &&
+      "- **Windows 10/11** — Extract the entire unsigned ZIP to a writable folder and run `Agent PokePets.exe`. Choose x64 for Intel or AMD, ARM64 for Windows on Arm.",
+    has("linux") && "- **Linux (experimental)** — Extract the tarball on an X11 or XWayland desktop and run `./Agent\\ PokePets` from the extracted folder. Updates are manual.",
+    has("mac") && "- **Mac** — Open the DMG and drag the app to Applications. Quit the old app before replacing it. Saves and settings stay in place.",
+  ].filter(Boolean);
 }
 
 // ---------- release commit and tag checks ----------
@@ -137,11 +258,11 @@ export function checkReleaseCommit(ctx, commit, version) {
   const subject = git(ctx, "log", "-1", "--format=%s", commit);
   if (subject !== `Release v${version}`) fail(`${commit.slice(0, 7)} isn't the release commit for ${version} ("${subject}").`);
   const changed = git(ctx, "diff-tree", "--no-commit-id", "--name-only", "-r", commit).split("\n").filter(Boolean);
-  const extra = changed.filter((f) => !VERSION_FILES.includes(f));
-  if (!changed.length || extra.length) fail(`${commit.slice(0, 7)} changes more than the version: ${extra.join(", ") || "nothing"}.`);
+  const extra = changed.filter((f) => !RELEASE_FILES.includes(f));
+  if (!changed.includes("package.json") || extra.length) fail(`${commit.slice(0, 7)} changes more than the version: ${extra.join(", ") || "nothing"}.`);
   for (const f of changed) {
     const after = git(ctx, "show", `${commit}:${f}`);
-    if (JSON.parse(after).version !== version) fail(`${f} in ${commit.slice(0, 7)} isn't version ${version}.`);
+    if (VERSION_FILES.includes(f) && JSON.parse(after).version !== version) fail(`${f} in ${commit.slice(0, 7)} isn't version ${version}.`);
     if (!sameExceptVersion(f, git(ctx, "show", `${parents[0]}:${f}`), after)) fail(`${commit.slice(0, 7)} changes ${f} beyond its version.`);
   }
   return parents[0];
@@ -200,6 +321,18 @@ export async function prepare(ctx, bump, { beta = false, dryRun = false } = {}) 
     const built = await ctx.build({ version, out });
     checkpoint(ctx, "built");
 
+    // Stable releases become "latest", so README's links switch to this release's set of files.
+    // Betas don't move "latest" and leave README alone.
+    const readme = beta ? null : readmeForRelease(ctx, tag, built.artifacts);
+    if (readme) {
+      // Recorded before writing, so an interrupted run can still tell this change is its own.
+      state.bumped[README] = shaOf(readme);
+      writeJson(markerPath(ctx), state);
+      fs.writeFileSync(path.join(ctx.root, README), readme);
+      files[README] = readme;
+      log(ctx, "  README download links updated");
+    }
+
     const sums = built.artifacts.map((n) => `${sha256(path.join(out, n))}  ${n}`);
     fs.writeFileSync(path.join(out, SUMS), `${sums.join("\n")}\n`);
     const prev = gitMaybe(ctx, "describe", "--tags", "--abbrev=0", "--match", "v*");
@@ -209,11 +342,20 @@ export async function prepare(ctx, bump, { beta = false, dryRun = false } = {}) 
       [
         `Agent PokePets ${version}${beta ? " (beta)" : ""}`,
         "",
-        changes || "- Maintenance release",
+        "## Downloads",
         "",
-        "Install: open the .dmg and drag the app to Applications, replacing the old one. Saves and settings stay where they are.",
-        "This build is signed with a local self-signed certificate (not a Developer ID) and isn't notarized. macOS may ask you to confirm the first launch in System Settings → Privacy & Security.",
+        ...downloadLinks(tag, built.artifacts),
+        "",
+        "## Install",
+        "",
+        ...installNotes(built.artifacts),
+        "",
+        "The Mac build is signed with a local self-signed certificate (not a Developer ID) and isn't notarized. macOS may ask you to confirm the first launch in System Settings → Privacy & Security.",
         "Permissions such as Input Monitoring and Screen Recording carry over to later releases signed with the same certificate. Updating from an ad-hoc-signed build, grant them once more.",
+        "",
+        "## Changes",
+        "",
+        changes || "- Maintenance release",
         "",
       ].join("\n"),
     );

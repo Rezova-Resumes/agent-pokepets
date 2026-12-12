@@ -25,8 +25,10 @@ const installDir = (env = process.env) => path.win32.join(env.LOCALAPPDATA ?? ""
 /** Why the running app can't update itself in place, or null. Pure. */
 function winTargetProblem({ execPath, env, test }) {
   if (test) return "Test profiles stop before the swap on Windows";
-  if (!env.LOCALAPPDATA) return "LOCALAPPDATA isn't set; install updates by hand";
-  if (path.win32.resolve(execPath).toLowerCase() !== path.win32.join(installDir(env), EXE).toLowerCase()) return "Installed somewhere else; install updates with npm run install-app:win";
+  if (!env.LOCALAPPDATA) return "Windows couldn't locate your local app folder. Download updates manually.";
+  if (path.win32.resolve(execPath).toLowerCase() !== path.win32.join(installDir(env), EXE).toLowerCase()) {
+    return "For automatic updates, run the Windows installer or place the folder containing Agent PokePets.exe at %LOCALAPPDATA%\\Programs\\Agent PokePets.";
+  }
   return null;
 }
 

@@ -351,7 +351,7 @@ test("stored sign-ins are ignored by another profile, another T3 install, or wit
     assert.equal(new CredentialStore({ file: s.file, service: "com.example.other", cipher: testCipher() }).load({ environmentId: envId }), null);
     assert.equal(s.store.load({ environmentId: "99999999-0000-0000-0000-000000000000" }), null);
     assert.equal(new CredentialStore({ file: s.file, service: "com.example.test", cipher: testCipher(false) }).load({ environmentId: envId }), null);
-    assert.throws(() => new CredentialStore({ file: path.join(tmp, "x.bin"), service: "s", cipher: testCipher(false) }).save({ token: "t", origin: "o" }), /Keychain/);
+    assert.throws(() => new CredentialStore({ file: path.join(tmp, "x.bin"), service: "s", cipher: testCipher(false) }).save({ token: "t", origin: "o" }), /Keychain|keyring/);
   } finally {
     await s.done();
   }

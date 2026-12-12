@@ -2,7 +2,15 @@
 
 A desktop Pokémon that watches your coding agents, modeled on ChatGPT/Codex pets. It sits on your desktop, shows whether agents are working, need you, or are ready for review, and opens the thread or its app when you click. It levels up from the tokens your agents burn.
 
-Agent PokePets runs on macOS and Windows 10/11.
+Agent PokePets runs on macOS and Windows 10/11, with experimental Linux builds.
+
+<!-- downloads:start · written by npm run release; edit readmeDownloads in scripts/lib/release-core.mjs -->
+**Download:** [Mac · Apple silicon (v0.2.0)](https://github.com/Rezova-Resumes/agent-pokepets/releases/download/v0.2.0/Agent-PokePets-0.2.0-arm64.dmg)
+
+All files and checksums: [latest release](https://github.com/Rezova-Resumes/agent-pokepets/releases/latest). The latest release has no [Windows](#windows-1011) or [Linux](#linux-experimental) download yet. Use the source install in that section.
+<!-- downloads:end -->
+
+Mac builds need Apple silicon and macOS 13+. Windows builds need Windows 10 or 11. See [Install](#install).
 
 ## What it reads
 
@@ -82,6 +90,93 @@ Settings → T3 Code sign-in → Connect opens T3 Code's approval page in your b
 ## Install
 
 Handing this to someone else's coding agent? Point it at [INSTALL-FOR-AGENTS.md](INSTALL-FOR-AGENTS.md).
+
+### First launch
+
+If your computer shows a warning, check that you downloaded Agent PokePets from [this project's GitHub releases](https://github.com/Rezova-Resumes/agent-pokepets/releases). Only continue if you trust the download. If your system reports malware or a damaged file, stop.
+
+**Mac — “Apple could not verify…”** The app is locally signed and Apple hasn’t notarized it. After trying to open it from Applications, go to **System Settings → Privacy & Security**. Find Agent PokePets under Security, click **Open Anyway**, then confirm **Open**. [See Apple’s screenshot](https://support.apple.com/en-us/102445).
+
+**Windows — “Windows protected your PC”** The Windows installer and app are unsigned. If SmartScreen shows this message, select **More info**, check the filename, then choose **Run anyway** if available. Your browser may also warn that the file isn’t commonly downloaded; keep it only if it came from this project’s releases. If Windows blocks the app without a **Run anyway** option, for example because Smart App Control is on, leave your security settings enabled. Smart App Control has no per-app exception, so Agent PokePets can’t run on that PC yet. [Why Windows shows this warning](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation).
+
+<details>
+<summary>Check the download against SHA256SUMS</summary>
+
+Find your file’s exact name in `SHA256SUMS` on the same release. In the download folder, replace `FILENAME` below with the name of the file you downloaded.
+
+- **Mac Terminal** — `shasum -a 256 "FILENAME"`
+- **Windows PowerShell** — `Get-FileHash -Algorithm SHA256 "FILENAME"`
+- **Linux terminal** — `sha256sum "FILENAME"`
+
+Compare all 64 characters, ignoring capitalization. If they differ, don’t open the file.
+
+</details>
+
+### Get started on Mac
+
+1. Open the DMG and drag **Agent PokePets** into **Applications**. If macOS can’t verify it, see [First launch](#first-launch).
+2. Launch the app and pick a starter. Drag your pet anywhere on the desktop. Click it to open **Agents**, **Party**, or **Settings**.
+3. Start a run in **T3 Code**. Its threads appear automatically. For standalone **Claude Code**, **Codex**, or **Antigravity**, install the matching hook in **Settings → Hooks**. Approve Codex hooks in Codex too.
+
+### Windows 10/11
+
+1. Download the Windows installer from the links at the top: **x64** for Intel or AMD, **ARM64** for Windows on Arm. **Settings → System → About → System type** shows which one you have. If no Windows link is listed, the latest release doesn’t have a Windows build yet; install from source below.
+2. Run `Agent-PokePets-Setup-win-….exe`. It’s unsigned, so Windows may warn first; see [First launch](#first-launch). It installs for your Windows account only, without administrator rights, into `%LOCALAPPDATA%\Programs\Agent PokePets`, and adds Agent PokePets to the Start menu.
+3. On the last page, leave **Open Agent PokePets now** checked. Check **Add a desktop shortcut** if you want one. Pick a starter and connect your agents as on Mac.
+
+The installed Mac and Windows apps can update from GitHub releases. Linux requires manual updates. `npm start`, the dev app and any `POKEPETS_DATA_DIR` profile never check or install updates (Settings → App → Updates says "Off in development builds").
+
+**Uninstall** from **Settings → Apps** (**Installed apps** on Windows 11, **Apps & features** on Windows 10): choose Agent PokePets, then **Uninstall**. It removes the app, its Start menu and desktop shortcuts, and the previous version kept for rollback. Your Pokémon, settings and agent hooks stay in your user profile. To remove the hooks too, use **Settings → Hooks** in the app before uninstalling.
+
+<details>
+<summary>Prefer no installer? Use the portable ZIP</summary>
+
+The same release has `Agent-PokePets-<version>-win32-x64.zip` and `…-win32-arm64.zip`. Extract the entire ZIP to a writable folder and open **Agent PokePets.exe**. Keep the other files beside it. SmartScreen may warn when you first open it.
+
+For in-app updates, place the extracted folder in `%LOCALAPPDATA%\Programs` and rename it to `Agent PokePets`. The executable should be directly inside `%LOCALAPPDATA%\Programs\Agent PokePets`. Other locations require manual updates.
+
+</details>
+
+<details>
+<summary>No Windows build in the latest release? Install from source with Git and Node.js 22.13+</summary>
+
+In PowerShell, run
+
+```powershell
+git clone https://github.com/Rezova-Resumes/agent-pokepets.git
+cd agent-pokepets
+npm ci
+npm run install-app:win
+```
+
+Open **Agent PokePets** from Start, choose a starter, and connect your agents as above. An agent can also follow the [source installation guide](INSTALL-FOR-AGENTS.md).
+
+</details>
+
+### Linux (experimental)
+
+Use an X11 or XWayland desktop with GTK 3, NSS, ALSA and GBM. Standalone agent hooks need `/usr/bin/curl`. Quick Chat needs a working system keyring.
+
+1. Download the Linux tarball from the links at the top: **x64** for Intel or AMD, **ARM64** for 64-bit ARM. If no Linux link is listed, build from a checkout as shown below.
+2. Extract the archive and open **Agent PokePets** inside the extracted folder. From a terminal in that folder, run `./"Agent PokePets"`.
+3. Pick a starter. T3 links use your desktop’s registered URL handler. For terminal sessions, the card opens the project folder when available.
+
+Updates are manual. Open at login, wake with agents, and Appshots are unavailable.
+
+<details>
+<summary>No Linux archive yet? Build from a checkout with Linux support</summary>
+
+With Node.js 22.13+ installed, run these commands in the project folder.
+
+```sh
+npm ci
+npm run package:linux
+"./dist/Agent PokePets-linux-x64/Agent PokePets"
+```
+
+On ARM64, use `npm run package:linux:arm64` and replace `linux-x64` with `linux-arm64` in the path.
+
+</details>
 
 ## Develop
 
@@ -179,7 +274,7 @@ The installed app updates itself from this repository's GitHub releases. Nothing
 
 **Switching to an Apple Developer ID.** Apps signed with today's local identity only accept updates signed with that same identity, so the first Developer ID release fails the check. Settings then says "x.y.z is signed differently from the app you have. Install this update by hand." with a **Download** button to the release page; it's never bypassed. Install that one release by hand by dragging it from the dmg into Applications (`scripts/install-app.mjs` won't take it, since it requires this Mac's local identity), and grant Input Monitoring and Screen Recording again. From then on every Developer ID release satisfies the new app's requirement (`anchor apple generic` plus the team id), so updates work again. The same applies today to a build you signed yourself with `npm run install-app`: each Mac's local identity is its own, so GitHub releases (signed on the release Mac) show up as "install by hand" there. A refused version is downloaded once, not at every check.
 
-**Releases the updater needs.** It looks for `Agent-PokePets-<v>-arm64.zip` (macOS, Apple silicon) or `Agent-PokePets-<v>-win32-<x64|arm64>.zip` plus `SHA256SUMS` in a published, non-draft release whose tag is `v<version>`; prereleases must be `-beta.N` versions and stable releases mustn't be. `npm run release` builds all of them on the Mac: the signed macOS zip and dmg, and unsigned Windows x64 and arm64 zips packaged with the same allowlist and checks (app.asar is exactly the tracked files at the release version, no dev marker, no signing material). The first version with the updater has to be installed by hand; versions after it update themselves.
+**Releases the updater needs.** It looks for `Agent-PokePets-<v>-arm64.zip` (macOS, Apple silicon) or `Agent-PokePets-<v>-win32-<x64|arm64>.zip` plus `SHA256SUMS` in a published, non-draft release whose tag is `v<version>`; prereleases must be `-beta.N` versions and stable releases mustn't be. `npm run release` builds the signed macOS ZIP and DMG, unsigned Windows ZIPs and installers, and experimental Linux tarballs on the Mac. Windows and Linux builds are packaged with the same allowlist and checks (app.asar is exactly the tracked files at the release version, no dev marker, no signing material). Install the first Mac or Windows version with the updater by hand. Later versions can update in place.
 
 **Testing it** without a real release, on a copy of the app in a temporary folder:
 
@@ -192,7 +287,11 @@ It runs the release-signed copy in a throwaway profile with `POKEPETS_DEBUG=1` a
 
 ## Release
 
-Everything runs locally; there's no CI.
+On macOS, run `npm run downloads` for local Windows and Linux previews (`npm run downloads -- --windows` or `-- --linux` for one platform). It builds x64 and ARM64 archives, extracts and verifies each one, builds a Windows installer around each verified ZIP, and writes `SHA256SUMS` in a fresh `dist/downloads-*` folder. These carry the current package version and a `-local` filename marker. The command creates no tags or releases. Use the versioned release process below for public builds. Packaging checks that `app.asar` matches tracked files, so new files must be committed (or at least staged) first.
+
+The Windows installer (`scripts/windows-installer/`) is built with NSIS 3.13. `scripts/lib/nsis.mjs` downloads a pinned bundle (native `makensis` for macOS and Linux) into `dist/tools/` on first use and checks its SHA-256 before unpacking. Nothing is installed system-wide. The installer embeds the release ZIP uncompressed. The build checks that the installer holds those bytes, and the installer checks their SHA-256 again before installing them with `scripts/install-win.ps1`, the same step in-app updates use.
+
+People download the DMG, the Windows installers and the Linux tarballs by hand, so those files have names without a version (`Agent-PokePets-mac-arm64.dmg`, `Agent-PokePets-Setup-win-<x64|arm64>.exe`, `Agent-PokePets-linux-<x64|arm64>.tar.gz`). README links to them through `releases/latest/download/`, so the links follow each stable release. The ZIPs for in-app updates keep their versioned names. A stable `prepare` rewrites the download block at the top of this README, between the `downloads:start` and `downloads:end` comments, to list only the files that release has. The release commit includes that change. Betas leave README alone because they don’t become the latest release.
 
 ```sh
 npm run release -- prepare patch --dry-run   # full build and checks, nothing committed or published
@@ -203,7 +302,7 @@ npm run release -- abort 0.2.0               # drops an unpublished prepared rel
 npm run package && npm run sign:release && npm run verify:upgrade   # rehearse an upgrade on a copy of your data
 ```
 
-`prepare` runs `npm ci`, the unit and e2e tests, builds the native helper from source, and packages the app with only its runtime files (`package.json`, `src/`, `data/`, `assets/hook.sh`; see `scripts/lib/package-policy.mjs`) plus the helper. It signs it with the release identity and checks the version, bundle id, the exact signature (designated requirement) of the app and its helper, and that the helper is the one just built. It also checks that `app.asar` holds exactly the tracked, allowed files, unchanged and with nothing that looks like a credential. It then starts the app in a throwaway profile, builds `Agent-PokePets-<v>-arm64.zip` and `.dmg`, and writes `SHA256SUMS` and release notes to `dist/release/<v>/`. Finally it commits `Release v<v>` and tags it, both locally only. If it fails or you press Ctrl-C before the commit, it undoes its changes; after that, or if it was killed, run `abort`.
+`prepare` runs `npm ci`, the unit and e2e tests, builds the native helper from source, and packages the app with only its runtime files (`package.json`, `src/`, `data/`, `assets/hook.sh`; see `scripts/lib/package-policy.mjs`) plus the helper. It signs it with the release identity and checks the version, bundle id, the exact signature (designated requirement) of the app and its helper, and that the helper is the one just built. It also checks that `app.asar` holds exactly the tracked, allowed files, unchanged and with nothing that looks like a credential. It then starts the app in a throwaway profile, builds the Mac ZIP and DMG, Windows ZIPs and installers and experimental Linux tarballs for x64 and ARM64, and writes `SHA256SUMS` and release notes to `dist/release/<v>/`. For stable versions it updates README’s download links. Finally it commits `Release v<v>` (version files, plus README when its links changed) and tags it, both locally only. If it fails or you press Ctrl-C before the commit, it undoes its changes; after that, or if it was killed, run `abort`.
 
 `publish` re-checks the files against their checksums, that the repo is public (the in-app updater reads releases without signing in), and asks you to type the version. It pushes the release commit and tag in one atomic push and creates a **draft** release. Then it uploads the files, downloads them again to compare checksums, and only then publishes the draft (as a prerelease for betas). If anything fails, such as the network, run `publish` again: it skips what's already done, replaces half-uploaded or mismatched files, and never makes a second release.
 

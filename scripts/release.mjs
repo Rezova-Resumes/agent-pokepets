@@ -6,10 +6,14 @@
 //       On a clean, up-to-date main: bump the version, run unit and e2e tests, package with only
 //       allowlisted files, sign with the local release identity, validate the app, smoke-test it
 //       in a throwaway profile,
-//       build the macOS .zip and .dmg and the Windows x64 and arm64 .zips (packaged here,
-//       unsigned, checked like the app), write SHA256SUMS and notes, then commit "Release vX" and tag it
-//       locally. Nothing leaves this Mac. --dry-run does the same from any clean branch and
-//       restores the version files, with no commit or tag.
+//       build the macOS .zip and .dmg, Windows ZIPs and installers and Linux tarballs (packaged
+//       here, unsigned, checked like the app), write SHA256SUMS and notes, update README's
+//       download links (stable releases), then commit "Release vX" and tag it locally. Nothing
+//       leaves this Mac. --dry-run does the same from any clean branch and restores the version
+//       files and README, with no commit or tag.
+//   npm run downloads [-- --windows | --linux]
+//       Local previews of the Windows ZIPs and installers and the Linux tarballs, built and
+//       checked the same way, in a fresh dist/downloads-* folder. No tags, commits or uploads.
 //   npm run release -- publish <x.y.z> [--confirm <x.y.z>]
 //       Asks you to type the version (or takes --confirm), then pushes the release commit and
 //       tag in one atomic push, creates a draft GitHub release on the public repo, uploads the
@@ -35,14 +39,15 @@ import { CHANNELS, designatedRequirement, findSigningMaterial, loadIdentity, req
 import { evalWhenReady } from "./lib/devtools.mjs";
 import { createOwnership } from "./lib/owned-processes.mjs";
 import { auditPackage, secretsIn } from "./lib/package-policy.mjs";
-import { abort, prepare, publish, ReleaseError, run as runIn, sha256 } from "./lib/release-core.mjs";
+import { abort, artifactName, prepare, publish, ReleaseError, run as runIn, sha256 } from "./lib/release-core.mjs";
+import { buildWinInstaller } from "./lib/win-installer.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const APP_NAME = "Agent PokePets";
 const BUNDLE_ID = "com.osirispatience.agent-pokepets";
 const APP = path.join(ROOT, `dist/${APP_NAME}-darwin-arm64/${APP_NAME}.app`);
 const REPO = "Rezova-Resumes/agent-pokepets";
-const WIN_ARCHES = ["x64", "arm64"];
+const PORTABLE_ARCHES = ["x64", "arm64"];
 
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE; // set in T3 Code terminals; it breaks Electron and packaging
@@ -115,14 +120,11 @@ function validateApp(version, identity) {
   return { ...facts, files: packaged.length };
 }
 
-/**
- * Checks a packaged Windows build: the executable and app.asar are there, it's not a dev build,
- * and app.asar is exactly the tracked, allowlisted files at `version`, like the macOS app. Windows
- * builds aren't code-signed yet; the in-app updater trusts them through SHA256SUMS.
- */
-function validateWinPackage(root, version, what) {
-  const exe = path.join(root, `${APP_NAME}.exe`);
-  if (!fs.existsSync(exe) || fs.statSync(exe).size === 0) fail(`${what} is missing ${APP_NAME}.exe`);
+/** Apply the same payload checks before archiving and after extraction. */
+function validatePortable(root, version, what, linux) {
+  const exe = path.join(root, linux ? APP_NAME : APP_NAME + ".exe");
+  if (!fs.existsSync(exe) || !fs.statSync(exe).size) fail(what + " is missing " + path.basename(exe));
+  if (linux) fs.accessSync(exe, fs.constants.X_OK);
   const resources = path.join(root, "resources");
   const stray = fs.readdirSync(resources).filter((f) => f !== "app.asar");
   if (stray.length) fail(`${what}: resources has unexpected files: ${stray.join(", ")}`);
@@ -144,29 +146,50 @@ function validateWinPackage(root, version, what) {
   return packaged.length;
 }
 
-/** Builds, zips and rechecks the Windows x64 and arm64 packages. Returns the zip names. */
-function buildWindows(version, out) {
-  const zips = [];
-  for (const arch of WIN_ARCHES) {
-    run("node", ["scripts/package.mjs", "--win", ...(arch === "arm64" ? ["--arm64"] : [])]);
-    const dir = path.join(ROOT, `dist/${APP_NAME}-win32-${arch}`);
-    const files = validateWinPackage(dir, version, `The Windows ${arch} build`);
-    // The name the in-app updater looks for (src/main/update/policy.js assetName).
-    const zip = `Agent-PokePets-${version}-win32-${arch}.zip`;
-    run("ditto", ["-c", "-k", "--norsrc", "--keepParent", dir, path.join(out, zip)]);
-    const check = fs.mkdtempSync(path.join(os.tmpdir(), "pp-unzip-win-"));
+/**
+ * Packages, archives and rechecks one platform for x64 and arm64. Windows also gets an installer
+ * built around the checked ZIP. Returns the file names written to `out`.
+ */
+async function buildPortable(version, out, platform, { local = false } = {}) {
+  const linux = platform === "linux";
+  const names = [];
+  for (const arch of PORTABLE_ARCHES) {
+    run("node", ["scripts/package.mjs", linux ? "--linux" : "--win", ...(arch === "arm64" ? ["--arm64"] : [])]);
+    const folder = `${APP_NAME}-${platform}-${arch}`;
+    const dir = path.join(ROOT, "dist", folder);
+    const files = validatePortable(dir, version, folder, linux);
+    const name = artifactName(linux ? "linux" : "win-zip", version, { arch, local });
+    const archive = path.join(out, name);
+    // Preserve Unix executable bits and symlinks without macOS metadata.
+    if (linux) run("tar", ["--no-mac-metadata", "--no-xattrs", "-czf", archive, "-C", path.dirname(dir), folder]);
+    else run("ditto", ["-c", "-k", "--norsrc", "--keepParent", dir, archive]);
+    const check = fs.mkdtempSync(path.join(os.tmpdir(), "pp-extract-"));
     try {
-      run("ditto", ["-x", "-k", path.join(out, zip), check]);
-      const top = fs.readdirSync(check).filter((f) => !f.startsWith("."));
-      if (top.join(",") !== `${APP_NAME}-win32-${arch}`) fail(`${zip} holds unexpected files: ${top.join(", ")}`);
-      validateWinPackage(path.join(check, top[0]), version, zip);
+      if (linux) run("tar", ["-xzf", archive, "-C", check]);
+      else run("ditto", ["-x", "-k", archive, check]);
+      const top = fs.readdirSync(check);
+      if (top.length !== 1 || top[0] !== folder) fail(name + " has unexpected contents");
+      validatePortable(path.join(check, folder), version, name, linux);
     } finally {
       fs.rmSync(check, { recursive: true, force: true });
     }
-    console.log(`  ${zip}: ${files} files in app.asar`);
-    zips.push(zip);
+    console.log(`  ${name}: ${files} files in app.asar`);
+    names.push(name);
+    if (!linux) {
+      // The installer embeds the ZIP just checked, and is checked to hold exactly those bytes.
+      const setup = artifactName("win-setup", version, { arch, local });
+      const facts = await buildWinInstaller({ root: ROOT, version, arch, zip: archive, unpackedDir: dir, outFile: path.join(out, setup), toolsDir: path.join(ROOT, "dist/tools") });
+      console.log(`  ${setup}: ${(facts.size / 1048576).toFixed(1)} MB, holds ${name} byte for byte (NSIS ${facts.nsisVersion})`);
+      names.push(setup);
+    }
   }
-  return zips;
+  return names;
+}
+
+async function portableDownloads(version, out, { local = false, platforms = ["linux", "win32"] } = {}) {
+  const names = [];
+  for (const platform of platforms) names.push(...(await buildPortable(version, out, platform, { local })));
+  return names;
 }
 
 /** Whether two signed binaries are the same code, ignoring their signatures (the app's copy is re-signed). */
@@ -292,8 +315,8 @@ async function build({ version, out }) {
   console.log(`  started as "${smoke.appName}" with its own data; production files unchanged`);
 
   log("Building artifacts");
-  const zip = `Agent-PokePets-${version}-arm64.zip`;
-  const dmg = `Agent-PokePets-${version}-arm64.dmg`;
+  const zip = artifactName("mac-zip", version);
+  const dmg = artifactName("mac-dmg", version);
   run("ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", APP, path.join(out, zip)]);
   run("sh", ["scripts/make-dmg.sh"]);
   fs.renameSync(path.join(ROOT, `dist/${APP_NAME}.dmg`), path.join(out, dmg));
@@ -322,9 +345,8 @@ async function build({ version, out }) {
       fs.rmdirSync(mount); // only once it's an empty folder again; never recursive over a mounted image
     } catch {}
   }
-  log("Windows builds");
-  const winZips = buildWindows(version, out);
-  return { facts, artifacts: [zip, dmg, ...winZips] };
+  log("Windows and Linux builds");
+  return { facts, artifacts: [zip, dmg, ...(await portableDownloads(version, out))] };
 }
 
 /** GitHub through the gh CLI. Releases are looked up by listing, which includes drafts, so a re-run finds the draft it made. */
@@ -402,10 +424,26 @@ process.on("SIGINT", () => {
 const ctx = { ...ctxBase, github, install, build, confirm };
 try {
   if (process.platform !== "darwin") fail("Releases are built on macOS.");
-  if (cmd === "prepare") await prepare(ctx, arg, { beta: rest.includes("--beta"), dryRun: rest.includes("--dry-run") });
+  if (cmd === "downloads") {
+    const only = [arg, ...rest].filter(Boolean);
+    const platforms = only.length ? only.map((p) => ({ "--windows": "win32", "--linux": "linux" })[p] ?? fail(`Unknown option ${p}. Use --windows and/or --linux.`)) : ["linux", "win32"];
+    fs.mkdirSync(path.join(ROOT, "dist"), { recursive: true });
+    const out = fs.mkdtempSync(path.join(ROOT, "dist", "downloads-"));
+    const version = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"))).version;
+    try {
+      const names = await portableDownloads(version, out, { local: true, platforms });
+      const sums = names.map((name) => sha256(path.join(out, name)) + "  " + name);
+      fs.writeFileSync(path.join(out, "SHA256SUMS"), sums.join("\n") + "\n");
+      console.log("Local previews in " + out);
+      for (const line of sums) console.log("  " + line);
+    } catch (err) {
+      fs.rmSync(out, { recursive: true, force: true }); // only the folder this run made
+      throw err;
+    }
+  } else if (cmd === "prepare") await prepare(ctx, arg, { beta: rest.includes("--beta"), dryRun: rest.includes("--dry-run") });
   else if (cmd === "publish") await publish(ctx, arg);
   else if (cmd === "abort") await abort(ctx, arg);
-  else fail("Usage: npm run release -- prepare <patch|minor|major|x.y.z> [--beta] [--dry-run] | publish <x.y.z> [--confirm <x.y.z>] | abort <x.y.z>");
+  else fail("Usage: npm run release -- prepare <patch|minor|major|x.y.z> [--beta] [--dry-run] | publish <x.y.z> [--confirm <x.y.z>] | abort <x.y.z>, or npm run downloads [-- --windows | --linux]");
 } catch (err) {
   console.error(`\n✖ ${err.message}`);
   process.exit(1);
