@@ -270,8 +270,8 @@ class T3Source extends EventEmitter {
       return;
     }
     this.inFlight = true;
-    if (process.platform === "win32") {
-      this.#pollWindows();
+    if (process.platform !== "darwin") {
+      this.#pollNativeSqlite();
       return;
     }
     const uri = `file:${this.db}?mode=ro`;
@@ -303,7 +303,7 @@ class T3Source extends EventEmitter {
     );
   }
 
-  #pollWindows() {
+  #pollNativeSqlite() {
     try {
       const rows = readSqlite(this.db, buildQuery(this.recentMinutes, { hasTurnItems: this.hasTurnItems }));
       const env = this.environmentId();

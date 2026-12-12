@@ -27,6 +27,9 @@ const DOWNLOAD_HOSTS = [/^github\.com$/, /^api\.github\.com$/, /^([a-z0-9-]+\.)*
  * ignores the variable.
  */
 function updatePolicy({ kind, packaged, debug = false, env = {}, platform = process.platform }) {
+  if (platform === "linux" && packaged && kind === "prod") {
+    return { enabled: false, reason: "Linux updates are manual. Download the latest Linux archive for your processor and extract it into a new folder." };
+  }
   if (platform !== "darwin" && platform !== "win32") return { enabled: false, reason: "Updates aren't available on this system" };
   const feedDir = env.POKEPETS_UPDATE_FEED;
   if (kind === "custom" && packaged && debug && feedDir) return { enabled: true, feed: { dir: path.resolve(feedDir) }, test: true };

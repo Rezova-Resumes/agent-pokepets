@@ -200,6 +200,7 @@ async function startFakeT3({ environmentId = "11111111-2222-3333-4444-5555555555
 
 /** A reversible stand-in for safeStorage. */
 const testCipher = (available = true) => ({
+  getSelectedStorageBackend: () => "gnome_libsecret",
   isEncryptionAvailable: () => available,
   encryptString: (s) => Buffer.from(Buffer.from(s, "utf8").map((b) => b ^ 0x5a)),
   decryptString: (b) => Buffer.from(b.map((x) => x ^ 0x5a)).toString("utf8"),

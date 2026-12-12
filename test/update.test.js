@@ -44,7 +44,9 @@ test("only the installed app checks GitHub; dev builds and test profiles never d
   ]) {
     assert.equal(updatePolicy({ platform: "darwin", ...p }).enabled, false, JSON.stringify(p));
   }
-  assert.equal(updatePolicy({ kind: "prod", packaged: true, platform: "linux" }).enabled, false);
+  const linux = updatePolicy({ kind: "prod", packaged: true, platform: "linux" });
+  assert.equal(linux.enabled, false);
+  assert.match(linux.reason, /Linux updates are manual.*archive/);
 });
 
 test("the fake feed works only in a packaged throwaway profile with POKEPETS_DEBUG, never in the installed one", () => {
@@ -74,7 +76,10 @@ test("a test profile never targets the installed app, and odd install locations 
   const env = { LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local" };
   const exe = path.join(env.LOCALAPPDATA, "Programs", "Agent PokePets", "Agent PokePets.exe");
   assert.equal(winTargetProblem({ execPath: exe, env, test: false }), null);
-  assert.match(winTargetProblem({ execPath: "C:\\dist\\Agent PokePets.exe", env, test: false }), /somewhere else/);
+  const portable = winTargetProblem({ execPath: "C:\\dist\\Agent PokePets.exe", env, test: false });
+  assert.ok(portable.includes("%LOCALAPPDATA%\\Programs\\Agent PokePets"));
+  assert.doesNotMatch(portable, /npm/);
+  assert.match(winTargetProblem({ execPath: exe, env: {}, test: false }), /Download updates manually/);
   assert.match(winTargetProblem({ execPath: exe, env, test: true }), /Test profiles stop before the swap/);
 });
 

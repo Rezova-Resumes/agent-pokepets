@@ -35,6 +35,7 @@ function simulatedKeychain(base, spec, { now = Date.now } = {}) {
   const noKey = () => modes.has("deny") || modes.has("unavailable");
   return {
     calls,
+    getSelectedStorageBackend: () => base.getSelectedStorageBackend?.(),
     isEncryptionAvailable() {
       touch("isEncryptionAvailable");
       return noKey() ? false : base.isEncryptionAvailable();

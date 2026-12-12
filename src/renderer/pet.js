@@ -807,7 +807,7 @@ function hoverAt(point) {
   setHover(onPet, onPet || onTray);
 }
 
-if (api.platform === "win32") {
+if (api.platform === "win32" || api.platform === "linux") {
   api.onPetCursor(hoverAt);
 } else {
   document.addEventListener("mousemove", (ev) => hoverAt({ x: ev.clientX, y: ev.clientY }));

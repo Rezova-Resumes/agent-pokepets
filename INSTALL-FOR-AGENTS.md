@@ -24,7 +24,7 @@ git --version
 
 - If Node is missing or older than 22.13, install it (macOS: `brew install node` or nvm; Windows: `winget install OpenJS.NodeJS.LTS` or nvm-windows) and recheck.
 - If `xcrun swiftc` fails, ask the user to run `xcode-select --install` (it opens an installer they confirm) and recheck.
-- Linux isn't supported yet. Stop and tell the user if the machine isn't macOS or Windows.
+- For experimental Linux builds, follow the [Linux instructions](README.md#linux-experimental) instead of the steps below. Stop here on other systems.
 
 If you're running inside an Electron-based host (T3 Code, VS Code, Cursor), it may set
 `ELECTRON_RUN_AS_NODE=1`. That breaks Electron, so clear it before running build and launch commands

@@ -31,6 +31,9 @@
     "verify:keychain": "npm run package && node scripts/verify-keychain.mjs --real-keychain",
     "screens:quickchat": "node scripts/quickchat-screens.mjs",
     "install-app:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-win.ps1",
+    "downloads": "node scripts/release.mjs downloads",
+    "package:linux": "node scripts/package.mjs --linux",
+    "package:linux:arm64": "node scripts/package.mjs --linux --arm64",
     "package:win": "node scripts/package.mjs --win",
     "package:win:arm64": "node scripts/package.mjs --win --arm64"
   },

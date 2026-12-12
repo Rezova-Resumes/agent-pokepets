@@ -19,13 +19,16 @@ import { buildHelper } from "./build-helper.mjs";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dev = process.argv.includes("--dev");
 const win = process.argv.includes("--win");
-if (win && dev) throw new Error("--dev is for signed macOS development builds");
+const linux = process.argv.includes("--linux");
+if (win && linux) throw new Error("Choose one target platform");
+const mac = !win && !linux;
+if (!mac && dev) throw new Error("--dev is for signed macOS development builds");
 
 export const PROD_ID = "com.osirispatience.agent-pokepets";
 export const DEV_ID = "com.osirispatience.agent-pokepets.dev";
 export const CHANNEL_FILE = "pokepets-channel.json";
 
-const extraResource = win ? [] : [buildHelper()];
+const extraResource = mac ? [buildHelper()] : [];
 if (dev) {
   // The marker that makes profile.js pick the "devapp" profile instead of the installed app's.
   const dir = path.join(ROOT, "dist/dev-channel");
@@ -37,11 +40,11 @@ if (dev) {
 const [appPath] = await packager({
   dir: ROOT,
   name: dev ? "Agent PokePets Dev" : "Agent PokePets",
-  platform: win ? "win32" : "darwin",
-  arch: win && !process.argv.includes("--arm64") ? "x64" : "arm64",
+  platform: win ? "win32" : linux ? "linux" : "darwin",
+  arch: !mac && !process.argv.includes("--arm64") ? "x64" : "arm64",
   out: path.join(ROOT, "dist"),
   overwrite: true,
-  ...(win ? {
+  ...(linux ? {} : win ? {
     icon: path.join(ROOT, "assets/icon.ico"),
     win32metadata: { CompanyName: "Agent PokePets", FileDescription: "Agent PokePets" },
   } : {

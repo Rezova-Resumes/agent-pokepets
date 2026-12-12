@@ -50,7 +50,7 @@ class CodexReadSource extends EventEmitter {
     const filter = [...new Set(ids)].map((id) => `'${id}'`).join(", ");
     const sql = `select thread_id, last_published_turn from thread_read_receipts
       where thread_id in (${filter}) and first_unread_turn is null and last_published_turn is not null`;
-    if (process.platform === "win32") {
+    if (process.platform !== "darwin") {
       let rows;
       try {
         rows = readSqlite(this.db, sql);
