@@ -32,7 +32,9 @@ const SETTLED_SQL = `(coalesce(settledOverride in ('settled', 1), 0)
 
 function buildQuery(recentMinutes, { hasTurnItems = true } = {}) {
   const minutes = Math.max(1, Math.floor(Number(recentMinutes) || 60));
-  const failureSelect = hasTurnItems
+  // Parent turn items survive the child being read, auto-settled or aged out of recent.
+  // Only read identifiers and status for this exact run, never the worker prompt/result.
+  const turnSelect = hasTurnItems
     ? `,
   (select json_object(
       'class', json_extract(i.payload_json, '$.failure.class'),
@@ -42,7 +44,16 @@ function buildQuery(recentMinutes, { hasTurnItems = true } = {}) {
       'resetAt', json_extract(i.payload_json, '$.failure.resetAt')
     ) from orchestration_v2_projection_turn_items i
      where i.thread_id = l.thread_id and i.run_id = l.run_id and i.type = 'error' and i.status = 'failed'
-     order by i.updated_at desc, i.ordinal desc, i.turn_item_id desc limit 1) as failureJson`
+     order by i.updated_at desc, i.ordinal desc, i.turn_item_id desc limit 1) as failureJson,
+  (select json_group_array(json_object(
+      'child', json_extract(i.payload_json, '$.childThreadId'),
+      'status', i.status,
+      'native', json_extract(i.payload_json, '$.origin') = 'provider_native'
+    )) from (
+      select status, payload_json from orchestration_v2_projection_turn_items
+      where thread_id = l.thread_id and run_id = l.run_id and type = 'subagent' and json_valid(payload_json)
+      order by ordinal, turn_item_id
+    ) i) as workersJson`
     : "";
   return `
 with latest as (
@@ -119,7 +130,7 @@ select l.thread_id as threadId, l.run_id as runId, l.provider, l.run_provider as
      order by e.sequence desc limit 1) as openThreadId,
   l.pendingRequests,
   (select substr(json_extract(m.payload_json, '$.text'), 1, 280) from orchestration_v2_projection_messages m
-     where m.thread_id = l.thread_id and m.role = 'assistant' order by m.updated_at desc limit 1) as lastMessage${failureSelect}
+     where m.thread_id = l.thread_id and m.role = 'assistant' order by m.updated_at desc limit 1) as lastMessage${turnSelect}
 from visible l
 left join projection_projects p on p.project_id = l.project_id
 order by coalesce(l.completed_at, l.requested_at) desc`;
@@ -222,6 +233,7 @@ function toSession(row, environmentId) {
     openInT3: row.openThreadId === row.threadId,
     // Settled in T3: done with, whatever the run or read state says. mergeSessions drops it.
     settled: isSettled(row),
+    runWorkers: row.workersJson ? JSON.parse(row.workersJson) : [],
     subagent: row.relationship === "subagent",
     parentId: row.parentThreadId ? `t3:${row.parentThreadId}` : null,
     providerThreadId: row.providerThreadId || null,

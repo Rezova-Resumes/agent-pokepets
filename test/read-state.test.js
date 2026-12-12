@@ -7,7 +7,7 @@ const { fixtureSql } = require("./fixtures/sqlite");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { mergeSessions, summarize } = require("../src/main/sessions");
+const { mergeSessions, summarize, trayEntries } = require("../src/main/sessions");
 const { buildQuery, toSession } = require("../src/main/sources/t3");
 const { FrontApp } = require("../src/main/sources/front-app");
 const { T3ReadGuard, T3_BUNDLE_ID } = require("../src/main/sources/t3-read");
@@ -148,6 +148,74 @@ test("T3 lists a parent whose turn ended hours ago while its subagent thread sti
 
   sql(`update orchestration_v2_projection_runs set status = 'completed', completed_at = '${old}' where thread_id in ('c', 'f');`);
   assert.deepEqual(rows(), [], "nothing old is listed once the subagent is done");
+});
+
+test("progress uses the current parent run, including settled results and only the latest retry per worker", (t) => {
+  const { sql, rows } = t3Db(t);
+  const now = iso(Date.now());
+  sql(`insert into orchestration_v2_projection_threads values
+         ('p', 'Parent', null, '{}', null, null),
+         ('c', 'Worker', null, '{"lineage":{"parentThreadId":"p","relationshipToParent":"subagent"}}', null, null);
+       insert into orchestration_v2_projection_runs values
+         ('p', 'run', 1, 'claude', null, 'running', '${now}', null),
+         ('c', 'child', 1, 'claude', 'native', 'running', '${now}', null);
+       insert into orchestration_v2_projection_turn_items values
+         ('a', 'p', 'old', 1, 'subagent', 'failed', '${now}', '{"childThreadId":"old"}'),
+         ('b', 'p', 'run', 2, 'subagent', 'completed', '${now}', '{"childThreadId":"done"}'),
+         ('c', 'p', 'run', 3, 'subagent', 'running', '${now}', '{"childThreadId":"c"}'),
+         ('d', 'p', 'run', 4, 'subagent', 'failed', '${now}', '{"childThreadId":"retry"}'),
+         ('e', 'p', 'run', 5, 'subagent', 'completed', '${now}', '{"childThreadId":"retry"}'),
+         ('f', 'p', 'run', 6, 'subagent', 'interrupted', '${now}', '{"childThreadId":"cancelled"}');`);
+  const parent = () => mergeSessions({ t3: rows(), settings })[0];
+  assert.deepEqual(parent().subagentProgress, { done: 2, total: 3, waiting: 0, failed: 0 });
+  assert.equal(parent().runWorkers, undefined, "the renderer needs counts only");
+  sql(`update orchestration_v2_projection_turn_items set status='completed' where turn_item_id='c';
+       update orchestration_v2_projection_threads set payload_json='{"settledOverride":"settled"}' where thread_id='c';`);
+  assert.deepEqual(parent().subagentProgress, { done: 3, total: 3, waiting: 0, failed: 0 });
+  assert.equal(parent().status, "working", "the parent is still writing");
+  sql(`update orchestration_v2_projection_runs set status='completed', completed_at='${now}' where thread_id='p';`);
+  assert.equal(parent().status, "ready");
+  assert.equal(parent().subagentProgress, undefined);
+  sql(`insert into orchestration_v2_projection_runs values ('p', 'next', 2, 'claude', null, 'running', '${now}', null);`);
+  assert.equal(parent().subagentProgress, undefined);
+});
+
+test("a hidden failure leaves the group without failing the parent, and requests take priority", () => {
+  const runWorkers = [{ child: "c0", status: "failed" }, { child: "c1", status: "running" }];
+  const t3 = family({ parent: { status: "working", runWorkers }, children: [{ status: "error" }, { status: "working" }] });
+  t3.push({ id: "other", source: "t3", status: "working", updatedAt: Date.now() });
+  const cards = mergeSessions({ t3, settings });
+  const parent = cards[0];
+  assert.equal(parent.id, "t3:p");
+  assert.equal(parent.status, "working");
+  assert.equal(summarize(cards).counts.error, 0);
+  assert.deepEqual(parent.subagentProgress, { done: 0, total: 2, waiting: 0, failed: 1 });
+  assert.equal(trayEntries(cards, { max: 1 }).entries[0].session, parent);
+  const shown = mergeSessions({ t3, settings: { ...settings, showSubagents: true } });
+  assert.equal(shown[0].id, "t3:c0");
+  assert.equal(byId(shown).get("t3:p").subagentFailure, undefined);
+  t3[2].status = "waiting";
+  const ask = mergeSessions({ t3, settings })[0];
+  assert.equal(ask.status, "waiting");
+  assert.equal(ask.subagentRequest, t3[2].title);
+  assert.equal(ask.subagentProgress.waiting, 1);
+  assert.equal(ask.subagentProgress.failed, 1);
+  t3[1].status = "working";
+  assert.equal(mergeSessions({ t3, settings })[0].subagentProgress.failed, 0, "a live retry supersedes failure");
+});
+
+test("unmatched hooks keep active counts, matching hooks are deduped, native items can report progress", () => {
+  const runWorkers = [{ child: "done", status: "completed" }, { child: "c0", status: "running" }];
+  const t3 = family({ parent: { status: "working", runWorkers }, children: [{ status: "working" }] });
+  const parent = (...ids) => mergeSessions({ t3, settings, subagents: () => ids })[0];
+  assert.equal(parent("claude:native-0").subagentProgress.total, 2);
+  assert.equal(parent("extra").subagentProgress, undefined);
+  assert.equal(parent("extra").subagentCount, 2);
+  t3[1].id = "t3:earlier";
+  assert.equal(parent().subagentProgress, undefined, "a child from another run has no known total here");
+  t3.pop();
+  runWorkers[1].native = true;
+  assert.deepEqual(parent().subagentProgress, { total: 2, done: 1, failed: 0, waiting: 0 });
 });
 
 test("T3 rows carry when the latest visit happened and which thread is open", (t) => {
