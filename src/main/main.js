@@ -300,6 +300,7 @@ function view() {
     health: {
       t3: t3.available,
       hookEvents: hooks.lastEventAt,
+      verifiedHooks: [...hooks.verifiedHooks],
       hooks: safeHookStatus(),
       agents: agentFolders(),
     },
@@ -1168,7 +1169,10 @@ function registerIpc() {
   handle("install-hooks", (opts) => {
     hooksGuard();
     try {
-      return hooksInstall.install({ antigravity: opts?.antigravity === true });
+      const antigravity = opts?.antigravity === true;
+      const result = hooksInstall.install({ antigravity });
+      hooks.resetVerification(antigravity);
+      return result;
     } finally {
       broadcast();
     }
@@ -1176,7 +1180,10 @@ function registerIpc() {
   handle("uninstall-hooks", (opts) => {
     hooksGuard();
     try {
-      return hooksInstall.uninstall({ antigravity: opts?.antigravity === true });
+      const antigravity = opts?.antigravity === true;
+      const result = hooksInstall.uninstall({ antigravity });
+      hooks.resetVerification(antigravity);
+      return result;
     } finally {
       broadcast();
     }

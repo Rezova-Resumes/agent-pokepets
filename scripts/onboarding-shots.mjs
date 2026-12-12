@@ -204,6 +204,7 @@ await panel.press("Enter");
 await until(async () => (await step(panel)) === "starter", "starter step");
 check((await focusedKey(panel))?.startsWith("starter:"), "Enter goes to the starter picker, focus on the first starter");
 await shootPanel(panel, "02-starter", "Choose your starter");
+check(await panel.eval(`document.querySelector(".guide-body p").textContent.includes(state.settings.tokensPerXp.toLocaleString()) && document.querySelector(".guide-body p").textContent.includes("evolve")`), "starter picker explains the configured XP rate and evolution");
 check(await panel.eval(`document.querySelector("#guide-title").textContent === "Choose your starter"`), "starter heading");
 check(await panel.eval(`[...document.querySelectorAll(".starter-art")].every(box => box.offsetWidth === 42 && box.offsetHeight === 42)`), "equal starter artwork slots");
 
@@ -223,7 +224,7 @@ check(await panel.eval(`!document.querySelector('[data-key="guide:install"]')`),
 await shootPanel(panel, "03-agents-fresh", "Connect your agents, fresh throwaway profile: nothing installed, dev copy");
 
 // The same step with made-up statuses an empty HOME can't produce: the installed app, T3 Code
-// running, Claude Code hooked up, Codex and Antigravity found but not connected, Kiro tokens.
+// running, Claude Code hooked up, Codex missing hooks, Antigravity awaiting activity, Kiro tokens.
 const SAMPLE_AGENTS = `(() => {
   window.realState ??= structuredClone(state);
   const s = structuredClone(window.realState);
@@ -231,7 +232,8 @@ const SAMPLE_AGENTS = `(() => {
   s.profile = { ...s.profile, dev: false, kind: "prod", manageHooks: true, manageLoginItem: true };
   s.health.t3 = true;
   s.health.agents = { t3: true, claude: true, codex: true, antigravity: true, kiro: true };
-  s.health.hooks = { claude: { installed: true }, codex: { installed: false }, antigravity: { installed: false } };
+  s.health.hooks = { claude: { installed: true }, codex: { installed: false }, antigravity: { installed: true } };
+  s.health.verifiedHooks = ["claude"];
   s.usage.byProvider = { claude: 4200000, kiro: 310000 };
   s.t3Connection = { status: "connected", access: "approval-required" };
   state = s;
@@ -242,7 +244,7 @@ const SAMPLE_AGENTS = `(() => {
 const RESTORE = `(() => { if (window.realState) state = window.realState; window.realState = undefined; guideKey = null; render(); return true; })()`;
 await shootPanel(panel, "04-agents-sample-data", "Connect your agents with sample data: installed app, T3 Code connected, Codex hook missing (Install offered)", SAMPLE_AGENTS);
 const sampleRows = await panel.eval(`[...document.querySelectorAll(".guide-agent")].map((r) => r.dataset.tone + ":" + r.querySelector(".guide-status").textContent)`);
-check(sampleRows.join() === "ok:Connected,ok:Connected,warn:Not connected,muted:Optional,ok:Counting tokens", `sample data statuses read ${sampleRows.join(", ")}`);
+check(sampleRows.join() === "ok:Connected,ok:Verified,warn:Not connected,muted:Hooks installed,ok:Counting tokens", `sample data statuses read ${sampleRows.join(", ")}`);
 check(await panel.eval(`Boolean(document.querySelector('[data-key="guide:install"]')) && document.activeElement?.dataset.key !== "guide:install-antigravity"`), "the installed app gets an explicit Install hooks button");
 await panel.eval(RESTORE);
 await until(async () => (await panel.eval(`!document.querySelector('[data-key="guide:install"]')`)), "real state back");

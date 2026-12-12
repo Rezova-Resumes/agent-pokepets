@@ -63,19 +63,56 @@ test("a computer with no agents lists every supported agent as not found", () =>
   for (const x of Object.values(a)) assert.equal(x.tone, "muted", x.id);
 });
 
-test("connected means a real signal: T3's thread list is readable or the hook is installed", () => {
+test("T3 can read its threads while installed standalone hooks still await verification", () => {
   const a = byId(state({
     health: { t3: true, hooks: { claude: { installed: true }, codex: { installed: false }, antigravity: { installed: true } }, agents: { codex: true } },
     t3Connection: { status: "connected" },
   }));
   assert.equal(a.t3.label, "Connected");
   assert.match(a.t3.hint, /Quick Chat is signed in/);
-  assert.equal(a.claude.label, "Connected");
-  assert.equal(a.claude.tone, "ok");
+  assert.equal(a.claude.label, "Hooks installed");
+  assert.equal(a.claude.tone, "muted");
   assert.equal(a.codex.label, "Not connected");
   assert.equal(a.codex.tone, "warn");
   assert.match(a.codex.hint, /threads in T3 Code already show up/);
-  assert.equal(a.antigravity.label, "Connected");
+  assert.equal(a.antigravity.label, "Hooks installed");
+});
+
+test("only accepted standalone activity verifies each hook during this launch", () => {
+  const { HookSource } = require("../src/main/sources/hooks");
+  const source = new HookSource({});
+  const payload = { session_id: "test", hook_event_name: "UserPromptSubmit" };
+  const s = state();
+  for (const hook of Object.values(s.health.hooks)) hook.installed = true;
+  const rows = () => {
+    s.health.verifiedHooks = [...source.verifiedHooks];
+    return byId(s);
+  };
+  source.ingest({ agent: "claude", env: { t3ThreadId: "t3" }, payload });
+  source.ingest({ agent: "claude", env: {}, payload: { ...payload, session_id: "" } });
+  source.ingest({ agent: "codex", env: {}, payload: { ...payload, hook_event_name: "PostToolUse" } });
+  assert.equal(source.verifiedHooks.size, 0);
+  source.ingest({ agent: "claude", env: {}, payload });
+  assert.equal(rows().claude.label, "Verified");
+  assert.equal(rows().codex.label, "Hooks installed");
+  source.ingest({ agent: "codex", env: {}, payload });
+  assert.equal(rows().codex.label, "Verified");
+  source.ingest({ agent: "antigravity", env: {}, payload: {
+    hookEventName: "PreInvocation", conversationId: "ec33ebf9-0cba-4100-8142-c61503f6c587",
+  } });
+  assert.equal(rows().antigravity.label, "Verified");
+  s.settings.sources.codex = false;
+  assert.equal(rows().codex.label, "Off");
+  s.settings.sources.codex = true;
+  s.health.hooks.antigravity.disabled = true;
+  assert.equal(rows().antigravity.label, "Turned off");
+  s.health.hooks.antigravity.disabled = false;
+  source.resetVerification(false);
+  assert.equal(rows().claude.label, "Hooks installed");
+  assert.equal(rows().codex.label, "Hooks installed");
+  assert.equal(rows().antigravity.label, "Verified");
+  source.resetVerification(true);
+  assert.equal(rows().antigravity.label, "Hooks installed");
 });
 
 test("found but not set up, tokens seen, turned off and unreadable hooks each say so", () => {

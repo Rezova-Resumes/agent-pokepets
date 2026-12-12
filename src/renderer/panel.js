@@ -1031,11 +1031,16 @@ function renderSettings() {
     })) : null,
   ];
 
-  // Only for a problem with this provider's own hook; the Hooks row covers "none installed".
+  const statuses = Onboarding.agentStatuses(state);
   const sourceHint = (key) => {
     if (!manageHooks || !s.sources[key] || hooks.error) return null;
     const h = hooks[key];
     if (!h || h.error) return warn("Can't read its hook settings. See Hooks.");
+    if (h.installed || key === "antigravity") {
+      if (!h.installed && !h.conflict && !h.disabled) return null;
+      const provider = statuses.find((a) => a.id === key);
+      return `${provider.label} · ${provider.hint}`;
+    }
     const other = hooks[key === "claude" ? "codex" : "claude"];
     return !h.installed && other?.installed ? warn("Hook not installed. See Hooks.") : null;
   };
@@ -1043,7 +1048,7 @@ function renderSettings() {
     field("T3 Code", s.sources.t3 && !state.health.t3 ? warn("Not found. Open T3 Code to see its threads.") : null, toggle("T3 Code", s.sources.t3, (v) => set({ sources: { t3: v } }))),
     field("Claude Code (terminal)", sourceHint("claude"), toggle("Claude Code (terminal)", s.sources.claude, (v) => set({ sources: { claude: v } }))),
     field("Codex (terminal & app)", sourceHint("codex"), toggle("Codex (terminal & app)", s.sources.codex, (v) => set({ sources: { codex: v } }))),
-    field("Antigravity", null, toggle("Antigravity", s.sources.antigravity, (v) => set({ sources: { antigravity: v } }))),
+    field("Antigravity", sourceHint("antigravity"), toggle("Antigravity", s.sources.antigravity, (v) => set({ sources: { antigravity: v } }))),
     field("Subagent threads", "Parent cards already count them", toggle("Subagent threads", s.showSubagents, (v) => set({ showSubagents: v }))),
     field(
       "Notifications",
@@ -1201,7 +1206,7 @@ function guideWelcome() {
       point(STATUS.working.color, "Working.", "See which agents are busy."),
       point(STATUS.waiting.color, "Needs you.", "Know when one is waiting for an answer."),
       point(STATUS.ready.color, "Ready for review.", "Click its card to open the thread."),
-      point("var(--accent)", "Levels up.", "It earns XP from the tokens your agents use."),
+      point("var(--accent)", "Levels up.", "Agent tokens earn XP. Finished runs and daily streaks give bonus XP."),
     ),
     el("div", { class: "guide-actions" }, guideButton("Get started", "guide:next", () => guideTo("starter"), { primary: true, attrs: { "data-default": "" } })),
   ];
@@ -1242,7 +1247,7 @@ function guideStarter() {
     el(
       "p",
       {},
-      "Your starter earns XP as your agents work. A wild Pokémon appears every ",
+      `Earn 1 XP per ${state.settings.tokensPerXp.toLocaleString()} tokens. Level up to evolve. Meet a wild Pokémon every `,
       fmtTokens(state.settings.encounterEvery),
       " tokens.",
     ),
@@ -1286,7 +1291,7 @@ function guideAgents() {
   if (guideHooks.error) install.push(el("p", { class: "warn", role: "alert" }, guideHooks.error));
   return [
     el("h2", { id: "guide-title" }, "Connect your agents"),
-    el("p", {}, "PokePets shows what these agents report. It only changes their settings when you press Install."),
+    el("p", {}, "Start a task to see its card. You can check these connections again in Settings → Agents."),
     el("ul", { class: "guide-agents", "aria-label": "Supported agents" }, rows),
     install.length ? el("div", { class: "guide-offer" }, install) : null,
     offer.blocked ? el("p", { class: "guide-note" }, "This is a development or test copy, so it never changes agent hooks. The installed app can add them.") : null,
@@ -1315,7 +1320,7 @@ function renderGuide() {
 
   const data = {
     welcome: () => [state.settings.animation],
-    starter: () => [g.starters, state.settings.encounterEvery, guideStarterError],
+    starter: () => [g.starters, state.settings.tokensPerXp, state.settings.encounterEvery, guideStarterError],
     agents: () => [Onboarding.agentStatuses(state), Onboarding.setupOffer(state), guideHooks],
   }[guide.step]();
   const key = JSON.stringify([guide, data]);
