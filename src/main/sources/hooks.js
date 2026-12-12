@@ -163,6 +163,11 @@ class HookSource extends EventEmitter {
     this.server = null;
     this.lastEventAt = null;
     this.recent = [];
+    this.verifiedHooks = new Set(); // Standalone providers seen since launch or hook setup.
+  }
+
+  resetVerification(antigravity) {
+    for (const key of antigravity ? ["antigravity"] : ["claude", "codex"]) this.verifiedHooks.delete(key);
   }
 
   start() {
@@ -362,6 +367,7 @@ class HookSource extends EventEmitter {
       open,
     };
     this.sessions.set(id, session);
+    this.verifiedHooks.add(agent);
     this.emit("change");
   }
 

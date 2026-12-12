@@ -20,14 +20,19 @@
     return status("muted", "Not found", "Its threads show up on their own once it's installed.");
   }
 
+  function installedStatus(s, key) {
+    if (s.health.verifiedHooks?.includes(key)) return status("ok", "Verified", "Received activity since you opened PokePets.");
+    const approve = key === "codex" ? " Codex may ask you to approve the hooks." : "";
+    return status("muted", "Hooks installed", `Start a task outside T3 to verify.${approve}`);
+  }
+
   /** Claude Code or Codex outside T3: hooks report its sessions. */
   function terminalStatus(s, key, name) {
     if (s.settings?.sources?.[key] === false) return status("off", "Off", "Turned off in Settings → Agents");
     const hooks = s.health?.hooks ?? {};
     const h = hooks[key];
     if (hooks.error || !h || h.error) return status("warn", "Can't check", "Its hook settings can't be read. See Settings → Hooks.");
-    const approve = key === "codex" ? " Codex may ask you to approve them once." : "";
-    if (h.installed) return status("ok", "Connected", `Hooks installed, so terminal sessions show up live.${approve}`);
+    if (h.installed) return installedStatus(s, key);
     const seen = s.health?.agents?.[key] || (s.usage?.byProvider?.[key] ?? 0) > 0;
     if (seen) return status("warn", "Not connected", `Found on this computer. Its sessions need the hooks.${s.health?.t3 ? ` ${name} threads in T3 Code already show up.` : ""}`);
     return status("muted", "Not found", `Install the hooks after you install ${name}.`);
@@ -38,7 +43,7 @@
     const h = s.health?.hooks?.antigravity;
     if (!h || h.error || h.conflict) return status("warn", "Can't check", "Its hook settings can't be read. See Settings → Hooks.");
     if (h.disabled) return status("warn", "Turned off", "The hook is off in Antigravity. Turn it on there.");
-    if (h.installed) return status("ok", "Connected", "Hooks installed, so its conversations show up.");
+    if (h.installed) return installedStatus(s, "antigravity");
     if (s.health?.agents?.antigravity || (s.usage?.byProvider?.antigravity ?? 0) > 0) return status("muted", "Optional", "Found on this computer. Optional hooks add its conversation cards.");
     return status("muted", "Not found", "Optional. Supported if you use it.");
   }
