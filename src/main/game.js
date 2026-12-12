@@ -73,6 +73,27 @@ function equipped(state) {
   return state.pets.find((p) => p.uid === state.equippedUid) ?? null;
 }
 
+/**
+ * What a species evolves into, for previews: the straight line of stages from it (each with the
+ * level and method that reaches it), and the options where the line splits, such as Eevee's.
+ */
+function evolutionLine(speciesId, pokedex) {
+  const stages = [];
+  let species = byId(pokedex, speciesId);
+  let via = null;
+  for (let guard = 0; species && guard < 5; guard++) {
+    stages.push({ id: species.id, name: species.name, level: via?.level ?? null, method: via?.method ?? null });
+    if (species.evolvesTo.length !== 1) break;
+    via = species.evolvesTo[0];
+    species = byId(pokedex, via.id);
+  }
+  const last = byId(pokedex, stages.at(-1)?.id);
+  const branches = last && last.evolvesTo.length > 1
+    ? last.evolvesTo.map((e) => ({ id: e.id, name: byId(pokedex, e.id)?.name ?? `#${e.id}`, level: e.level, method: e.method }))
+    : [];
+  return { stages, branches };
+}
+
 /** Evolution targets this pet can take right now. */
 function evolutionOptions(pet, pokedex) {
   const species = byId(pokedex, pet.speciesId);
@@ -391,6 +412,7 @@ module.exports = {
   updatePet,
   equipped,
   evolutionOptions,
+  evolutionLine,
   formsOf,
   setForm,
   petStars,
