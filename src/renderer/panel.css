@@ -595,6 +595,7 @@ footer {
 .btn:disabled {
   opacity: 0.45;
 }
+#tab-settings select,
 input[type="text"],
 input[type="number"] {
   font: inherit;
@@ -765,7 +766,7 @@ input[type="number"]:focus {
 #tab-settings .field .label small.warn {
   color: var(--warn);
 }
-#tab-settings :is(button, input, summary, a):focus-visible {
+#tab-settings :is(button, input, select, summary, a):focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: 2px;
 }

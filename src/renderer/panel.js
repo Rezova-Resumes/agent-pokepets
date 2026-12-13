@@ -988,7 +988,7 @@ const section = (title, rows) => {
 
 function renderSettings() {
   const root = $("tab-settings");
-  if (recording) return;
+  if (recording || root.querySelector("select:open")) return;
   if (root.contains(document.activeElement) && document.activeElement.tagName === "INPUT" && document.activeElement.type !== "checkbox") return;
   const focusKey = root.contains(document.activeElement) ? document.activeElement.dataset.key : null;
   // The toggle event that records advancedOpen fires after a click, so read the live state too.
@@ -1046,6 +1046,16 @@ function renderSettings() {
   };
   const agents = [
     field("T3 Code", s.sources.t3 && !state.health.t3 ? warn("Not found. Open T3 Code to see its threads.") : null, toggle("T3 Code", s.sources.t3, (v) => set({ sources: { t3: v } }))),
+    IS_MAC && s.sources.t3 && field(
+      "T3 browser",
+      el("small", { id: "t3-browser-hint" }, "When this browser is in front, any tab can clear a T3 Ready card."),
+      el(
+        "select",
+        { "aria-label": "T3 browser", "aria-describedby": "t3-browser-hint", "data-key": "T3 browser", onchange: (e) => set({ t3Browser: e.target.value }) },
+        el("option", { value: "off" }, "Off"),
+        state.t3Browsers.map((name) => el("option", { value: name, selected: name === s.t3Browser }, name)),
+      ),
+    ),
     field("Claude Code (terminal)", sourceHint("claude"), toggle("Claude Code (terminal)", s.sources.claude, (v) => set({ sources: { claude: v } }))),
     field("Codex (terminal & app)", sourceHint("codex"), toggle("Codex (terminal & app)", s.sources.codex, (v) => set({ sources: { codex: v } }))),
     field("Antigravity", sourceHint("antigravity"), toggle("Antigravity", s.sources.antigravity, (v) => set({ sources: { antigravity: v } }))),
