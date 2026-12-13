@@ -233,11 +233,13 @@ function speciesName(id) {
   return POKEDEX[id - 1]?.name ?? `#${id}`;
 }
 
-function petView(pet) {
+function petView(pet, gameState) {
   const level = game.levelForXp(pet.xp);
   const floor = game.xpForLevel(level);
   const next = level >= 100 ? floor : game.xpForLevel(level + 1);
   const species = POKEDEX[pet.speciesId - 1];
+  const targets = game.evolutionTargets(pet, POKEDEX, gameState);
+  const options = targets.filter((target) => target.level <= level);
   return {
     uid: pet.uid,
     speciesId: pet.speciesId,
@@ -255,9 +257,9 @@ function petView(pet) {
     nextEvolutionStars: game.nextEvolutionStars(pet, POKEDEX),
     forms: game.formsOf(pet.speciesId, POKEDEX).map((id) => ({ id, name: speciesName(id) })),
     everstone: pet.everstone,
-    awaitingChoice: Boolean(pet.awaitingChoice),
-    options: game.evolutionOptions(pet, POKEDEX).map((o) => ({ id: o.id, name: speciesName(o.id), method: o.method })),
-    nextEvolution: (species?.evolvesTo ?? []).map((e) => ({ id: e.id, name: speciesName(e.id), level: e.level, method: e.method })),
+    awaitingChoice: Boolean(pet.awaitingChoice && options.length),
+    options: options.map((o) => ({ id: o.id, name: speciesName(o.id), method: o.method })),
+    nextEvolution: targets.map((e) => ({ id: e.id, name: speciesName(e.id), level: e.level, method: e.method })),
     origin: pet.origin,
     caughtAt: pet.caughtAt,
   };
@@ -275,7 +277,7 @@ function view() {
       needsStarter: g.pets.length === 0,
       starters: STARTER_VIEW,
       equippedUid: g.equippedUid,
-      pets: g.pets.map(petView),
+      pets: g.pets.map((pet) => petView(pet, g)),
       lifetimeTokens: g.lifetimeTokens,
       tokensToEncounter: g.nextEncounterAt == null ? s.encounterEvery : Math.max(0, g.nextEncounterAt - g.lifetimeTokens),
       encounterEvery: s.encounterEvery,
@@ -345,11 +347,14 @@ function safeHookStatus() {
 
 function broadcast() {
   clearTimeout(broadcastTimer);
-  broadcastTimer = setTimeout(() => {
-    const v = view();
-    for (const w of [petWin, panelWin]) if (w && !w.isDestroyed()) w.webContents.send("state", v);
-    updateTray(v);
-  }, 60);
+  broadcastTimer = setTimeout(broadcastNow, 60);
+}
+
+function broadcastNow() {
+  clearTimeout(broadcastTimer);
+  const v = view();
+  for (const w of [petWin, panelWin]) if (w && !w.isDestroyed()) w.webContents.send("state", v);
+  updateTray(v);
 }
 
 function sendEvent(evt) {
@@ -1073,10 +1078,10 @@ function registerIpc() {
     gameStore.save();
     broadcast();
   });
-  handle("choose-encounter", (id, speciesId) => {
+  handle("choose-encounter", (id, speciesId, shiny) => {
     const previous = gameStore.data;
     const next = structuredClone(previous);
-    const events = game.chooseEncounter(next, String(id), Number(speciesId), { pokedex: POKEDEX });
+    const events = game.chooseEncounter(next, String(id), Number(speciesId), { pokedex: POKEDEX, shiny });
     gameStore.data = next;
     try {
       gameStore.save();
@@ -1084,10 +1089,15 @@ function registerIpc() {
       gameStore.data = previous;
       throw err;
     }
-    if (!settings().petVisible) setPetVisible(true);
-    panelWin?.hide();
-    handleGameEvents(events);
-    broadcast();
+    const caught = events.some((event) => event.type === "encounter");
+    if (caught) {
+      if (!settings().petVisible) setPetVisible(true);
+      panelWin?.hide();
+      handleGameEvents(events);
+    }
+    // Deliver the replacement before the renderer re-enables the Catch button.
+    broadcastNow();
+    return caught;
   });
   handle("set-form", (uid, formId) => {
     game.setForm(gameStore.data, String(uid), Number(formId), { pokedex: POKEDEX });

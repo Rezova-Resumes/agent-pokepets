@@ -11,6 +11,8 @@ const POKEDEX = require("../data/pokedex.json");
 const settings = { tokensPerXp: 25_000, encounterEvery: 100_000_000 };
 const ctx = (rng = () => 0.5) => ({ pokedex: POKEDEX, settings, rng });
 const level = (s) => game.levelForXp(game.equipped(s).xp);
+const sequence = (...draws) => () => draws.shift();
+const byNumber = (id) => POKEDEX[id - 1];
 
 function starter(id) {
   const s = game.initialState();
@@ -172,14 +174,127 @@ test("changing the encounter threshold keeps proportional progress", () => {
   assert.equal(s.nextEncounterAt - s.lifetimeTokens, 50_000_000);
 });
 
-test("shiny encounters come up about 1 in 20", () => {
-  assert.equal(game.SHINY_ODDS, 1 / 20);
-  let seed = 42;
-  const rng = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+test("encounter rolls use the stated shiny odds before and after the perk", () => {
   const s = starter(1);
-  let shiny = 0;
-  for (let i = 0; i < 20000; i++) if (game.rollEncounter(s, POKEDEX, rng).shiny) shiny++;
-  assert.ok(shiny > 850 && shiny < 1150, `${shiny} shinies in 20000`);
+  for (const [stars, odds] of [[0, 20], [100, 16]]) {
+    const perks = game.perksFor(stars);
+    assert.equal(game.rollEncounter(s, POKEDEX, sequence(1 / odds - 0.001, 0, 0.5), perks).shiny, true);
+    assert.equal(game.rollEncounter(s, POKEDEX, sequence(1 / odds, 0, 0.5), perks).shiny, false);
+  }
+});
+
+test("regular and shiny repeats unlock independently after exhausting that variant", () => {
+  const pokedex = [byNumber(128), byNumber(132)]; // Tauros and Ditto
+  for (const exhausted of [false, true]) {
+    const s = game.initialState();
+    s.pets.push(
+      { speciesId: 128, shiny: exhausted },
+      { speciesId: 132, shiny: exhausted },
+      { speciesId: 128, shiny: !exhausted },
+    );
+    for (const shiny of [false, true]) {
+      const rolled = game.rollEncounter(s, pokedex, sequence(shiny ? 0 : 0.5, 0, 0.5));
+      const expected = shiny === exhausted ? 128 : 132;
+      assert.equal(rolled.shiny, shiny);
+      assert.equal(rolled.species.id, expected);
+      s.pendingEncounters.push({
+        id: "test", milestone: 100,
+        options: [{ speciesId: expected, name: rolled.species.name, level: rolled.level, shiny }],
+      });
+      const [event] = game.chooseEncounter(s, "test", expected, { pokedex });
+      assert.equal(event.type, "encounter");
+      assert.equal(s.pets.at(-1).shiny, shiny);
+    }
+  }
+});
+
+test("two choices can offer both variants of the last species without dropping a shiny", () => {
+  const s = starter(4);
+  game.equipped(s).everstone = true;
+  const pokedex = [byNumber(1), byNumber(4)];
+  // Older saves may have repeats. Give this one the 200-star choice perk.
+  for (let i = 0; i < 199; i++) s.pets.push({ speciesId: 4, shiny: true });
+  game.addTokens(s, settings.encounterEvery, { pokedex, settings, rng: sequence(0.5, 0, 0, 0, 0, 0) });
+  const [{ id, options }] = s.pendingEncounters;
+  assert.deepEqual(options.map((o) => [o.speciesId, o.shiny]), [[1, false], [1, true]]);
+  for (const shiny of [false, true]) {
+    const restored = JSON.parse(JSON.stringify(s));
+    const [caught] = game.chooseEncounter(restored, id, 1, { pokedex, shiny });
+    assert.equal(caught.shiny, shiny);
+    assert.equal(restored.pets.at(-1).shiny, shiny);
+    assert.equal(restored.pendingEncounters.length, 0);
+  }
+  // Both slots rolling the same variant gives one valid choice, never a premature repeat.
+  game.addTokens(s, settings.encounterEvery, { pokedex, settings, rng: () => 0 });
+  assert.deepEqual(s.pendingEncounters[1].options, [options[1]]);
+});
+
+test("refreshing a stale shiny keeps the valid regular choice even if only its shiny is left", () => {
+  const pokedex = [byNumber(128), byNumber(132)];
+  const s = game.initialState();
+  s.pets.push({ speciesId: 128, shiny: true });
+  const regular = { speciesId: 132, name: "Ditto", level: 9, shiny: false };
+  const stale = { speciesId: 128, name: "Tauros", level: 7, shiny: true, odds: 16 };
+  s.pendingEncounters.push({ id: "old", milestone: 100, options: [regular, stale] });
+  const [refresh] = game.chooseEncounter(s, "old", 128, { pokedex, shiny: true });
+  assert.equal(refresh.type, "encounter-ready");
+  assert.deepEqual(refresh.options[0], regular);
+  assert.equal(refresh.options[1].odds, 16);
+  const [caught] = game.chooseEncounter(s, "old", 132, { pokedex, shiny: true });
+  assert.equal(caught.shiny, true);
+  assert.equal(caught.speciesId, 132);
+});
+
+test("a queued shiny duplicate refreshes to another shiny and preserves its milestone and odds", () => {
+  const s = starter(1);
+  game.updatePet(s, s.equippedUid, { everstone: true }, ctx());
+  const rng = sequence(0, 0, 0.5, 0, 0, 0.5);
+  game.addTokens(s, settings.encounterEvery * 2, ctx(rng));
+  const restored = JSON.parse(JSON.stringify(s));
+  const [first, second] = restored.pendingEncounters;
+  assert.ok([first, second].every(({ options }) => options[0].speciesId === 1 && options[0].shiny));
+  game.chooseEncounter(restored, first.id, 1, ctx(() => 0.75));
+  assert.equal(restored.pets.filter((pet) => pet.speciesId === 1).length, 2);
+  const [refresh] = game.chooseEncounter(restored, second.id, 1, ctx(() => 0));
+  assert.equal(refresh.type, "encounter-ready");
+  assert.equal(refresh.id, second.id);
+  assert.equal(restored.pendingEncounters[0].milestone, second.milestone);
+  assert.equal(restored.pets.length, 2);
+  const [replacement] = refresh.options;
+  assert.notEqual(replacement.speciesId, 1);
+  assert.equal(replacement.shiny, true);
+  assert.equal(replacement.odds, 20);
+  const [caught] = game.chooseEncounter(restored, second.id, replacement.speciesId, ctx(() => 0.9));
+  assert.equal(caught.type, "encounter");
+  assert.equal(restored.pets.at(-1).metAtTokens, second.milestone);
+});
+
+test("a wild ancestor can be caught again for a missing branch after the previous pet evolves", () => {
+  const pokedex = [byNumber(128), ...[280, 281, 282, 475].map(byNumber)];
+  const s = game.initialState();
+  const first = { uid: "first", speciesId: 280, xp: game.xpForLevel(100) };
+  s.pets.push(first); // An older pet without caughtAsId or shiny.
+  const roll = (shiny = false) => game.rollEncounter(s, pokedex, sequence(shiny ? 0 : 0.5, 0.99, 0.5));
+  assert.equal(roll().species.id, 128);
+  game.equip(s, first.uid, { pokedex });
+  assert.equal(first.speciesId, 281);
+  assert.equal(roll().species.id, 128); // Existing Kirlia can still fill either branch.
+  game.evolve(s, first.uid, 282, { pokedex });
+  const { species, level } = roll();
+  assert.equal(species.id, 280);
+  s.pendingEncounters.push({
+    id: "branch", milestone: 100,
+    options: [{ speciesId: species.id, name: species.name, level, shiny: false }],
+  });
+  game.chooseEncounter(s, "branch", 280, { pokedex, rng: () => 0.7 });
+  const second = s.pets.at(-1);
+  second.xp = game.xpForLevel(100);
+  game.equip(s, second.uid, { pokedex });
+  assert.equal(second.speciesId, 281);
+  assert.throws(() => game.evolve(s, second.uid, 282, { pokedex }), /Can't evolve into that yet/);
+  game.evolve(s, second.uid, 475, { pokedex });
+  assert.equal(roll().species.id, 128);
+  assert.equal(roll(true).species.id, 280);
 });
 
 test("encounters only use Pokémon with PMD sprites, from every generation", () => {
