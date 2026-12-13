@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent PokePets · Desktop alerts for coding agents</title>
+  <meta name="description" content="See when your coding agent needs input or has a result to review. Follow a sample task with Agent PokePets.">
+  <link rel="stylesheet" href="site.css">
+  <script defer src="scene.js"></script>
+  <script defer src="tour.js"></script>
+</head>
+<body data-theme="Day">
+  <main>
+    <div id="world">
+      <canvas id="sky" width="320" height="180" aria-hidden="true"></canvas>
+      <canvas id="clouds" width="640" height="180" aria-hidden="true"></canvas>
+      <canvas id="scene" width="320" height="180" aria-hidden="true"></canvas>
+      <h1>Agent<span class="sr"> PokePets</span></h1>
+      <div id="demo-top" hidden>
+        <span id="count"></span>
+        <button id="demo-close" type="button">× Close</button>
+      </div>
+      <div id="demo-headline" hidden></div>
+      <div id="hero-card" data-status="working">
+        <span class="glyph" aria-hidden="true"></span>
+        <div><strong>Fix checkout totals</strong><span id="detail">Running checkout tests…</span></div>
+        <span id="when">2m</span>
+      </div>
+    </div>
+    <nav>
+      <div id="themes" role="group" aria-label="Time of day">
+        <button aria-label="Day" title="Day" style="--sw:#519aec" aria-pressed="true"></button>
+        <button aria-label="Dusk" title="Dusk" style="--sw:#f48650" aria-pressed="false"></button>
+        <button aria-label="Dawn" title="Dawn" style="--sw:#97de70" aria-pressed="false"></button>
+      </div>
+      <a href="https://github.com/Rezova-Resumes/agent-pokepets">GitHub ↗</a>
+    </nav>
+    <div class="actions">
+      <div id="title-ui">
+        <p id="tagline">Your desktop Pokémon tells you when a coding agent needs input or finishes a task.</p>
+        <div class="dl">
+          <a class="pixel-btn" id="download" href="https://github.com/Rezova-Resumes/agent-pokepets/releases/latest">View downloads</a>
+          <button id="start" type="button" hidden>Try the demo</button>
+        </div>
+        <div id="platforms">
+          <a id="mac" href="https://github.com/Rezova-Resumes/agent-pokepets#get-started-on-mac">Mac · Apple silicon</a>
+          <a id="windows" href="https://github.com/Rezova-Resumes/agent-pokepets#windows-1011">Windows setup</a>
+          <a id="linux" href="https://github.com/Rezova-Resumes/agent-pokepets#linux-experimental">Linux setup · experimental</a>
+        </div>
+        <footer>Unofficial fan project. Pokémon © Nintendo, Game Freak and The Pokémon Company.</footer>
+      </div>
+      <section id="dialogue" aria-label="Sample task" hidden>
+        <strong>Sample task</strong>
+        <p id="caption" aria-live="polite" aria-atomic="true"></p>
+        <button id="next" type="button" aria-label="Next step" aria-describedby="caption"></button>
+        <div id="choices" role="group" aria-label="What next?" hidden>
+          <a id="get-app"></a>
+          <button id="replay" type="button">Watch again</button>
+          <button id="back" type="button">Back to title</button>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
