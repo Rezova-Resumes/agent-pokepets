@@ -31,6 +31,7 @@ Token totals follow T3 Code’s usage page and include fresh input + cache reads
 
 - Thread cards stack above the pet, like ChatGPT pets: working (spinner), needs you (amber), ready for review (green check). Click a card to open the thread; hover a finished one for × to dismiss. Hover the pet to see up to 6.
 - Ready cards clear automatically when Codex Desktop or T3 records that you have seen that specific reply. On Windows and Linux, PokePets relies on T3’s read mark because it cannot tell whether T3 was in the foreground. Claude Code outside T3 keeps its Ready card until you open or dismiss it, or continue the conversation.
+- On macOS, if PokePets first detects a read receipt while Codex Desktop is in the background, the Ready card stays until you bring Codex forward. Codex reports neither the read time nor the open thread, so PokePets checks focus when it polls and may clear the card even if you return to a different thread.
 - A T3 parent card shows how many subagents have finished in the current run. Up to six workers get one segment each. Amber means a worker needs you, red means one failed, and green means all finished. The parent keeps spinning until its own work finishes. If the total is unknown, the card shows the active count. Turn on **Settings → Agents → Subagent threads** for separate cards.
 - Near the top of the screen the cards flip below the pet.
 - The panel's footer shows today at a glance: your streak (from day 2), finished runs out of 20 and today's tokens. Hover it for the breakdown.
