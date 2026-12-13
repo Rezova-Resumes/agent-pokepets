@@ -46,10 +46,10 @@ export function artifactName(kind, version, { arch = "arm64", local = false } = 
 export function describeArtifact(name) {
   const arch = (name.match(/-(x64|arm64)(?:\.[a-z.]+)$/) ?? [])[1];
   const cpu = { x64: "x64", arm64: "ARM64" }[arch];
-  if (/-Setup-win-(x64|arm64)\.exe$/.test(name)) return { platform: "win", arch, label: `Windows · ${cpu} · installer`, short: `Windows · ${cpu}` };
+  if (/-Setup-win-(x64|arm64)\.exe$/.test(name)) return { platform: "win", arch, label: `Windows · ${cpu} · installer`, short: `${cpu} installer` };
   if (/-win32-(x64|arm64)\.zip$/.test(name)) return { platform: "win", arch, label: `Windows · ${cpu} · portable ZIP` };
-  if (/-linux-(x64|arm64)\.tar\.gz$/.test(name)) return { platform: "linux", arch, label: `Linux (experimental) · ${cpu} · tar.gz`, short: `Linux · ${cpu}` };
-  if (/-arm64\.dmg$/.test(name)) return { platform: "mac", arch: "arm64", label: "Mac · Apple silicon · DMG", short: "Mac · Apple silicon" };
+  if (/-linux-(x64|arm64)\.tar\.gz$/.test(name)) return { platform: "linux", arch, label: `Linux (experimental) · ${cpu} · tar.gz`, short: `${cpu} tar.gz` };
+  if (/-arm64\.dmg$/.test(name)) return { platform: "mac", arch: "arm64", label: "Mac · Apple silicon · DMG", short: "Download DMG" };
   if (/-arm64\.zip$/.test(name)) return { platform: "mac", arch: "arm64", label: "Mac · Apple silicon · ZIP" };
   return null;
 }
@@ -64,39 +64,42 @@ export function downloadLinks(tag, artifacts) {
 
 export const DOWNLOADS_START = "<!-- downloads:start";
 export const DOWNLOADS_END = "<!-- downloads:end -->";
-const PLATFORM_ORDER = ["mac", "win", "linux"];
-const ARCH_ORDER = ["x64", "arm64"];
+const README_PLATFORMS = [
+  { platform: "mac", label: "macOS 13+ · Apple silicon", setup: "#get-started-on-mac" },
+  { platform: "win", label: "Windows 10/11", setup: "#windows-1011" },
+  { platform: "linux", label: "Linux · experimental", setup: "#linux-experimental" },
+];
 
-/**
- * README's download line for a stable release with these files. Only files the release has are
- * linked, so README never points at something that doesn't exist yet. Stable-named files link to
- * releases/latest/download, which keeps working (and stays current) across releases; files with a
- * version in their name (releases before stable names) link to their tag.
- */
+/** One row per platform. Older DMGs have versioned names, so only those links need a tag. */
 export function readmeDownloads(tag, artifacts) {
   const picks = artifacts
-    .map((name) => ({ name, d: describeArtifact(name) }))
-    .filter(({ d }) => d?.short)
-    .sort((a, b) => PLATFORM_ORDER.indexOf(a.d.platform) - PLATFORM_ORDER.indexOf(b.d.platform) || ARCH_ORDER.indexOf(a.d.arch) - ARCH_ORDER.indexOf(b.d.arch));
-  const pinned = (name) => /^Agent-PokePets-\d/.test(name);
-  const links = picks.map(({ name, d }) =>
-    pinned(name)
-      ? `[${d.short} (${tag})](${RELEASES}/download/${tag}/${encodeURIComponent(name)})`
-      : `[${d.short}](${RELEASES}/latest/download/${encodeURIComponent(name)})`,
-  );
-  const have = new Set(picks.map(({ d }) => d.platform));
-  const missing = [
-    !have.has("win") && "[Windows](#windows-1011)",
-    !have.has("linux") && "[Linux](#linux-experimental)",
-  ].filter(Boolean);
-  const lines = [
+    .map((name) => ({ name, info: describeArtifact(name) }))
+    .filter(({ info }) => info?.short)
+    .sort((a, b) => Number(a.info.arch === "arm64") - Number(b.info.arch === "arm64"));
+  const rows = README_PLATFORMS.map(({ platform, label, setup }) => {
+    const links = picks
+      .filter(({ info }) => info.platform === platform)
+      .map(({ name, info }) => {
+        const pinned = /^Agent-PokePets-\d/.test(name);
+        const path = pinned ? `download/${tag}` : "latest/download";
+        const text = pinned ? `${info.short} (${tag})` : info.short;
+        return `[${text}](${RELEASES}/${path}/${encodeURIComponent(name)})`;
+      });
+    if (!links.length) {
+      const source = platform === "mac" ? "INSTALL-FOR-AGENTS.md" : setup;
+      return `| ${label} | [Build from source](${source}) |`;
+    }
+    return `| [${label}](${setup}) | **${links.join(" · ")}** |`;
+  });
+  return [
     `${DOWNLOADS_START} · written by npm run release; edit readmeDownloads in scripts/lib/release-core.mjs -->`,
-    `**Download:** ${links.join(" · ")}`,
+    "| System and setup | Available builds |",
+    "| --- | --- |",
+    ...rows,
     "",
-    `All files and checksums: [latest release](${RELEASES}/latest).${missing.length ? ` The latest release has no ${missing.join(" or ")} download yet. Use the source install in that section.` : ""}`,
+    `[Release notes, all files and checksums](${RELEASES}/latest)`,
     DOWNLOADS_END,
-  ];
-  return lines.join("\n");
+  ].join("\n");
 }
 
 /** `text` with its download block replaced by `block`, or null if it doesn't have exactly one. */

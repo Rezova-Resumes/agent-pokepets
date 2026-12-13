@@ -490,25 +490,35 @@ test("install notes describe the installer only when the release has one", async
 
 test("README downloads link through releases/latest for stable names and only to files the release has", async () => {
   const { readmeDownloads } = await load();
-  const block = readmeDownloads("v1.2.3", await releaseFiles("1.2.3"));
+  const block = readmeDownloads("v1.2.3", (await releaseFiles("1.2.3")).reverse());
   const targets = linkTargets(block);
   assert.deepEqual(targets, [
+    "#get-started-on-mac",
     `${RELEASES}/latest/download/Agent-PokePets-mac-arm64.dmg`,
+    "#windows-1011",
     `${RELEASES}/latest/download/Agent-PokePets-Setup-win-x64.exe`,
     `${RELEASES}/latest/download/Agent-PokePets-Setup-win-arm64.exe`,
+    "#linux-experimental",
     `${RELEASES}/latest/download/Agent-PokePets-linux-x64.tar.gz`,
     `${RELEASES}/latest/download/Agent-PokePets-linux-arm64.tar.gz`,
     `${RELEASES}/latest`,
   ]);
-  assert.doesNotMatch(block, /v1\.2\.3|yet/, "nothing tied to one version, nothing missing");
+  assert.doesNotMatch(block, /v1\.2\.3|Build from source/, "nothing tied to one version, nothing missing");
 
   // A release from before stable names: pinned to its tag, and the missing platforms are named.
   const old = readmeDownloads("v0.2.0", ["Agent-PokePets-0.2.0-arm64.zip", "Agent-PokePets-0.2.0-arm64.dmg"]);
-  assert.deepEqual(linkTargets(old), [`${RELEASES}/download/v0.2.0/Agent-PokePets-0.2.0-arm64.dmg`, `${RELEASES}/latest`, "#windows-1011", "#linux-experimental"]);
-  assert.match(old, /no \[Windows\].* or \[Linux\].* download yet/);
+  assert.deepEqual(linkTargets(old), ["#get-started-on-mac", `${RELEASES}/download/v0.2.0/Agent-PokePets-0.2.0-arm64.dmg`, "#windows-1011", "#linux-experimental", `${RELEASES}/latest`]);
+  assert.equal(old.match(/Build from source/g)?.length, 2);
   const noLinux = readmeDownloads("v1.2.3", (await releaseFiles("1.2.3")).filter((f) => !f.includes("linux")));
   assert.ok(!linkTargets(noLinux).some((t) => t.endsWith(".tar.gz")));
-  assert.match(noLinux, /no \[Linux\]\(#linux-experimental\) download yet/);
+  assert.match(noLinux, /\[Build from source\]\(#linux-experimental\)/);
+});
+
+test("updater ZIPs alone do not offer installers or point Mac users to DMG instructions", async () => {
+  const { readmeDownloads } = await load();
+  const block = readmeDownloads("v1.2.3", ["Agent-PokePets-1.2.3-arm64.zip", "Agent-PokePets-1.2.3-win32-x64.zip", "SHA256SUMS"]);
+  assert.deepEqual(linkTargets(block), ["INSTALL-FOR-AGENTS.md", "#windows-1011", "#linux-experimental", `${RELEASES}/latest`]);
+  assert.equal(block.match(/\[Build from source\]/g)?.length, 3);
 });
 
 test("this repository's README has one download block that links only to what a release has", async () => {
