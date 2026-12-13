@@ -31,7 +31,7 @@ let busy = false; // encounter/evolution animation playing
 const queue = [];
 let playingEncounter = false;
 let openingEncounter = false;
-let encounterError = null;
+let encounterNotice = null;
 let eventCards = []; // transient game cards
 let eventSeq = 0;
 let expanded = false;
@@ -297,7 +297,7 @@ function pendingEncounterItem() {
     encounterId: first.id,
     speciesId: first.options.length === 1 ? first.options[0].speciesId : null,
     title: pending.length === 1 ? "Wild Pokémon is waiting" : `${pending.length} encounters waiting`,
-    line: encounterError === first.id ? "Couldn’t open the encounter. Try again." : "",
+    line: encounterNotice?.id === first.id ? encounterNotice.message : "",
   };
 }
 
@@ -328,13 +328,17 @@ function buildEncounterCard() {
     const item = itemsById.get(el.dataset.id);
     if (!item || openingEncounter) return;
     openingEncounter = true;
-    encounterError = null;
+    encounterNotice = null;
     renderCards();
     try {
-      if (item.speciesId === null) await api.togglePanel("party");
-      else await api.chooseEncounter(item.encounterId, item.speciesId);
+      if (item.speciesId === null) {
+        await api.togglePanel("party");
+      } else {
+        const caught = await api.chooseEncounter(item.encounterId, item.speciesId);
+        if (!caught) encounterNotice = { id: item.encounterId, message: "Already collected. Try again for a different Pokémon." };
+      }
     } catch {
-      encounterError = item.encounterId;
+      encounterNotice = { id: item.encounterId, message: "Couldn’t open the encounter. Try again." };
     } finally {
       openingEncounter = false;
       renderCards();

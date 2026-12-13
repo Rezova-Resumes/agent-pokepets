@@ -9,7 +9,7 @@ let state = null;
 let tab = "agents";
 let bannerDismissed = new Set();
 let catchingEncounter = false;
-let encounterError = null;
+let encounterNotice = null;
 const STAR_RULES = "Each Pokémon you catch is worth 1 star, its first evolution +1 and its second evolution +2";
 
 function equippedPet() {
@@ -43,15 +43,16 @@ function renderHeader() {
   $("encounter-text").title = `One wild Pokémon every ${fmtTokens(g.encounterEvery)} tokens`;
 }
 
-async function catchEncounter(id, speciesId) {
+async function catchEncounter(id, option) {
   if (catchingEncounter) return;
   catchingEncounter = true;
-  encounterError = null;
+  encounterNotice = null;
   renderEncounterBanner();
   try {
-    await api.chooseEncounter(id, speciesId);
+    const caught = await api.chooseEncounter(id, option.speciesId, Boolean(option.shiny));
+    if (!caught) encounterNotice = { id, message: "Already collected. Try the updated encounter." };
   } catch {
-    encounterError = id;
+    encounterNotice = { id, message: "Couldn’t start the catch. Try again." };
   } finally {
     catchingEncounter = false;
     renderEncounterBanner();
@@ -70,7 +71,7 @@ function renderEncounterBanner() {
     single ? el("button", {
       class: "btn primary",
       disabled: catchingEncounter,
-      onclick: () => catchEncounter(id, options[0].speciesId),
+      onclick: () => catchEncounter(id, options[0]),
     }, "Catch") : el(
       "div",
       { class: "wild-choices" },
@@ -79,7 +80,7 @@ function renderEncounterBanner() {
         setSprite(img, o.speciesId, { animated: false, shiny: o.shiny });
         return el(
           "button",
-          { class: "wild", disabled: catchingEncounter, onclick: () => catchEncounter(id, o.speciesId) },
+          { class: "wild", disabled: catchingEncounter, onclick: () => catchEncounter(id, o) },
           o.shiny ? el("span", { class: "shiny" }, "✨") : null,
           img,
           el("span", { class: "n" }, o.name),
@@ -87,7 +88,7 @@ function renderEncounterBanner() {
         );
       }),
     ),
-    ...(encounterError === id ? [el("small", { role: "alert", class: "more-pending" }, "Couldn’t start the catch. Try again.")] : []),
+    ...(encounterNotice?.id === id ? [el("small", { role: "status", class: "more-pending" }, encounterNotice.message)] : []),
     ...(state.game.pendingEncounters.length > 1 ? [el("small", { class: "more-pending" }, `${state.game.pendingEncounters.length - 1} more waiting`)] : []),
   );
 }

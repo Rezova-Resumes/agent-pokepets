@@ -5,7 +5,7 @@
 // - XP: the equipped pet earns 1 XP per `tokensPerXp` tokens. Level = floor(cbrt(XP)) (the games'
 //   "medium fast" curve), so Lv 16 ≈ 102M tokens and Lv 36 ≈ 1.17B at the default 25k/XP.
 // - Encounters: one every `encounterEvery` lifetime tokens, from all generations (Pokémon with
-//   PMD sprites only). Encounters wait to be caught; 1 in 20 is shiny.
+//   PMD sprites only). Regular and shiny encounters each use their own unique pool first.
 // - Evolutions: level-based ones happen at their game level. Stone/trade/friendship evolutions
 //   use a fixed level (see scripts/build-pokedex.mjs). Branches (Eevee…) wait for your pick.
 
@@ -94,12 +94,18 @@ function evolutionLine(speciesId, pokedex) {
   return { stages, branches };
 }
 
+function evolutionTargets(pet, pokedex, state) {
+  const targets = byId(pokedex, pet.speciesId)?.evolvesTo ?? [];
+  if (!state || targets.length < 2) return targets;
+  const collection = collectedVariants(state, pokedex)[Number(Boolean(pet.shiny))];
+  const newBranches = targets.filter(({ id }) => canCatchVariant(byId(pokedex, id), collection, pokedex));
+  return newBranches.length ? newBranches : targets;
+}
+
 /** Evolution targets this pet can take right now. */
-function evolutionOptions(pet, pokedex) {
-  const species = byId(pokedex, pet.speciesId);
-  if (!species) return [];
+function evolutionOptions(pet, pokedex, state) {
   const level = levelForXp(pet.xp);
-  return species.evolvesTo.filter((e) => e.level <= level);
+  return evolutionTargets(pet, pokedex, state).filter((e) => e.level <= level);
 }
 
 function applyEvolution(state, pet, targetId, pokedex, events) {
@@ -119,7 +125,7 @@ function checkEvolution(state, pet, pokedex, events) {
   for (let guard = 0; guard < 4; guard++) {
     if (pet.everstone) return;
     const species = byId(pokedex, pet.speciesId);
-    const options = evolutionOptions(pet, pokedex);
+    const options = evolutionOptions(pet, pokedex, state);
     if (options.length === 0) return;
     if (species.evolvesTo.length === 1) {
       applyEvolution(state, pet, options[0].id, pokedex, events);
@@ -219,8 +225,36 @@ function encounterPool(pokedex, state, perks = perksFor(0)) {
     .filter((x) => x.weight > 0);
 }
 
-function rollEncounter(state, pokedex, rng, perks = perksFor(0), exclude = new Set()) {
-  const pool = encounterPool(pokedex, state, perks).filter((x) => !exclude.has(x.p.id));
+function collectedVariants(state, pokedex) {
+  const collections = [false, true].map(() => ({ owned: new Set(), forms: new Set() }));
+  for (const pet of state.pets) {
+    const collection = collections[Number(Boolean(pet.shiny))];
+    collection.owned.add(pet.speciesId);
+    for (const id of formsOf(pet.speciesId, pokedex)) collection.forms.add(id);
+  }
+  return collections;
+}
+
+function canCatchVariant(species, collection, pokedex) {
+  if (!species) return false;
+  if (!collection.forms.has(species.id)) return true;
+  // An existing pet can reach its remaining evolutions. Another catch is useful
+  // once it evolves if the line still has a branch that needs its own pet.
+  return !collection.owned.has(species.id) && species.evolvesTo.some(({ id }) =>
+    canCatchVariant(byId(pokedex, id), collection, pokedex));
+}
+
+function encounterPools(state, pokedex, perks) {
+  const pool = encounterPool(pokedex, state, perks);
+  return collectedVariants(state, pokedex).map((collection) => {
+    const unique = pool.filter(({ p }) => canCatchVariant(p, collection, pokedex));
+    return { collection, repeats: unique.length === 0, entries: unique.length ? unique : pool };
+  });
+}
+
+function rollFromPool(entries, rng, exclude) {
+  const pool = entries.filter(({ p }) => !exclude.has(p.id));
+  if (!pool.length) return null;
   const total = pool.reduce((s, x) => s + x.weight, 0);
   let r = rng() * total;
   let species = pool[pool.length - 1].p;
@@ -235,7 +269,26 @@ function rollEncounter(state, pokedex, rng, perks = perksFor(0), exclude = new S
   let level = rare ? 40 + Math.floor(rng() * 11) : 5 + Math.floor(rng() * 11);
   const firstEvo = Math.min(...species.evolvesTo.map((e) => e.level), Infinity);
   if (level >= firstEvo) level = Math.max(2, firstEvo - 1);
-  return { species, level, shiny: rng() < perks.shinyOdds, odds: Math.round(1 / perks.shinyOdds) };
+  return { species, level };
+}
+
+function rollEncounter(state, pokedex, rng, perks = perksFor(0), exclude = new Set()) {
+  const shiny = rng() < perks.shinyOdds;
+  const rolled = rollFromPool(encounterPools(state, pokedex, perks)[Number(shiny)].entries, rng, exclude);
+  return rolled && { ...rolled, shiny, odds: Math.round(1 / perks.shinyOdds) };
+}
+
+function addEncounterChoice(options, pools, rng, shiny, odds) {
+  const { entries } = pools[Number(shiny)];
+  // Prefer different species, but keep the last available shiny (or regular)
+  // even if the other choice is the same species in the opposite variant.
+  const seen = new Set(options
+    .filter((o) => entries.length > 1 || Boolean(o.shiny) === shiny)
+    .map((o) => o.speciesId));
+  const rolled = rollFromPool(entries, rng, seen);
+  if (!rolled) return;
+  const { species, level } = rolled;
+  options.push({ speciesId: species.id, name: species.name, level, shiny, ...(shiny ? { odds } : {}) });
 }
 
 /**
@@ -264,13 +317,12 @@ function addTokens(state, tokens, { pokedex, settings, rng = Math.random }) {
     state.nextEncounterAt += settings.encounterEvery;
     if (!pet) continue;
     const perks = perksFor(totalStars(state, pokedex));
+    const pools = encounterPools(state, pokedex, perks);
     const options = [];
-    const seen = new Set();
     for (let i = 0; i < perks.choices; i++) {
-      const o = rollEncounter(state, pokedex, rng, perks, seen);
-      seen.add(o.species.id);
-      options.push({ speciesId: o.species.id, name: o.species.name, level: o.level, shiny: o.shiny, ...(o.shiny ? { odds: o.odds } : {}) });
+      addEncounterChoice(options, pools, rng, rng() < perks.shinyOdds, Math.round(1 / perks.shinyOdds));
     }
+    if (!options.length) continue;
     state.pendingEncounters ??= [];
     const id = `enc${milestone}`;
     state.pendingEncounters.push({ id, milestone, options });
@@ -315,22 +367,37 @@ function catchWild(state, o, milestone, rng) {
  * Claims one of the saved options for an encounter. The catch's star is announced only when it
  * unlocks a perk; the catch itself already gets a card.
  */
-function chooseEncounter(state, id, speciesId, { rng = Math.random, pokedex } = {}) {
+function chooseEncounter(state, id, speciesId, { rng = Math.random, pokedex = require("../../data/pokedex.json"), shiny } = {}) {
   const list = state.pendingEncounters ?? [];
   const i = list.findIndex((e) => e.id === id);
   if (i < 0) throw new Error("That encounter is gone");
-  const o = list[i].options.find((x) => x.speciesId === speciesId);
+  const encounter = list[i];
+  const o = encounter.options.find((x) => x.speciesId === speciesId && (shiny == null || Boolean(x.shiny) === shiny));
   if (!o) throw new Error("Not one of the choices");
+  const before = totalStars(state, pokedex);
+  const perks = perksFor(before);
+  const pools = encounterPools(state, pokedex, perks);
+  const canClaim = (option) => {
+    const species = byId(pokedex, option.speciesId);
+    const pool = pools[Number(Boolean(option.shiny))];
+    return species && (pool.repeats || canCatchVariant(species, pool.collection, pokedex));
+  };
+  if (!canClaim(o)) {
+    const options = encounter.options.filter(canClaim);
+    for (const stale of encounter.options.filter((option) => !canClaim(option))) {
+      addEncounterChoice(options, pools, rng, Boolean(stale.shiny), stale.odds ?? 20);
+    }
+    if (!options.length) throw new Error("No replacement encounter is available");
+    encounter.options = options;
+    return [{ type: "encounter-ready", id, options }];
+  }
   const [{ milestone }] = list.splice(i, 1);
-  const before = pokedex ? totalStars(state, pokedex) : 0;
   const caught = catchWild(state, o, milestone, rng);
   const events = [caught];
-  if (pokedex) {
-    const rarity = encounterRarity(byId(pokedex, speciesId));
-    if (rarity) caught.rarity = rarity;
-    const stars = starsEvent(before, totalStars(state, pokedex));
-    if (stars.unlocked.length) events.push(stars);
-  }
+  const rarity = encounterRarity(byId(pokedex, speciesId));
+  if (rarity) caught.rarity = rarity;
+  const stars = starsEvent(before, totalStars(state, pokedex));
+  if (stars.unlocked.length) events.push(stars);
   return events;
 }
 
@@ -357,7 +424,7 @@ function setForm(state, uid, formId, { pokedex }) {
 function evolve(state, uid, targetId, { pokedex }) {
   const pet = state.pets.find((p) => p.uid === uid);
   if (!pet) throw new Error("No such pet");
-  if (!evolutionOptions(pet, pokedex).some((o) => o.id === targetId)) throw new Error("Can't evolve into that yet");
+  if (!evolutionOptions(pet, pokedex, state).some((o) => o.id === targetId)) throw new Error("Can't evolve into that yet");
   const before = totalStars(state, pokedex);
   const events = [];
   applyEvolution(state, pet, targetId, pokedex, events);
@@ -413,6 +480,7 @@ module.exports = {
   equipped,
   evolutionOptions,
   evolutionLine,
+  evolutionTargets,
   formsOf,
   setForm,
   petStars,
