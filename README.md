@@ -127,7 +127,7 @@ Compare all 64 characters, ignoring capitalization. If they differ, don’t open
 
 To check a hook, start a task outside T3 and look for its card above your pet. If you have **Settings → Agents → Setup guide** (not in v0.2.0), **Hooks installed** changes to **Verified** when PokePets receives activity. [Troubleshoot hooks](docs/user-guide.md#install-or-remove-agent-hooks).
 
-T3 subagents share their parent’s card by default. Turn on **Settings → Agents → Subagent threads** to show separate cards. On Linux, opening T3 threads requires a registered `t3code://` handler. Terminal cards can open the project folder.
+T3 subagents share their parent’s card by default. If the parent is interrupted or cancelled, workers still running or waiting for input get their own cards. Turn on **Settings → Agents → Subagent threads** to show separate cards. On Linux, opening T3 threads requires a registered `t3code://` handler. Terminal cards can open the project folder.
 
 ## Send a follow-up
 
