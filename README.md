@@ -7,9 +7,9 @@ Stop switching terminals to check on your coding agents. A card above your deskt
 <!-- downloads:start · written by npm run release; edit readmeDownloads in scripts/lib/release-core.mjs -->
 | System and setup | Available builds |
 | --- | --- |
-| [macOS 13+ · Apple silicon](#get-started-on-mac) | **[Download DMG (v0.2.0)](https://github.com/Rezova-Resumes/agent-pokepets/releases/download/v0.2.0/Agent-PokePets-0.2.0-arm64.dmg)** |
-| Windows 10/11 | [Build from source](#windows-1011) |
-| Linux · experimental | [Build from source](#linux-experimental) |
+| [macOS 13+ · Apple silicon](#get-started-on-mac) | **[Download DMG](https://github.com/Rezova-Resumes/agent-pokepets/releases/latest/download/Agent-PokePets-mac-arm64.dmg)** |
+| [Windows 10/11](#windows-1011) | **[x64 installer](https://github.com/Rezova-Resumes/agent-pokepets/releases/latest/download/Agent-PokePets-Setup-win-x64.exe) · [ARM64 installer](https://github.com/Rezova-Resumes/agent-pokepets/releases/latest/download/Agent-PokePets-Setup-win-arm64.exe)** |
+| [Linux · experimental](#linux-experimental) | **[x64 tar.gz](https://github.com/Rezova-Resumes/agent-pokepets/releases/latest/download/Agent-PokePets-linux-x64.tar.gz) · [ARM64 tar.gz](https://github.com/Rezova-Resumes/agent-pokepets/releases/latest/download/Agent-PokePets-linux-arm64.tar.gz)** |
 
 [Release notes, all files and checksums](https://github.com/Rezova-Resumes/agent-pokepets/releases/latest)
 <!-- downloads:end -->
