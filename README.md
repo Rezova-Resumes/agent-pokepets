@@ -2,6 +2,25 @@
 
 Stop switching terminals to check on your coding agents. A card above your desktop Pokémon tells you when an agent needs input or has a result to review. Click it to return to the thread or app.
 
+## Install with your coding agent (recommended)
+
+The app isn't signed by Apple or Microsoft yet, so the downloads below show a security warning the first time you open them. A copy built on your own machine doesn't, because nothing marks it as downloaded. The easiest way to get one is to ask the coding agent you already use (Claude Code, Codex, T3 Code, Cursor…) to build and install it. Paste this into it:
+
+```text
+Install Agent PokePets for me. Clone https://github.com/Rezova-Resumes/agent-pokepets
+and follow INSTALL-FOR-AGENTS.md in that repo step by step. Build it from source on this
+machine; don't download a prebuilt app. Run the commands yourself and only stop to ask me
+for the steps marked "User step".
+```
+
+It takes a few minutes. The agent checks for Node 22.13+ (and the Xcode command line tools on macOS), runs the tests, builds and installs the app, and connects Claude Code and Codex. You'll be asked to:
+
+- pick your starter Pokémon when the pet appears
+- on macOS, confirm the Xcode command line tools installer if they're missing
+- in Codex, trust the Agent PokePets hooks once (`/hooks`)
+
+Hook changes are backed up next to the original files first. Every step is in [INSTALL-FOR-AGENTS.md](INSTALL-FOR-AGENTS.md) if you want to read it first or run it yourself.
+
 ## Download
 
 <!-- downloads:start · written by npm run release; edit readmeDownloads in scripts/lib/release-core.mjs -->
