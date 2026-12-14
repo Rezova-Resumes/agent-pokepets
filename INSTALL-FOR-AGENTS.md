@@ -48,6 +48,8 @@ Set-Location agent-pokepets
 ```
 
 The repo is public, so cloning needs no sign-in. If it fails, check the network and retry.
+Don't fall back to downloading a prebuilt app from the releases: it isn't signed by Apple or
+Microsoft, so macOS and Windows warn about it. A build made on this machine doesn't.
 
 ## 2. Install, test and build
 
