@@ -123,15 +123,6 @@ textarea[readonly] {
 .icon[disabled] {
   opacity: 0.35;
 }
-.dot {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--amber);
-}
 .model-btn {
   display: inline-flex;
   align-items: center;
@@ -154,15 +145,6 @@ textarea[readonly] {
 .model-btn .v {
   overflow: hidden;
   text-overflow: ellipsis;
-}
-/* The access picker sits just left of the model picker and looks the same. It never shrinks; the
-   model name truncates instead. */
-.access-btn {
-  flex: none;
-  max-width: 110px;
-}
-#model {
-  min-width: 0;
 }
 .model-btn .caret {
   font-size: 8px;
@@ -245,14 +227,6 @@ button:focus-visible,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.row .v.changed {
-  color: #b26a00;
-}
-@media (prefers-color-scheme: dark) {
-  .row .v.changed {
-    color: #f6b54a;
-  }
 }
 .row .shortcut {
   flex: none;

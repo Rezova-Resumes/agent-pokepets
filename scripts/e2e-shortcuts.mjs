@@ -582,10 +582,9 @@ async function shot(name) {
   fs.writeFileSync(path.join(process.env.E2E_SHOTS, `${name}.png`), Buffer.from(data, "base64"));
 }
 const modelText = () => composerPage.eval("document.querySelector('#model .v').textContent");
-// Non-default project and thread, as marked in the options panel.
-const changedRows = () => composerPage.eval("[...document.querySelectorAll('#advanced .row .v.changed')].map((e) => e.textContent)");
-const dotShown = () => composerPage.eval("!document.querySelector('#more-dot').classList.contains('hidden')");
-const pillsGone = () => composerPage.eval("!document.querySelector('#dest, .pill')");
+// Nothing amber in Quick Chat: no pills above the text box, no dot, no highlighted rows.
+const noAmber = () => composerPage.eval("!document.querySelector('#dest, .pill, #more-dot, .dot, .row .v.changed')");
+const rowValue = (key) => composerPage.eval(`[...document.querySelectorAll('#advanced .row')].find((r) => r.querySelector('.k').textContent === ${JSON.stringify(key)})?.querySelector('.v').textContent ?? null`);
 const rows = () => composerPage.eval("[...document.querySelectorAll('#advanced .row')].map((r) => r.querySelector('.k').textContent + ': ' + r.querySelector('.v').textContent)");
 const menuOpen = () => until(() => composerPage.eval("Boolean(document.querySelector('.menu-item.active'))"), "menu open with its items");
 
@@ -631,20 +630,17 @@ await check("after connecting, it's compact: text box, model and send; no projec
   await openComposer();
   await until(async () => (await modelText()) === "Claude Opus 5.5", "model");
   eq(await composerPage.eval("document.querySelector('#prompt').placeholder"), "Ask anything…", "placeholder");
-  eq(await pillsGone(), true, "no pills above the text box");
-  eq(await dotShown(), false, "no dot on the options button by default");
+  eq(await noAmber(), true, "no pills or dot");
   eq(await composerPage.eval("document.querySelector('#advanced').classList.contains('hidden')"), true, "options collapsed");
   eq(await composerPage.eval("document.querySelector('#attach').disabled"), false, "attach button active");
   eq(await composerPage.eval("Math.round(document.querySelector('#card').getBoundingClientRect().width)"), 360, "card width");
   await shot("2-ready");
 });
 
-await check("access sits in the bar left of the model and starts at Ask; ⌘, shows project, thread and thinking", async () => {
-  eq(await composerPage.eval("document.querySelector('#access .v').textContent"), "Ask", "access label");
-  eq(await composerPage.eval("document.querySelector('#access').nextElementSibling.id"), "model", "access is just left of the model");
+await check("⌘, shows project, thread, thinking and access; defaults are No project, New thread, Approval required", async () => {
   await key(composerPage, "Comma", { meta: true });
-  await until(async () => (await rows()).length >= 3, "options rows");
-  eq(await rows(), ["Project: No project", "Thread: New thread", "Thinking: Medium"], "rows");
+  await until(async () => (await rows()).length >= 4, "options rows");
+  eq(await rows(), ["Project: No project", "Thread: New thread", "Thinking: Medium", "Access: Approval required"], "rows");
   await shot("3-expanded");
   await key(composerPage, "Comma", { meta: true });
   await until(() => composerPage.eval("document.querySelector('#advanced').classList.contains('hidden')"), "collapsed again");
@@ -696,21 +692,19 @@ await check("Enter sends one launch to a new scratch thread, even when pressed t
   eq([card?.status, card?.detail], ["working", "Sending…"], "card");
 });
 
-await check("another project and a running thread show in the options panel, with a dot; the message is queued, never steered", async () => {
+await check("another project and a running thread show in the options panel, nothing amber; the message is queued, never steered", async () => {
   await openComposer();
   await key(composerPage, "Digit1", { meta: true });
   await menuOpen();
   await key(composerPage, "ArrowDown");
   await key(composerPage, "Enter");
-  await until(async () => (await changedRows()).includes("Demo"), "project marked");
+  await until(async () => (await rowValue("Project")) === "Demo", "project picked");
   await key(composerPage, "Digit2", { meta: true });
   await until(() => composerPage.eval("document.querySelectorAll('.menu-item').length >= 2 && Boolean(document.querySelector('.menu-item.active'))"), "thread list");
   await key(composerPage, "ArrowDown");
   await key(composerPage, "Enter");
-  await until(async () => (await changedRows()).length === 2, "thread marked");
-  eq(await changedRows(), ["Demo", "Busy thread"], "marked rows");
-  eq(await dotShown(), true, "options button marked");
-  eq(await pillsGone(), true, "still no pills");
+  await until(async () => (await rowValue("Thread")) === "Busy thread", "thread picked");
+  eq(await noAmber(), true, "no pills, dot or highlighted rows");
   await typeText("Also update the changelog");
   await shot("5-existing-thread");
   await key(composerPage, "Enter");
@@ -722,8 +716,11 @@ await check("a fresh Quick Chat goes back to No project and a new thread", async
   await until(async () => !(await qcState()).visible, "closed after sending");
   await openComposer();
   await until(async () => (await modelText()) === "Claude Opus 5.5", "loaded");
-  eq(await dotShown(), false, "no dot");
   eq(await composerPage.eval("document.querySelector('#advanced').classList.contains('hidden')"), true, "options collapsed");
+  await key(composerPage, "Comma", { meta: true });
+  await until(async () => (await rowValue("Project")) === "No project", "back to No project");
+  eq(await rowValue("Thread"), "New thread", "new thread");
+  await key(composerPage, "Comma", { meta: true });
 });
 
 // Images: real PNGs made in the page, delivered as a paste and as a drop.
@@ -801,7 +798,7 @@ await check("an image to a running thread asks first; Cancel sends nothing", asy
   await until(() => composerPage.eval("document.querySelectorAll('.menu-item').length >= 2 && Boolean(document.querySelector('.menu-item.active'))"), "thread list");
   await key(composerPage, "ArrowDown");
   await key(composerPage, "Enter");
-  await until(async () => (await changedRows()).length === 2, "thread picked");
+  await until(async () => (await rowValue("Thread")) === "Busy thread", "thread picked");
   await pasteImage(60);
   await typeText("See this");
   const sends = qcCalls("t3_thread_send_attachments").length;

@@ -87,7 +87,7 @@ const LAYOUT_CHECK = `(() => {
   }
   const bar = document.querySelector(".bar").getBoundingClientRect();
   if (bar.height > 30) problems.push("the bottom bar wrapped");
-  return { problems, model: document.querySelector("#model .v").textContent, access: document.querySelector("#access").classList.contains("hidden") ? "hidden" : document.querySelector("#access .v").textContent, dot: !document.querySelector("#more-dot").classList.contains("hidden"), rows: [...document.querySelectorAll("#advanced .row")].map((r) => r.innerText.replace(/\\s+/g, " ")), side: document.querySelector("#root").dataset.side, card: Math.round(card.width) + "×" + Math.round(card.height) };
+  return { problems, model: document.querySelector("#model .v").textContent, amber: Boolean(document.querySelector("#dest, .pill, #more-dot, .row .v.changed")), rows: [...document.querySelectorAll("#advanced .row")].map((r) => r.innerText.replace(/\\s+/g, " ")), side: document.querySelector("#root").dataset.side, card: Math.round(card.width) + "×" + Math.round(card.height) };
 })()`;
 
 let failed = 0;
@@ -129,7 +129,7 @@ try {
     fs.writeFileSync(path.join(OUT, `${name}.png`), Buffer.from(result.data, "base64"));
     const ok = layout.problems.length === 0;
     if (!ok) failed++;
-    console.log(`${ok ? "✔" : "✖"} ${name} (${layout.card}, ${layout.side})${ok ? "" : `: ${layout.problems.join("; ")}`}\n    access: ${layout.access} | model: ${layout.model} | dot: ${layout.dot ? "yes" : "no"}${layout.rows.length ? ` | rows: ${layout.rows.join(" | ")}` : ""}`);
+    console.log(`${ok ? "✔" : "✖"} ${name} (${layout.card}, ${layout.side})${ok ? "" : `: ${layout.problems.join("; ")}`}\n    model: ${layout.model} | amber: ${layout.amber ? "YES" : "none"}${layout.rows.length ? ` | rows: ${layout.rows.join(" | ")}` : ""}`);
   };
   const geo = () => panel.evaluate("window.pokepets.debugQuickChat('geometry')");
   const wa = (await geo()).workArea;
@@ -157,9 +157,6 @@ try {
     await capture(`${scheme}-2-collapsed-long-text`);
     await openMenu("Digit3");
     await capture(`${scheme}-3-model-menu`);
-    await closeMenu();
-    await openMenu("Digit5");
-    await capture(`${scheme}-3b-access-menu`);
     await closeMenu();
     await keyDown("Comma", true);
     await until(() => qc.evaluate("!document.querySelector('#advanced').classList.contains('hidden')"), "expanded");
