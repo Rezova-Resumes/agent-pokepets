@@ -21,22 +21,25 @@ window.PP = (() => {
     return `${Math.round(h / 24)}d`;
   }
 
+  // Card tags put small white text on the agent's color, which needs 4.5:1. `tag` is a darker
+  // shade of the same hue for the tag only (`color` stays the brand color for charts and dots);
+  // `ink: "dark"` marks colors too light for white at all, which get dark text instead.
   const AGENTS = {
-    claude: { label: "Claude", color: "#d97757" },
+    claude: { label: "Claude", color: "#d97757", tag: "#c2512c" },
     codex: { label: "Codex", color: "#6b7280" },
     antigravity: { label: "Antigravity", color: "#5376da" },
     kiro: { label: "Kiro", color: "#8b5cf6" },
     copilot: { label: "GitHub Copilot", color: "#8250df" },
-    cursor: { label: "Cursor", color: "#3b82f6" },
-    opencode: { label: "OpenCode", color: "#10b981" },
-    junie: { label: "Junie", color: "#14b8a6" },
+    cursor: { label: "Cursor", color: "#3b82f6", tag: "#196cf4" },
+    opencode: { label: "OpenCode", color: "#10b981", ink: "dark" },
+    junie: { label: "Junie", color: "#14b8a6", ink: "dark" },
     devin: { label: "Devin", color: "#6366f1" },
-    cline: { label: "Cline", color: "#0ea5e9" },
+    cline: { label: "Cline", color: "#0ea5e9", ink: "dark" },
     pi: { label: "Pi", color: "#e11d48" },
     muse: { label: "Muse Code", color: "#0866ff" },
-    fx: { label: "fx", color: "#f59e0b" },
+    fx: { label: "fx", color: "#f59e0b", ink: "dark" },
     grok: { label: "Grok", color: "#111827" },
-    gemini: { label: "Gemini", color: "#4f8df7" },
+    gemini: { label: "Gemini", color: "#4f8df7", tag: "#1e6df5" },
   };
   const agentInfo = (a) => AGENTS[a] ?? { label: a ? a[0].toUpperCase() + a.slice(1) : "Agent", color: "#9ca3af" };
 

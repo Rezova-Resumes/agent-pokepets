@@ -14,9 +14,16 @@
   --accent: #e3350d;
   --blue: #2f7cf6;
   --amber: #f59e0b;
+  --on-bright: #3a2400; /* dark text on a bright fill (amber badge, light agent tags), both themes */
   --warn: #b45309; /* amber that stays readable as text on light cards */
   --ok: #15803d; /* green and blue that pass 4.5:1 as text / behind white text */
   --blue-strong: #1d64d8;
+  --link: #1d64d8; /* blue text that passes 4.5:1 on the panel */
+  --star: #854d0e; /* trainer stars: gold that passes 4.5:1 as text, on the star chip too */
+  --star-glyph: #b7791f; /* star rating glyphs (graphics, 3:1) */
+  --dot-working: var(--blue); /* the Working status dot on session cards */
+  --breathe-low: 0.35; /* the Working dot's dimmest point as it breathes */
+  --warn-on-tint: #92400e; /* --warn on a tinted surface such as a banner */
   --green: #22a559;
   --red: #e5484d;
 }
@@ -35,6 +42,12 @@
     --warn: #fbbf24;
     --ok: #4ade80;
     --blue-strong: #2563eb;
+    --link: #6aa5ff;
+    --star: #fbbf24;
+    --star-glyph: #fbbf24;
+    --dot-working: #5b9bff;
+    --breathe-low: 0.55;
+    --warn-on-tint: #fbbf24;
   }
 }
 * {

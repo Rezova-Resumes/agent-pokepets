@@ -107,6 +107,38 @@ html:not([data-platform="darwin"]) .overlay {
   flex-wrap: wrap;
   gap: 6px;
 }
+/* One message and one button: keep them on a single line. */
+.banner.inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+/* A catch in progress: the buttons stay focusable but look and act inert. The :hover keeps this
+   above .btn:hover and .wild:hover, which come later. */
+.banner [aria-disabled="true"],
+.banner [aria-disabled="true"]:hover {
+  opacity: 0.45;
+  cursor: default;
+  filter: none;
+  transform: none;
+}
+.banner button:focus-visible,
+#tabs button:focus-visible,
+.session:focus-visible,
+.session .dismiss:focus-visible,
+.group-title button:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.banner.inline p {
+  margin: 0;
+}
+.banner.inline .more-pending {
+  flex-basis: 100%;
+  margin-top: 0;
+}
 
 /* ---- tabs ---- */
 #tabs {
@@ -138,12 +170,13 @@ html:not([data-platform="darwin"]) .overlay {
   margin-left: 2px;
   padding: 0 5px;
   border-radius: 8px;
-  background: var(--blue);
+  background: var(--blue-strong);
   color: white;
   font-size: 10px;
 }
 .count.alert {
   background: var(--amber);
+  color: var(--on-bright);
 }
 main {
   flex: 1;
@@ -153,11 +186,28 @@ main {
 }
 footer {
   padding: 8px 16px 12px;
-  color: var(--muted);
+  color: var(--fg-2);
   font-size: 11px;
   display: flex;
   justify-content: space-between;
-  gap: 8px;
+  align-items: center;
+  gap: 12px;
+}
+footer .t3-status {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+footer .t3-status .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--fg-2);
+}
+footer .t3-status.on .dot {
+  background: var(--green);
+  box-shadow: none;
 }
 
 /* ---- sessions ---- */
@@ -174,7 +224,7 @@ footer {
 .group-title button {
   border: 0;
   background: none;
-  color: var(--blue);
+  color: var(--link);
   font-size: 11px;
   text-transform: none;
   letter-spacing: 0;
@@ -198,8 +248,14 @@ footer {
   background: var(--card-hover);
 }
 #session-open-error:not(:empty) {
-  margin-bottom: 6px;
-  padding: 4px 10px;
+  margin: 2px 0 12px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--amber) 10%, var(--card-hover));
+  color: var(--warn);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.35;
 }
 .session .status-dot {
   margin-top: 5px;
@@ -209,11 +265,12 @@ footer {
   background: var(--dot);
 }
 .session[data-status="working"] .status-dot {
+  background: var(--dot-working);
   animation: breathe 2s ease-in-out infinite;
 }
 @keyframes breathe {
   50% {
-    opacity: 0.35;
+    opacity: var(--breathe-low);
   }
 }
 .session .body {
@@ -228,7 +285,6 @@ footer {
 .session .sub {
   margin-top: 2px;
   display: flex;
-  gap: 5px;
   align-items: center;
   color: var(--fg-2);
   font-size: 11px;
@@ -237,12 +293,16 @@ footer {
 }
 .agent-tag {
   flex: none;
+  margin-right: 6px;
   padding: 0 5px;
   border-radius: 4px;
   color: white;
   font-size: 10px;
   font-weight: 650;
   line-height: 15px;
+}
+.agent-tag.ink-dark {
+  color: var(--on-bright);
 }
 .session .detail {
   margin-top: 3px;
@@ -254,8 +314,19 @@ footer {
   overflow: hidden;
   white-space: normal;
 }
+.session .host {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.session .worker-label {
+  flex: none;
+}
+.session .worker-label::before {
+  content: " · ";
+  white-space: pre;
+}
 .session .when {
-  color: var(--muted);
+  color: var(--fg-2);
   font-size: 11px;
   white-space: nowrap;
 }
@@ -546,7 +617,7 @@ footer {
   font-size: 10px;
   padding: 0 5px;
   border-radius: 6px;
-  background: var(--blue);
+  background: var(--blue-strong);
   color: white;
   font-weight: 650;
 }
@@ -589,7 +660,7 @@ footer {
   filter: brightness(0.95);
 }
 .btn.primary {
-  background: var(--blue);
+  background: var(--blue-strong);
   color: white;
 }
 .btn:disabled {
@@ -752,9 +823,6 @@ input[type="number"]:focus {
 #tab-settings .ok {
   color: var(--ok);
 }
-#tab-settings .btn.primary {
-  background: var(--blue-strong);
-}
 #tab-settings [aria-disabled="true"] {
   opacity: 0.45;
 }
@@ -782,7 +850,7 @@ input[type="number"]:focus {
   color: var(--green);
 }
 .warn {
-  color: var(--amber);
+  color: var(--warn);
 }
 
 /* ---- starter overlay ---- */
@@ -1030,9 +1098,6 @@ body.guide-mode #app > :not(#starter) {
 .guide-offer .btn {
   padding: 7px 14px;
 }
-#starter .btn.primary {
-  background: var(--blue-strong);
-}
 #starter [aria-disabled="true"] {
   opacity: 0.55;
 }
@@ -1166,11 +1231,11 @@ body.guide-mode #app > :not(#starter) {
 }
 
 .chip.stars {
-  color: #e3a008;
-  background: rgba(245, 180, 0, 0.14);
+  color: var(--star);
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
 }
 .pet-stars {
-  color: #e3a008;
+  color: var(--star-glyph);
   letter-spacing: 1px;
   font-size: 14px;
 }
@@ -1199,19 +1264,22 @@ body.guide-mode #app > :not(#starter) {
   font-size: 12px;
 }
 .perk b {
-  width: 34px;
+  min-width: 42px;
   flex: none;
   font-weight: 650;
+  white-space: nowrap;
 }
 .perk.on {
   color: var(--fg);
 }
 .perk.on b {
-  color: #e3a008;
+  color: var(--star);
 }
+/* One column per choice (2 or 3), so two choices don't leave an empty third. */
 .wild-choices {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 6px;
 }
 .wild {
@@ -1252,11 +1320,12 @@ body.guide-mode #app > :not(#starter) {
   margin-top: 6px;
   color: var(--fg-2);
 }
+.banner .more-pending.warn {
+  color: var(--warn-on-tint);
+  font-weight: 550;
+}
 
 /* ---- keyboard shortcuts ---- */
-.field .label small.warn {
-  color: var(--amber);
-}
 .shortcut-controls {
   display: flex;
   align-items: center;
@@ -1354,13 +1423,13 @@ button.avatar:focus-visible,
   cursor: pointer;
 }
 .footer-today:hover {
-  color: var(--fg-2);
+  color: var(--fg);
 }
 .dex-line .link {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--blue-strong);
+  color: var(--link);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
