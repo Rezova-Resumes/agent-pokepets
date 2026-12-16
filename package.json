@@ -1,6 +1,6 @@
 {
   "name": "agent-pokepets",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "A desktop Pokémon pet that watches your Claude Code, Codex and T3 Code agents and levels up as they burn tokens.",
   "main": "src/main/main.js",
