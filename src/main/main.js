@@ -393,7 +393,6 @@ function withQuickChatPending(list) {
 function refreshSessions() {
   t3Read.browser = settings().t3Browser;
   const t3Sessions = t3Read.apply(t3.sessions);
-  frontApp.setActive(IS_MAC && t3Read.needsFrontApp(t3.sessions));
   sessions = mergeSessions({
     t3: withQuickChatPending(t3Sessions),
     hooks: hooks.list(),
@@ -403,6 +402,7 @@ function refreshSessions() {
     reviewed: uiStore.data.reviewed,
     settings: settings(),
   });
+  frontApp.setActive(IS_MAC && (t3Read.needsFrontApp(t3.sessions) || codexRead.needsFrontApp(sessions)));
   // Notify on transitions into "waiting" (needs you) if the user opted in.
   const next = new Map(sessions.map((s) => [s.id, s.status]));
   if (sessionOpenError && !next.has(sessionOpenError.id)) sessionOpenError = null;
@@ -1646,7 +1646,16 @@ app.whenReady().then(async () => {
   // Keep the login item pointing at wherever the app lives now.
   if (settings().launchAtLogin) setLoginItem(true);
   hooks = new HookSource({ port, token, isT3Hosted: defaultIsT3Hosted });
-  codexRead = new CodexReadSource({ sessions: () => settings().sources.codex ? hooks.list() : [] });
+  frontApp = new FrontApp();
+  codexRead = new CodexReadSource({
+    frontApp: IS_MAC ? frontApp : null,
+    // Keep checking for "mark unread", but skip dismissed, expired and disabled cards.
+    sessions: () => mergeSessions({
+      hooks: hooks.list().filter((s) => s.codexThreadId),
+      reviewed: uiStore.data.reviewed,
+      settings: settings(),
+    }),
+  });
   codexRead.on("change", refreshSessions);
   hooks.on("change", refreshSessions);
   hooks.on("error", (err) => console.error("[hooks]", err.message));
@@ -1659,11 +1668,12 @@ app.whenReady().then(async () => {
   });
   hooks.start();
 
-  frontApp = new FrontApp();
   t3Read = new T3ReadGuard({ frontApp });
-  // Coming back to T3 can clear a card whose automatic read mark was held back.
-  // So can coming back to T3 on a parent whose failed subagents you hadn't seen.
-  frontApp.on("change", () => (t3Read.pending.size || t3Read.failuresPending) && refreshSessions());
+  // Coming back to T3 can clear a card whose automatic read mark was held back, or a parent's
+  // failed subagents you hadn't seen. Codex receipts held in the background are released too.
+  frontApp.on("change", () => {
+    if (codexRead.releasePending() || t3Read.pending.size || t3Read.failuresPending) refreshSessions();
+  });
   t3 = new T3Source({ recentMinutes: settings().readyRetentionMin });
   t3.on("change", refreshSessions);
   t3.on("error", (err) => console.error("[t3]", err.message));

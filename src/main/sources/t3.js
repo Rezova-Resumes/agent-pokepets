@@ -113,6 +113,11 @@ select l.thread_id as threadId, l.run_id as runId, l.provider, l.run_provider as
   l.requested_at as requestedAt, l.completed_at as completedAt,
   l.title, p.title as project, p.workspace_root as cwd,
   l.relationship, l.parentThreadId,
+  -- A settled parent is intentionally absent. Keep its children grouped out of sight
+  -- when subagent cards are hidden, unlike workers whose parent simply disappeared.
+  case when l.relationship = 'subagent' then l.parentThreadId in (
+    select thread_id from latest where ${SETTLED_SQL}
+  ) end as parentSettled,
   l.provider_thread_id as providerThreadId,
   l.settledOverride, l.settledAt,
   -- The thread projection holds T3's read mark (including explicit null when marked unread);
@@ -241,6 +246,7 @@ function toSession(row, environmentId) {
     runWorkers: row.workersJson ? JSON.parse(row.workersJson) : [],
     subagent: row.relationship === "subagent",
     parentId: row.parentThreadId ? `t3:${row.parentThreadId}` : null,
+    parentSettled: !!row.parentSettled,
     providerThreadId: row.providerThreadId || null,
     // A new run on the same thread is a new thing to review.
     reviewKey: `${row.runId}`,

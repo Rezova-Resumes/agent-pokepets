@@ -59,6 +59,40 @@ test("a hidden subagent that needs input surfaces on its parent; a shown one get
   assert.deepEqual(shown.map((s) => [s.id, s.status]), [["t3:c0", "waiting"], ["t3:p", "working"], ["t3:c1", "working"]]);
 });
 
+test("cancelled and interrupted T3 parents leave live workers with their own actionable cards", () => {
+  const worker = (threadId, status) => toSession({
+    threadId, runId: threadId + "-run", status, relationship: "subagent", parentThreadId: "p",
+    requestedAt: iso(Date.now()), completedAt: status === "completed" ? iso(Date.now()) : null,
+  }, "env");
+  const children = [worker("busy", "running"), worker("ask", "waiting"), worker("done", "completed"), worker("failed", "failed")];
+  for (const status of ["cancelled", "interrupted"]) {
+    const t3 = [...children, toSession({ threadId: "p", status }, "env")];
+    const cards = mergeSessions({ t3, settings });
+    assert.deepEqual(cards.map((s) => [s.id, s.status, s.open.url]), [
+      ["t3:ask", "waiting", "t3code://threads/env/ask"],
+      ["t3:busy", "working", "t3code://threads/env/busy"],
+    ]);
+    assert.equal(trayEntries(cards, { max: 1 }).entries[0].session.reviewKey, "ask-run");
+    const shown = mergeSessions({ t3, settings: { ...settings, showSubagents: true } });
+    assert.deepEqual(shown.map((s) => s.id), ["t3:ask", "t3:failed", "t3:done", "t3:busy"]);
+  }
+});
+
+test("a stopped or missing ancestor exposes nested workers without duplicating their requests", () => {
+  const [root, child, grandchild] = family({
+    parent: { status: "stopped" },
+    children: [{ status: "working" }, { status: "waiting", parentId: "t3:c0" }],
+  });
+  const ids = (t3) => mergeSessions({ t3, settings }).map((s) => [s.id, s.status]);
+  assert.deepEqual(ids([grandchild, child, root]), [["t3:c1", "waiting"], ["t3:c0", "working"]]);
+  assert.deepEqual(ids([grandchild, child]), [["t3:c1", "waiting"], ["t3:c0", "working"]]);
+  assert.deepEqual(ids([grandchild, { ...child, status: "ready" }, root]), [["t3:c1", "waiting"]]);
+  assert.deepEqual(ids([grandchild, { ...child, status: "stopped" }, { ...root, status: "working" }]),
+    [["t3:c1", "waiting"], ["t3:p", "working"]]);
+  assert.deepEqual(ids([child, { ...root, status: "working" }]), [["t3:p", "working"]]);
+  assert.deepEqual(ids([{ ...child, status: "ready" }, root]), []);
+});
+
 test("a held parent ignores dismissal, read marks and retention until its subagents finish", () => {
   const now = Date.now();
   const old = now - 5 * 3600_000;
@@ -148,6 +182,30 @@ test("T3 lists a parent whose turn ended hours ago while its subagent thread sti
 
   sql(`update orchestration_v2_projection_runs set status = 'completed', completed_at = '${old}' where thread_id in ('c', 'f');`);
   assert.deepEqual(rows(), [], "nothing old is listed once the subagent is done");
+});
+
+test("a nested worker stays actionable when its interrupted ancestor ages out of the T3 query", (t) => {
+  const { sql, rows } = t3Db(t);
+  const old = iso(Date.now() - 3 * 3600_000);
+  const now = iso(Date.now());
+  sql(`insert into orchestration_v2_projection_threads values
+         ('p', 'Parent', null, '{}', null, null),
+         ('c', 'Child', null, '{"lineage":{"parentThreadId":"p","relationshipToParent":"subagent"}}', null, null),
+         ('w', 'Worker', null, '{"lineage":{"parentThreadId":"c","relationshipToParent":"subagent"}}', null, null);
+       insert into orchestration_v2_projection_runs values
+         ('p', 'p-run', 1, 'claude', null, 'interrupted', '${old}', '${now}'),
+         ('c', 'c-run', 1, 'claude', null, 'completed', '${old}', '${old}'),
+         ('w', 'w-run', 1, 'claude', null, 'running', '${old}', null);`);
+  const cards = () => mergeSessions({ t3: rows(), settings }).map((s) => [s.open.url, s.status]);
+  assert.equal(byId(rows()).get("t3:p").status, "stopped");
+  assert.deepEqual(cards(), [["t3code://threads/env/w", "working"]]);
+  sql(`update orchestration_v2_projection_runs set completed_at = '${old}' where thread_id = 'p';
+       insert into orchestration_v2_projection_runtime_requests values ('w', 'pending');`);
+  assert.equal(byId(rows()).has("t3:p"), false);
+  assert.deepEqual(cards(), [["t3code://threads/env/w", "waiting"]]);
+  sql(`update orchestration_v2_projection_runtime_requests set status = 'resolved';
+       update orchestration_v2_projection_runs set status = 'completed', completed_at = '${now}' where thread_id = 'w';`);
+  assert.deepEqual(cards(), []);
 });
 
 test("progress uses the current parent run, including settled results and only the latest retry per worker", (t) => {
