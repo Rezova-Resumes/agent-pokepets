@@ -29,6 +29,7 @@ const { simulatedKeychain } = require("./t3/test-keychain");
 const { watchPetWindow, reloadAfterCrash, ensurePetShown, reopenAction } = require("./pet-visibility");
 const t3Server = require("./t3/server");
 const { QuickChat } = require("./quickchat/controller");
+const { T3Destination } = require("./quickchat/destinations/t3");
 const { ComposerWindow, INSET: COMPOSER_INSET } = require("./quickchat/window");
 const { frontmostRaw: frontmostApp, appBehind } = require("./quickchat/focus");
 const { FocusHold, settleAfterHold } = require("./focus-hold");
@@ -1708,7 +1709,7 @@ app.whenReady().then(async () => {
 
   // Quick Chat's remembered choices live in this profile's settings; the draft never leaves memory.
   quickChat = new QuickChat({
-    connection: t3Connection,
+    destination: new T3Destination(t3Connection),
     memory: {
       get: () => settingsStore.data.quickChat ?? {},
       set: (v) => {
