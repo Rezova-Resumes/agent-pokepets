@@ -145,7 +145,7 @@ left join projection_projects p on p.project_id = l.project_id
 order by coalesce(l.completed_at, l.requested_at) desc`;
 }
 
-const KNOWN_AGENTS = ["claude", "codex", "antigravity", "kiro", "cursor", "opencode", "grok", "gemini", "pi", "junie", "devin"];
+const KNOWN_AGENTS = ["claude", "codex", "antigravity", "kiro", "cursor", "opencode", "grok", "gemini", "pi", "junie", "devin", "muse", "fx"];
 
 function matchAgent(value) {
   const p = String(value ?? "").trim().toLowerCase();

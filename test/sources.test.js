@@ -537,6 +537,8 @@ test("T3 rows map to sessions with exact thread links", () => {
   const pending = toSession({ threadId: "b", runId: "r", provider: "claudeAgent", status: "running", requestedAt: "2026-12-04T10:00:00Z", pendingRequests: 1 }, "env1");
   assert.equal(pending.status, "waiting");
   assert.equal(agentName("acpRegistry_kiro_cli"), "kiro");
+  assert.equal(agentName("muse"), "muse");
+  assert.equal(agentName("fx"), "fx");
   assert.equal(agentName("acp_claudeAgent_1"), "claude");
   assert.equal(agentName("my_api_provider"), "my_api_provider");
   assert.equal(agentName("work-account", "provider-thread:provider:antigravity:native-thread:123"), "antigravity");

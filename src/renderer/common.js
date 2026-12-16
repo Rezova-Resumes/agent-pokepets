@@ -33,6 +33,8 @@ window.PP = (() => {
     devin: { label: "Devin", color: "#6366f1" },
     cline: { label: "Cline", color: "#0ea5e9" },
     pi: { label: "Pi", color: "#e11d48" },
+    muse: { label: "Muse Code", color: "#0866ff" },
+    fx: { label: "fx", color: "#f59e0b" },
     grok: { label: "Grok", color: "#111827" },
     gemini: { label: "Gemini", color: "#4f8df7" },
   };
