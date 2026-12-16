@@ -5,8 +5,7 @@
 // Compact by default: the text box, an access picker (the runtime mode), a model picker and Send.
 // Project, thread, thinking effort and other options sit behind the options button. A fresh Quick
 // Chat goes to a new thread in No project with the lowest runtime mode. Another project or an
-// existing thread shows as an amber pill above the text box, so a message can't quietly go
-// somewhere unexpected; the access picker always shows the mode, so it needs no pill.
+// existing thread is shown in the options panel and marked with a dot on the options button.
 
 const qc = window.quickChat;
 const $ = (id) => document.getElementById(id);
@@ -186,37 +185,10 @@ function renderNotice() {
   set(data.error ?? "Couldn't reach T3 Code.", retry);
 }
 
-function pill(kind, text, title) {
-  return el(
-    "span",
-    { class: "pill", title },
-    el("span", { class: "t" }, text),
-    el("button", { type: "button", "aria-label": `Back to the default ${kind}`, title: "Back to the default", onclick: () => resetPill(kind) }, "×"),
-  );
-}
-
-function resetPill(kind) {
-  if (kind === "project") {
-    sel.projectId = scratchProject()?.id ?? null;
-    sel.threadId = null;
-  }
-  if (kind === "thread") sel.threadId = null;
-  render();
-  prompt.focus();
-}
-
-function renderDest() {
-  const d = $("dest");
-  if (!data?.ready) return d.classList.add("hidden");
+/** A dot on the options button when the project or thread isn't the default. */
+function renderDot() {
   const c = changed();
-  const p = project();
-  const t = thread();
-  const pills = [];
-  if (c.project) pills.push(pill("project", p.title, p.path ?? p.title));
-  if (c.thread) pills.push(pill("thread", t ? `${t.busy ? "Queue in" : "To"} “${t.title}”` : "Existing thread", t?.title));
-  d.replaceChildren(...pills);
-  d.classList.toggle("hidden", !pills.length);
-  $("more-dot").classList.toggle("hidden", !pills.length);
+  $("more-dot").classList.toggle("hidden", !data?.ready || !(c.project || c.thread));
 }
 
 function row(kind, key, value, { changed: isChanged, shortcut, disabled, title } = {}) {
@@ -263,7 +235,7 @@ function renderAdvanced() {
 
 function render() {
   renderNotice();
-  renderDest();
+  renderDot();
   renderAdvanced();
   const ready = Boolean(data?.ready);
   const p = project();
