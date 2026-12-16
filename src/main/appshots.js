@@ -10,8 +10,13 @@
 const os = require("node:os");
 
 // Apps known to use Command+Command themselves. When one is running the first time you turn
-// Appshots on, Command+Command starts off and ⌃⌥A is the way to take one.
-const DOUBLE_COMMAND_APPS = [{ bundleId: "com.openai.chat", name: "ChatGPT" }];
+// Appshots on, Command+Command starts off and ⌃⌥A is the way to take one. The merged
+// ChatGPT/Codex app (/Applications/ChatGPT.app) has Codex's bundle id and opens its chat on
+// Command+Command by default.
+const DOUBLE_COMMAND_APPS = [
+  { bundleId: "com.openai.chat", name: "ChatGPT" },
+  { bundleId: "com.openai.codex", name: "Codex" },
+];
 const IDLE_STOP_MS = 30_000;
 const CAPTURE_TIMEOUT_MS = 15_000;
 const MAX_EDGE = 4096;
