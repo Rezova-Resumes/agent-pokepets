@@ -60,6 +60,14 @@ const GUARDED = [
   path.join(HOME, ".claude/settings.json"),
   path.join(HOME, ".codex/hooks.json"),
   path.join(HOME, ".gemini/config/hooks.json"),
+  path.join(HOME, ".copilot/hooks/agent-pokepets.json"),
+  path.join(HOME, ".cursor/hooks.json"),
+  path.join(HOME, ".kiro/hooks/agent-pokepets.json"),
+  path.join(HOME, ".config/opencode/plugins/agent-pokepets.js"),
+  path.join(HOME, ".junie/config.json"),
+  path.join(HOME, ".config/devin/config.json"),
+  path.join(HOME, ".pi/agent/extensions/agent-pokepets.js"),
+  ...["TaskStart", "TaskResume", "UserPromptSubmit", "PreToolUse", "PostToolUse", "TaskComplete", "TaskError", "TaskCancel", "SessionShutdown"].map((e) => path.join(HOME, ".cline/hooks", e)),
   path.join(HOME, `Library/Preferences/${BUNDLE_ID}.plist`),
 ];
 

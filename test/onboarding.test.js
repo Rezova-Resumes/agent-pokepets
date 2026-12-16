@@ -12,10 +12,10 @@ test("agentFolders checks only whether each agent's folder exists, honoring over
   const seen = [];
   const present = new Set([path.join(home, ".claude"), path.join(path.sep, "custom", "codex"), path.join(home, ".gemini", "antigravity-cli")]);
   const result = agentFolders({ home, env: { CODEX_HOME: path.join(path.sep, "custom", "codex") }, exists: (d) => (seen.push(d), present.has(d)) });
-  assert.deepEqual(result, { t3: false, claude: true, codex: true, antigravity: true, kiro: false });
+  assert.deepEqual(result, { t3: false, claude: true, codex: true, antigravity: true, copilot: false, cursor: false, opencode: false, kiro: false, junie: false, devin: false, cline: false, pi: false });
   assert.ok(!seen.includes(path.join(home, ".codex")));
   // A failing check counts as missing instead of throwing.
-  assert.deepEqual(agentFolders({ home, exists: () => { throw new Error("EACCES"); } }), { t3: false, claude: false, codex: false, antigravity: false, kiro: false });
+  assert.deepEqual(agentFolders({ home, exists: () => { throw new Error("EACCES"); } }), { t3: false, claude: false, codex: false, antigravity: false, copilot: false, cursor: false, opencode: false, kiro: false, junie: false, devin: false, cline: false, pi: false });
 });
 
 test("cachedAgentFolders looks again only after its ttl", () => {
@@ -40,8 +40,8 @@ function state(over = {}) {
     settings: { sources: { t3: true, claude: true, codex: true, antigravity: true } },
     health: {
       t3: false,
-      hooks: { claude: { installed: false }, codex: { installed: false }, antigravity: { installed: false } },
-      agents: { t3: false, claude: false, codex: false, antigravity: false, kiro: false },
+      hooks: { claude: { installed: false }, codex: { installed: false }, antigravity: { installed: false }, copilot: { installed: false }, cursor: { installed: false }, opencode: { installed: false }, kiro: { installed: false }, junie: { installed: false }, devin: { installed: false }, cline: { installed: false }, pi: { installed: false } },
+      agents: { t3: false, claude: false, codex: false, antigravity: false, copilot: false, cursor: false, opencode: false, kiro: false, junie: false, devin: false, cline: false, pi: false },
     },
     usage: { byProvider: {} },
     profile: { manageHooks: true },
@@ -58,7 +58,7 @@ const byId = (s) => Object.fromEntries(Onboarding.agentStatuses(s).map((a) => [a
 
 test("a computer with no agents lists every supported agent as not found", () => {
   const a = byId(state());
-  assert.deepEqual(Object.keys(a), ["t3", "claude", "codex", "antigravity", "kiro"]);
+  assert.deepEqual(Object.keys(a), ["t3", "claude", "codex", "antigravity", "copilot", "cursor", "opencode", "kiro", "junie", "devin", "cline", "pi"]);
   for (const x of Object.values(a)) assert.equal(x.label, "Not found", x.id);
   for (const x of Object.values(a)) assert.equal(x.tone, "muted", x.id);
 });
@@ -118,14 +118,14 @@ test("only accepted standalone activity verifies each hook during this launch", 
 test("found but not set up, tokens seen, turned off and unreadable hooks each say so", () => {
   const a = byId(state({
     settings: { sources: { t3: false, claude: true, codex: true, antigravity: true } },
-    health: { hooks: { claude: { installed: false, error: "Unexpected token" }, codex: { installed: true }, antigravity: { installed: true, disabled: true } }, agents: { t3: true, kiro: true } },
+    health: { hooks: { claude: { installed: false, error: "Unexpected token" }, codex: { installed: true }, antigravity: { installed: true, disabled: true }, kiro: { installed: false } }, agents: { t3: true, kiro: true } },
     usage: { byProvider: { kiro: 1200 } },
   }));
   assert.equal(a.t3.tone, "off");
   assert.equal(a.claude.label, "Can't check");
   assert.match(a.codex.hint, /approve/);
   assert.equal(a.antigravity.label, "Turned off");
-  assert.equal(a.kiro.label, "Counting tokens");
+  assert.equal(a.kiro.label, "Estimated XP");
   // T3 installed but its database not readable yet.
   assert.equal(byId(state({ health: { agents: { t3: true } } })).t3.label, "Not open");
   // Usage alone counts as found.
@@ -134,25 +134,29 @@ test("found but not set up, tokens seen, turned off and unreadable hooks each sa
 
 test("setup is offered only to the installed app, and only for hooks that are missing", () => {
   const found = { health: { agents: { claude: true, antigravity: true } } };
-  assert.deepEqual(Onboarding.setupOffer(state(found)), { manage: true, terminal: true, antigravity: true, blocked: false });
+  assert.deepEqual(Onboarding.setupOffer(state(found)), { manage: true, terminal: true, optional: [{ id: "antigravity", name: "Antigravity" }], blocked: false });
   const dev = Onboarding.setupOffer(state({ ...found, profile: { manageHooks: false } }));
-  assert.deepEqual(dev, { manage: false, terminal: false, antigravity: false, blocked: true });
+  assert.deepEqual(dev, { manage: false, terminal: false, optional: [], blocked: true });
   const done = state({ health: { hooks: { claude: { installed: true }, codex: { installed: true }, antigravity: { installed: true } } } });
-  assert.deepEqual(Onboarding.setupOffer(done), { manage: true, terminal: false, antigravity: false, blocked: false });
+  assert.deepEqual(Onboarding.setupOffer(done), { manage: true, terminal: false, optional: [], blocked: false });
   // Unreadable files are fixed in Settings, not here.
   const broken = state({ health: { hooks: { claude: { installed: false, error: "x" }, codex: { installed: false }, antigravity: { error: "y" } } } });
   assert.equal(Onboarding.setupOffer(broken).terminal, false);
   assert.equal(Onboarding.setupOffer(state({ health: { hooks: { error: "boom" } } })).terminal, false);
   // Antigravity isn't pushed on people who don't use it.
-  assert.equal(Onboarding.setupOffer(state()).antigravity, false);
+  assert.deepEqual(Onboarding.setupOffer(state()).optional, []);
 });
 
-test("Kiro guidance distinguishes T3 cards from standalone XP in every detection state", () => {
-  for (const input of [{}, { health: { agents: { kiro: true } } }, { usage: { byProvider: { kiro: 12 } } }]) {
-    const { hint } = byId(state(input)).kiro;
-    assert.match(hint, /T3 Code get cards/);
-    assert.match(hint, /Standalone sessions earn XP only/);
-  }
+test("Kiro estimates remain separate from verified cards and OpenCode offers its plugin", () => {
+  const s = state({ health: { agents: { opencode: true } }, usage: { byProvider: { kiro: 12 } } });
+  assert.equal(byId(s).kiro.label, "Estimated XP");
+  assert.deepEqual(Onboarding.setupOffer(s).optional.map(a => a.id), ["opencode", "kiro"]);
+  for (const id of ["opencode", "kiro"]) s.health.hooks[id].installed = true;
+  assert.equal(byId(s).kiro.label, "Hooks installed");
+  assert.deepEqual(Onboarding.setupOffer(s).optional, []);
+  s.health.verifiedHooks = ["opencode", "kiro"];
+  assert.equal(byId(s).kiro.label, "Verified");
+  assert.equal(byId(s).opencode.label, "Verified");
 });
 
 test("Kiro T3 cards follow the same subagent visibility setting as other providers", () => {
@@ -163,4 +167,23 @@ test("Kiro T3 cards follow the same subagent visibility setting as other provide
   const cards = (settings) => mergeSessions({ t3: [parent, child], settings });
   assert.deepEqual(cards({}).map(s => [s.agent, s.status, s.subagentCount]), [["kiro", "working", 1]]);
   assert.equal(cards({ showSubagents: true }).filter(s => s.agent === "kiro").length, 2);
+});
+
+test("Copilot and Cursor setup follows folder detection, hook verification and source switches", () => {
+  const home = path.resolve("/home/test");
+  const env = { COPILOT_HOME: path.join(home, "custom") };
+  const agents = agentFolders({ home, env, exists: file => [env.COPILOT_HOME, path.join(home, ".cursor")].includes(file) });
+  const s = state({ health: { agents } });
+  const offers = () => Onboarding.setupOffer(s).optional.map(a => a.id);
+  assert.deepEqual(offers(), ["copilot", "cursor"]);
+  s.health.hooks.copilot.installed = true;
+  assert.deepEqual(offers(), ["cursor"]);
+  assert.equal(byId(s).copilot.label, "Hooks installed");
+  s.health.verifiedHooks = ["copilot"];
+  assert.equal(byId(s).copilot.label, "Verified");
+  s.health.hooks.cursor.partial = true;
+  assert.equal(byId(s).cursor.label, "Incomplete");
+  s.settings.sources.cursor = false;
+  assert.equal(byId(s).cursor.label, "Off");
+  assert.deepEqual(offers(), []);
 });

@@ -916,11 +916,12 @@ function t3ConnectionRows() {
   return [field("Connect T3 Code", hint, btn("Connect", () => t3Action(() => api.t3Connect()), true))];
 }
 
-const hookActions = { terminal: {}, antigravity: {} };
+const hookActions = { terminal: {}, ...Object.fromEntries(Onboarding.optionalAgents.map(({ id }) => [id, {}])) };
+const hookOptions = (id) => id === "antigravity" ? { antigravity: true } : { provider: id };
 
 function hookControl(installed, action, opts, { name, primary = !installed } = {}) {
   const label = installed ? "Remove" : "Install";
-  const button = el("button", { class: primary ? "btn primary" : "btn", "aria-disabled": action.busy ? "true" : null, "aria-label": name ? `${label} ${name} hooks` : null, "data-key": `hook:${opts?.antigravity ? "antigravity" : "terminal"}` }, label);
+  const button = el("button", { class: primary ? "btn primary" : "btn", "aria-disabled": action.busy ? "true" : null, "aria-label": name ? `${label} ${name} hooks` : null, "data-key": `hook:${opts?.antigravity ? "antigravity" : opts?.provider ?? "terminal"}` }, label);
   button.addEventListener("click", async () => {
     if (action.busy) return;
     action.busy = true;
@@ -964,22 +965,18 @@ function terminalHooksRow(hooks, manage) {
   return field(label, hint, hookControl(missing.length === 0, hookActions.terminal, undefined, { name: "Claude Code and Codex" }));
 }
 
-function antigravityHookRow(hook, manage) {
-  if (!hook) return field("Antigravity", warn("Couldn't check the hooks. Reopen Settings to try again."), null);
-  if (hook.error) return field("Antigravity", unreadableHint("Can't read Antigravity's hook settings. Fix or remove this file:", [hook.file]), null);
-  if (hook.conflict) return field("Antigravity", unreadableHint("Another hook already uses PokePets' name. Rename it in this file:", [hook.file]), null);
-  const status = hook.disabled ? "Turned off in Antigravity" : hook.installed ? "Installed" : "Not installed";
-  if (!manage) return field("Antigravity", null, el("small", { class: "muted-note" }, status));
-  const action = hookActions.antigravity;
-  const hint = action.error
-    ? warn(action.error, { role: "alert" })
-    : hook.disabled
-      ? warn("Turned off in Antigravity. Turn it on there.")
-      : hook.installed
-        ? "Installed"
-        : "Optional. Adds Antigravity conversation cards.";
-  // Optional, so its Install button doesn't compete with the required one above.
-  return field("Antigravity", hint, hookControl(hook.installed, action, { antigravity: true }, { name: "Antigravity", primary: false }));
+function optionalHookRow({ id, name, hint: description }, hook, manage) {
+  if (!hook) return field(name, warn("Couldn't check the hooks. Reopen Settings to try again."), null);
+  if (hook.error) return field(name, unreadableHint(`Can't read ${name}'s hook settings. Check this file.`, [hook.file]), null);
+  if (hook.conflict) return field(name, unreadableHint("Another hook or local edit uses this name. Review the file before installing.", [hook.file]), null);
+  const status = hook.disabled ? `Turned off in ${name}` : hook.installed ? "Installed" : hook.partial ? "Incomplete" : "Not installed";
+  if (!manage) return field(name, null, el("small", { class: "muted-note" }, status));
+  const action = hookActions[id];
+  let hint = hook.installed ? "Installed" : description ?? `Optional. Adds ${name} conversation cards.`;
+  if (hook.partial) hint = warn("Some hooks are missing. Install to repair them.");
+  if (hook.disabled) hint = warn(`Turned off in ${name}. Turn it on there.`);
+  if (action.error) hint = warn(action.error, { role: "alert" });
+  return field(name, hint, hookControl(hook.installed, action, hookOptions(id), { name, primary: false }));
 }
 
 const section = (title, rows) => {
@@ -1037,9 +1034,11 @@ function renderSettings() {
     if (!manageHooks || !s.sources[key] || hooks.error) return null;
     const h = hooks[key];
     if (!h || h.error) return warn("Can't read its hook settings. See Hooks.");
-    if (h.installed || key === "antigravity") {
-      if (!h.installed && !h.conflict && !h.disabled) return null;
+    if (h.installed || Onboarding.optionalAgents.some(a => a.id === key)) {
       const provider = statuses.find((a) => a.id === key);
+      // Usage can earn XP without hooks, as the setup guide shows.
+      const counting = ["Counting tokens", "Estimated XP"].includes(provider?.label);
+      if (!h.installed && !h.conflict && !h.disabled && !h.partial && !counting) return null;
       return `${provider.label} · ${provider.hint}`;
     }
     const other = hooks[key === "claude" ? "codex" : "claude"];
@@ -1059,7 +1058,7 @@ function renderSettings() {
     ),
     field("Claude Code (terminal)", sourceHint("claude"), toggle("Claude Code (terminal)", s.sources.claude, (v) => set({ sources: { claude: v } }))),
     field("Codex (terminal & app)", sourceHint("codex"), toggle("Codex (terminal & app)", s.sources.codex, (v) => set({ sources: { codex: v } }))),
-    field("Antigravity", sourceHint("antigravity"), toggle("Antigravity", s.sources.antigravity, (v) => set({ sources: { antigravity: v } }))),
+    ...Onboarding.optionalAgents.map(({ id, name }) => field(name, sourceHint(id), toggle(name, s.sources[id], (v) => set({ sources: { [id]: v } })))),
     field("Subagent threads", "Parent cards already count them", toggle("Subagent threads", s.showSubagents, (v) => set({ showSubagents: v }))),
     field(
       "Notifications",
@@ -1071,7 +1070,7 @@ function renderSettings() {
 
   const hookRows = hooks.error
     ? [field("Agent hooks", warn("Couldn't check the hooks. Reopen Settings to try again."), null)]
-    : [terminalHooksRow(hooks, manageHooks), antigravityHookRow(hooks.antigravity, manageHooks)];
+    : [terminalHooksRow(hooks, manageHooks), ...Onboarding.optionalAgents.map(agent => optionalHookRow(agent, hooks[agent.id], manageHooks))];
   if (!manageHooks) hookRows.push(el("div", { class: "settings-note" }, "Only the installed app changes agent hooks."));
 
   const quickChat = [el("div", { class: "subgroup", id: "t3-connection" }, t3ConnectionRows()), state.appshots ? el("div", { class: "subgroup", id: "appshots" }, appshotsRows()) : null];
@@ -1167,13 +1166,13 @@ async function guideChooseStarter(id) {
   }
 }
 
-async function guideInstall(antigravity) {
+async function guideInstall(id = "terminal") {
   if (guideHooks.busy) return;
-  guideHooks.busy = antigravity ? "antigravity" : "terminal";
+  guideHooks.busy = id;
   guideHooks.error = null;
   render();
   try {
-    await api.installHooks(antigravity ? { antigravity: true } : undefined);
+    await api.installHooks(id === "terminal" ? undefined : hookOptions(id));
   } catch (err) {
     guideHooks.error = `Install failed. ${err.message}`;
   } finally {
@@ -1336,11 +1335,11 @@ function guideAgents() {
   if (offer.terminal) {
     install.push(
       el("p", {}, "Install hooks so Claude Code and Codex report their terminal sessions. Their settings files are backed up first, and Settings → Hooks removes them."),
-      guideButton(guideHooks.busy === "terminal" ? "Installing…" : "Install hooks", "guide:install", () => guideInstall(false), { primary: true, busy: Boolean(guideHooks.busy), attrs: { "data-default": "" } }),
+      guideButton(guideHooks.busy === "terminal" ? "Installing…" : "Install hooks", "guide:install", () => guideInstall(), { primary: true, busy: Boolean(guideHooks.busy), attrs: { "data-default": "" } }),
     );
   }
-  if (offer.antigravity) {
-    install.push(guideButton(guideHooks.busy === "antigravity" ? "Adding…" : "Add Antigravity hooks", "guide:install-antigravity", () => guideInstall(true), { busy: Boolean(guideHooks.busy) }));
+  for (const { id, name } of offer.optional) {
+    install.push(guideButton(guideHooks.busy === id ? "Adding…" : `Add ${name} hooks`, `guide:install-${id}`, () => guideInstall(id), { busy: Boolean(guideHooks.busy) }));
   }
   if (guideHooks.error) install.push(el("p", { class: "warn", role: "alert" }, guideHooks.error));
   return [

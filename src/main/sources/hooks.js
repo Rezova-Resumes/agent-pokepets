@@ -1,5 +1,5 @@
 "use strict";
-// Receives Claude Code, Codex and Antigravity events for sessions run outside T3.
+// Receives standalone agent events for sessions run outside T3.
 // The hook script (assets/hook.sh) POSTs the hook's stdin JSON here with a few env values.
 // Events from T3-hosted agents carry T3CODE_THREAD_ID; they only enrich the T3 row.
 
@@ -9,10 +9,16 @@ const os = require("node:os");
 const { EventEmitter } = require("node:events");
 const { plainText } = require("./t3");
 const { BUNDLE_ID: ANTIGRAVITY_BUNDLE_ID, normalizeAntigravityHook } = require("./antigravity");
+const { normalizeCopilotHook, normalizeCursorHook } = require("./copilot-cursor");
+const { normalizeJunieDevinHook } = require("./junie-devin");
+const { normalizeClineHook } = require("./cline-pi");
+const { appendCursorUsage } = require("../usage/copilot-cursor");
 const { usesCodexAutoReview } = require("./codex-approval");
 const { isTerminalUsageLimit, retryDetail, failureDetail } = require("./usage-limit");
 
-const MAX_BODY = 256 * 1024;
+// Some completion events include the agent's whole reply (Cline's agent_end, Claude's Stop).
+// Only callers with the token get this far, so the cap only guards against runaway sizes.
+const MAX_BODY = 8 * 1024 * 1024;
 const STALE_MS = 3 * 3600 * 1000;
 const CODEX_DESKTOP_BUNDLE_ID = "com.openai.codex";
 const CODEX_THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -21,7 +27,7 @@ const ELICITATION_NOTICES = new Set(["elicitation_dialog", "elicitation_url_dial
 const TOOL_RESULTS = new Set(["PostToolUse", "PostToolUseFailure"]);
 const TERMINAL_STATUSES = new Set(["ready", "error", "stopped"]);
 const TURN_END_EVENTS = new Set(["Stop", "StopFailure", "Interrupt"]);
-const AGENT_LABELS = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+const AGENT_LABELS = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", copilot: "GitHub Copilot", cursor: "Cursor", opencode: "OpenCode", kiro: "Kiro", junie: "Junie", devin: "Devin", cline: "Cline", pi: "Pi" };
 
 const TERMINAL_NAMES = {
   "com.apple.Terminal": "Terminal",
@@ -29,6 +35,7 @@ const TERMINAL_NAMES = {
   "com.mitchellh.ghostty": "Ghostty",
   "com.microsoft.VSCode": "VS Code",
   "com.todesktop.230313mzl4w4u92": "Cursor",
+  "com.exafunction.windsurf": "Devin Desktop",
   "dev.warp.Warp-Stable": "Warp",
   "net.kovidgoyal.kitty": "kitty",
   "com.github.wez.wezterm": "WezTerm",
@@ -40,6 +47,8 @@ const WIN_TERMINAL_NAMES = {
   Code: "VS Code",
   "Code - Insiders": "VS Code Insiders",
   Cursor: "Cursor",
+  Devin: "Devin Desktop",
+  Windsurf: "Windsurf",
   "wezterm-gui": "WezTerm",
   alacritty: "Alacritty",
   Warp: "Warp",
@@ -112,7 +121,7 @@ function toolDetail(payload) {
   const str = (v) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "");
   const file = str(input.file_path ?? input.path ?? input.notebook_path);
   const lower = name.toLowerCase();
-  if (["bash", "shell", "exec_command", "local_shell", "unified_exec", "write_stdin"].includes(lower)) {
+  if (["bash", "shell", "exec", "exec_command", "local_shell", "unified_exec", "write_stdin"].includes(lower)) {
     const cmd = str(Array.isArray(input.command) ? input.command.join(" ") : input.command ?? input.cmd);
     return cmd ? `Running ${clip(cmd)}` : "Running a command";
   }
@@ -152,11 +161,12 @@ function inputRequestId(payload) {
 }
 
 class HookSource extends EventEmitter {
-  constructor({ port, token, isT3Hosted }) {
+  constructor({ port, token, isT3Hosted, usageDir }) {
     super();
     this.port = port;
     this.token = token;
     this.isT3Hosted = isT3Hosted ?? (() => false);
+    this.usageDir = usageDir;
     this.sessions = new Map();
     this.t3Details = new Map(); // T3 thread id -> { detail, status, at }
     this.children = new Map(); // parent card id -> workers by provider and agent id
@@ -239,6 +249,8 @@ class HookSource extends EventEmitter {
           codexOriginator: hdr("x-codex-originator"),
           wtSession: hdr("x-wt-session"),
           winApp: hdr("x-win-app"),
+          agentSession: hdr("x-agent-session"),
+          agentCwd: hdr("x-agent-cwd"),
         },
       });
     });
@@ -246,7 +258,30 @@ class HookSource extends EventEmitter {
 
   /** Exposed for tests. */
   ingest({ agent, payload, env }) {
+    // Cursor also runs hooks from Claude's settings and marks its payloads with cursor_version.
+    // Its own Cursor hook already reports that conversation.
+    if (agent === "claude" && payload?.cursor_version != null) return;
     if (agent === "antigravity") payload = normalizeAntigravityHook(payload);
+    if (agent === "copilot") payload = normalizeCopilotHook(payload);
+    if (agent === "junie" || agent === "devin") payload = normalizeJunieDevinHook(agent, payload, env);
+    if (agent === "cline") payload = normalizeClineHook(payload);
+    if (agent === "cursor") {
+      if (this.usageDir) {
+        try {
+          appendCursorUsage(this.usageDir, payload, Date.now());
+        } catch (err) {
+          this.emit("error", err);
+        }
+      }
+      payload = normalizeCursorHook(payload);
+    }
+    if (agent === "kiro") {
+      const name = payload?.hook_event_name;
+      if (typeof name !== "string" || payload.agent_id) return;
+      const canonical = name.charAt(0).toUpperCase() + name.slice(1);
+      if (!["UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"].includes(canonical)) return;
+      payload = { ...payload, hook_event_name: canonical, prompt: payload.prompt ?? payload.user_prompt };
+    }
     const event = payload?.hook_event_name;
     if (typeof event !== "string") return;
     const now = Date.now();
@@ -277,6 +312,7 @@ class HookSource extends EventEmitter {
     this.recent.push({ at: now, agent, event, id });
     if (this.recent.length > 50) this.recent.shift();
     const prev = this.sessions.get(id);
+    if (["cursor", "devin"].includes(agent) && event === "SessionEnd" && prev?.turnId && payload.turn_id && payload.turn_id !== prev.turnId) return;
     if (event === "SessionEnd") {
       this.#finishWorkers(id, now);
       if (prev?.status !== "ready" && prev?.status !== "error") this.sessions.delete(id);
@@ -287,6 +323,9 @@ class HookSource extends EventEmitter {
     const toolId = reportedId(payload.tool_use_id);
     const sameTurn = turnId && turnId === prev?.turnId;
     const differentTurn = turnId && prev?.turnId && !sameTurn;
+    // Devin tags every event with its prompt, and a new prompt always starts with UserPromptSubmit,
+    // so a late event from an earlier prompt must not replace the current one.
+    if (agent === "devin" && differentTurn && event !== "UserPromptSubmit") return;
     const turnEnded = TURN_END_EVENTS.has(event) || (event === "PostModelRequest" && status === "error");
     if (event === "SessionStart" && payload.source === "compact" && prev) return;
     if (event === "Notification" && status === "ready" && prev?.status !== "working") return;
@@ -310,7 +349,8 @@ class HookSource extends EventEmitter {
     if (turnEnded && prev?.status === "stopped" && sameTurn) return;
     if (event === "PostModelRequest" && status === "error" && prev?.status === "error" && sameTurn) return;
     if (event === "Stop" && turnId && prev?.completedTurnId === turnId) return;
-    if (agent === "antigravity" && TURN_END_EVENTS.has(event) && prev?.status === status) return;
+    if (agent === "copilot" && turnEnded && prev?.status === "error") return;
+    if (["antigravity", "copilot", "cursor", "kiro", "opencode", "junie", "devin", "cline", "pi"].includes(agent) && TURN_END_EVENTS.has(event) && prev?.status === status) return;
     if (event === "Interrupt" || status === "error") this.#finishWorkers(id, now);
 
     const cwd = typeof payload.cwd === "string" ? payload.cwd : "";
@@ -337,6 +377,7 @@ class HookSource extends EventEmitter {
     }
     const desktopAntigravity = agent === "antigravity" && (!payload.cli || !bundleId);
     if (desktopAntigravity) open = { kind: "app", bundleId: ANTIGRAVITY_BUNDLE_ID };
+    if (agent === "cursor") open = { kind: "app", bundleId: "com.todesktop.230313mzl4w4u92" };
     const completedTurnId = event === "Stop" ? turnId : null;
     const finished = status === "ready" || status === "error";
     const waiting = status === "waiting";
@@ -363,7 +404,7 @@ class HookSource extends EventEmitter {
       reviewKey: finished ? `${id}:${completedTurnId ?? now}` : null,
       completedTurnId,
       codexThreadId: desktopCodex && CODEX_THREAD_ID.test(sessionId) ? sessionId : null,
-      host: desktopCodex || desktopAntigravity ? AGENT_LABELS[agent] : TERMINAL_NAMES[bundleId] || WIN_TERMINAL_NAMES[inferredWinApp] || env.termProgram || "Terminal",
+      host: desktopCodex || desktopAntigravity || agent === "cursor" ? AGENT_LABELS[agent] : TERMINAL_NAMES[bundleId] || WIN_TERMINAL_NAMES[inferredWinApp] || env.termProgram || "Terminal",
       open,
     };
     this.sessions.set(id, session);

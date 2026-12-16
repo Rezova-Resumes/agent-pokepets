@@ -195,6 +195,7 @@ const STATES = {
   "installed-partial-hooks": `s.dev = false;
     s.profile = { ...s.profile, dev: false, kind: "installed", manageHooks: true, manageLoginItem: true };
     s.health.hooks = {
+      ...s.health.hooks,
       claude: { file: "/Users/you/.claude/settings.json", installed: true },
       codex: { file: "/Users/you/.codex/hooks.json", installed: false },
       antigravity: { file: "/Users/you/.gemini/config/hooks.json", installed: true, disabled: true },
@@ -202,6 +203,7 @@ const STATES = {
   "installed-unreadable-hooks": `s.dev = false;
     s.profile = { ...s.profile, dev: false, kind: "installed", manageHooks: true, manageLoginItem: true };
     s.health.hooks = {
+      ...s.health.hooks,
       claude: { file: "/Users/you/.claude/settings.json", installed: false, error: "Unexpected token" },
       codex: { file: "/Users/you/.codex/hooks.json", installed: true },
       antigravity: { file: "/Users/you/.gemini/config/hooks.json", installed: false, conflict: true },
@@ -230,7 +232,7 @@ const STATES = {
       `update-${name}`,
       `s.dev = false;
     s.profile = { ...s.profile, dev: false, kind: "installed", manageHooks: true, manageLoginItem: true };
-    s.health.hooks = { claude: { installed: true }, codex: { installed: true }, antigravity: { installed: false } };
+    s.health.hooks = { ...s.health.hooks, claude: { installed: true }, codex: { installed: true }, antigravity: { installed: false } };
     s.update = { enabled: true, reason: null, current: "0.2.0", version: null, progress: 0, error: null, manual: false, lastError: null, checkedAt: null, checkError: null, manualCheck: false, restartPending: false, waitingFor: [], test: false, ...${u} };
     const adv = document.querySelector("#tab-settings details.advanced");
     if (adv) adv.open = true;`,

@@ -11,6 +11,8 @@ const WINDOWS_APPS = new Map([
   [T3_BUNDLE, ["T3 Code (Beta)", "T3 Code"]],
   ["com.openai.codex", ["Codex"]],
   ["com.google.antigravity", ["Antigravity"]],
+  ["com.todesktop.230313mzl4w4u92", ["Cursor"]],
+  ["com.exafunction.windsurf", ["Devin", "Windsurf"]],
 ]);
 
 function focusWindowsApp(processNames) {

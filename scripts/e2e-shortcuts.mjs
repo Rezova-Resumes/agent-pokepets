@@ -83,6 +83,14 @@ const GUARDED = [
   ".agent-pokepets/wake",
   ".claude/settings.json",
   ".codex/hooks.json",
+  ".copilot/hooks/agent-pokepets.json",
+  ".cursor/hooks.json",
+  ".kiro/hooks/agent-pokepets.json",
+  ".config/opencode/plugins/agent-pokepets.js",
+  ".junie/config.json",
+  ".config/devin/config.json",
+  ".pi/agent/extensions/agent-pokepets.js",
+  ...["TaskStart", "TaskResume", "UserPromptSubmit", "PreToolUse", "PostToolUse", "TaskComplete", "TaskError", "TaskCancel", "SessionShutdown"].map((e) => `.cline/hooks/${e}`),
   // The installed app's settings.json and game.json aren't listed: while it runs it rewrites
   // them itself (dragging the pet, earning tokens), so a byte check would be unreliable.
 ].map((f) => path.join(REAL_HOME, f));
@@ -495,8 +503,12 @@ await check("a throwaway run keeps its hook dir inside its data dir and refuses 
   eq([p.dataDir, p.appDir, p.manageHooks, p.manageLoginItem], [dataDir, path.join(dataDir, "app-dir"), false, false], "profile");
   const port = Number(fs.readFileSync(path.join(dataDir, "app-dir/port"), "utf8"));
   if (!(port > 0) || port === 47621) throw new Error(`port ${port}`);
-  const err = await panel.eval("window.pokepets.installHooks({}).then(() => 'installed', (e) => e.message)");
-  if (!/installed app/.test(err)) throw new Error(`install-hooks: ${err}`);
+  for (const opts of [{}, { provider: "copilot" }, { provider: "cursor" }, { provider: "kiro" }, { provider: "opencode" }, { provider: "junie" }, { provider: "devin" }, { provider: "cline" }, { provider: "pi" }]) {
+    for (const method of ["installHooks", "uninstallHooks"]) {
+      const err = await panel.eval(`window.pokepets.${method}(${JSON.stringify(opts)}).then(() => 'changed', (e) => e.message)`);
+      if (!/installed app/.test(err)) throw new Error(`${method}: ${err}`);
+    }
+  }
 });
 
 await check("T3 sign-in starts signed out, is in Settings, and can't reach a T3 outside the test", async () => {
