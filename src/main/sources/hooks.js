@@ -437,4 +437,4 @@ function defaultIsT3Hosted(env, { t3Home = process.env.T3CODE_HOME || path.join(
   return codexNorm === homeNorm || codexNorm.startsWith(`${homeNorm}/`);
 }
 
-module.exports = { HookSource, CODEX_THREAD_ID, statusFor, defaultIsT3Hosted, toolDetail };
+module.exports = { HookSource, CODEX_THREAD_ID, CODEX_DESKTOP_BUNDLE_ID, statusFor, defaultIsT3Hosted, toolDetail };
