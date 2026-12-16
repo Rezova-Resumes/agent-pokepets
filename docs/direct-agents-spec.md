@@ -177,21 +177,23 @@ ask, so PokePets has to answer them or the agent stops and waits forever.
 
 ## Access
 
-The Mode row in the options panel and the amber Mode pill are replaced by an **Access chip** next
-to the model picker: a shield icon and the level's short name ("Ask"). It's modeled on the
-permission menus in the Claude and Codex apps. There's no keyboard cycling.
+The Mode row in the options panel and the amber Mode pill are replaced by an **access picker** in
+the bar, just left of the model picker. It's plain text and a caret, styled exactly like the model
+picker (no box, no icon): the level's short name ("Ask ▾"). It's modeled on the permission menus
+in the Claude and Codex apps. ⌘5 opens it; there's no keyboard cycling. It's hidden when sending to
+an existing thread, which keeps its own mode.
 
 Clicking it opens a menu in the composer, the same way the model menu opens, with one line per
 level and a short description:
 
-| Level (chip label) | Description | Claude Code | Codex | Gemini CLI | T3 |
+| Level (short name) | Description | Claude Code | Codex | Gemini CLI | T3 |
 |---|---|---|---|---|---|
 | Plan only (Plan) | Reads and plans. Changes nothing. | `plan` | `read-only` | `plan` | (none) |
 | Ask before edits (Ask), default | Asks before changing files or running commands. | `manual` | `workspace-write`, `untrusted` | `default` | Approval required |
 | Edit automatically (Auto-edit) | Edits files. Asks before commands. | `acceptEdits` | `workspace-write`, `on-request` | `auto_edit` | Auto-accept edits |
 | Full access | Runs anything without asking. | `bypassPermissions` | `danger-full-access`, `never` | `yolo` | Full access |
 
-- Any level other than the default turns the chip amber, replacing the amber pill.
+- No amber for access: the picker always shows the level, so a raised level needs no pill or color.
 - Levels the agent doesn't offer are left out. Through an orchestrator they're capped by what it allows (T3's grant), as today.
 - **Full access** is greyed with "Turn on in Settings first" until Settings → Quick Chat → Full
   access is on.
@@ -227,7 +229,7 @@ offered inside a git repo. Comparing and merging the results is out of scope.
 ## Phases
 
 1. Split T3 out behind `Destination` with no behavior change. Tests keep passing.
-2. The Access chip and menu, mapped to T3's runtime modes (replaces the Mode row and pill).
+2. The access picker and menu, mapped to T3's runtime modes (replaces the Mode row and pill).
 3. Codex sent directly, without the Ask level. The model menu gains provider groups, and
    Settings gains **Send through** (Directly / Orchestrator).
 4. Claude sent directly, same limits.
