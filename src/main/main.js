@@ -10,7 +10,7 @@ const { T3Source, agentName } = require("./sources/t3");
 const { HookSource, defaultIsT3Hosted } = require("./sources/hooks");
 const { CodexReadSource } = require("./sources/codex-read");
 const { FrontApp } = require("./sources/front-app");
-const { T3ReadGuard } = require("./sources/t3-read");
+const { T3ReadGuard, T3_BROWSER_NAMES, normalizeT3Browser } = require("./sources/t3-read");
 const { mergeSessions, summarize } = require("./sessions");
 const { WaitingNotices } = require("./waiting-notices");
 const { openSessionDestination, activateT3 } = require("./session-destination");
@@ -136,6 +136,7 @@ const DEFAULT_SETTINGS = {
   tray: "always",
   trayMax: 3,
   showSubagents: false,
+  t3Browser: "off",
   sources: { t3: true, claude: true, codex: true, antigravity: true },
   readyRetentionMin: 60,
   encounterEvery: 100_000_000,
@@ -273,6 +274,7 @@ function view() {
     sessionOpenError,
     summary: summarize(sessions),
     settings: s,
+    t3Browsers: IS_MAC ? T3_BROWSER_NAMES : [],
     game: {
       needsStarter: g.pets.length === 0,
       starters: STARTER_VIEW,
@@ -389,6 +391,7 @@ function withQuickChatPending(list) {
 }
 
 function refreshSessions() {
+  t3Read.browser = settings().t3Browser;
   const t3Sessions = t3Read.apply(t3.sessions);
   frontApp.setActive(IS_MAC && t3Read.needsFrontApp(t3.sessions));
   sessions = mergeSessions({
@@ -1464,6 +1467,7 @@ function applySettings(patch) {
   if (!["always", "hover", "off"].includes(next.tray)) next.tray = "always";
   next.trayMax = clamp(Math.round(Number(next.trayMax) || 3), 1, 6);
   next.notifications = normalizeNotifications(next.notifications);
+  next.t3Browser = normalizeT3Browser(next.t3Browser);
   if (!["off", "needs-you", "all"].includes(next.sounds)) next.sounds = "off";
   next.soundVolume = clamp(Number.isFinite(Number(next.soundVolume)) ? Number(next.soundVolume) : 0.6, 0, 1);
   next.showOverFullScreen = next.showOverFullScreen !== false;
@@ -1612,6 +1616,7 @@ app.whenReady().then(async () => {
   const dir = app.getPath("userData");
   settingsStore = new JsonStore(path.join(dir, "settings.json"), DEFAULT_SETTINGS);
   settingsStore.data = { ...DEFAULT_SETTINGS, ...settingsStore.data, sources: { ...DEFAULT_SETTINGS.sources, ...settingsStore.data.sources } };
+  settingsStore.data.t3Browser = normalizeT3Browser(settingsStore.data.t3Browser);
   if (migrateSettings(settingsStore.data)) settingsStore.save();
   // An older build may have written the boolean back since.
   settingsStore.data.notifications = normalizeNotifications(settingsStore.data.notifications);

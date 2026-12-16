@@ -10,7 +10,7 @@ const path = require("node:path");
 const { mergeSessions, summarize, trayEntries } = require("../src/main/sessions");
 const { buildQuery, toSession } = require("../src/main/sources/t3");
 const { FrontApp } = require("../src/main/sources/front-app");
-const { T3ReadGuard, T3_BUNDLE_ID } = require("../src/main/sources/t3-read");
+const { T3ReadGuard, T3_BUNDLE_ID, T3_BROWSER_NAMES, normalizeT3Browser } = require("../src/main/sources/t3-read");
 
 const settings = { sources: { t3: true, claude: true, codex: true }, showSubagents: false, readyRetentionMin: 60 };
 const TERMINAL = "com.apple.Terminal";
@@ -319,7 +319,10 @@ function guarded({ start = 1_000_000 } = {}) {
     for (let at = from; at <= to; at += 1000) front.record(app, at);
   };
   const ready = (fields = {}) => ({ id: "t3:a", source: "t3", status: "ready", seen: true, reviewKey: "run-1", finishedAt: start, visitedAt: start + 150, openInT3: true, ...fields });
-  const seen = (s) => guard.apply([s])[0].seen;
+  const seen = (s, browser = "off") => {
+    guard.browser = browser;
+    return guard.apply([s])[0].seen;
+  };
   return { c, front, guard, frontmost, ready, seen };
 }
 
@@ -328,6 +331,52 @@ test("read guard: an automatic visit while T3 was frontmost counts", () => {
   frontmost(T3_BUNDLE_ID, c.now() - 3000, c.now() + 2000);
   c.advance(2000);
   assert.equal(seen(ready()), true);
+});
+
+test("T3 browser: only a known browser name on macOS can opt in", () => {
+  for (const name of T3_BROWSER_NAMES) assert.equal(normalizeT3Browser(name, "darwin"), name);
+  for (const value of [undefined, null, true, "off", "com.apple.Safari", "com.apple.Terminal", "__proto__", ["Chrome"]]) {
+    assert.equal(normalizeT3Browser(value, "darwin"), "off");
+  }
+  for (const platform of ["win32", "linux"]) assert.equal(normalizeT3Browser("Chrome", platform), "off");
+});
+
+test("T3 browser: only the selected browser and desktop count at the automatic visit", () => {
+  for (const [name, id] of [["Safari", "com.apple.Safari"], ["Chrome", "com.google.Chrome"], ["Firefox", "org.mozilla.firefox"]]) {
+    const { frontmost, ready, seen, c } = guarded();
+    frontmost(id, c.now());
+    c.advance(1000);
+    frontmost(TERMINAL, c.now()); // left before the poll
+    assert.equal(seen(ready({ reviewKey: "default" })), false);
+    assert.equal(seen(ready({ reviewKey: "other" }), name === "Safari" ? "Chrome" : "Safari"), false);
+    assert.equal(seen(ready({ reviewKey: "selected" }), name), true);
+  }
+  const { frontmost, ready, seen, c } = guarded();
+  frontmost(T3_BUNDLE_ID, c.now());
+  assert.equal(seen(ready(), "Firefox"), true);
+  assert.equal(seen(ready({ seen: false }), "Firefox"), false, "never invent a read mark");
+});
+
+test("T3 browser: a missing current sample never matches Off or a selected browser", () => {
+  const { frontmost, ready, seen, c } = guarded();
+  frontmost(TERMINAL, c.now());
+  assert.equal(seen(ready()), false);
+  c.advance(60_000);
+  assert.equal(seen(ready(), "off"), false);
+  assert.equal(seen(ready(), "Safari"), false);
+});
+
+test("T3 browser: changing the selection keeps pending visits guarded by the open thread", () => {
+  const { frontmost, ready, seen, c } = guarded();
+  frontmost(TERMINAL, c.now());
+  assert.equal(seen(ready(), "Safari"), false);
+  c.advance(1000);
+  frontmost("com.google.Chrome", c.now());
+  assert.equal(seen(ready(), "Safari"), false);
+  assert.equal(seen(ready(), "off"), false);
+  assert.equal(seen(ready({ openInT3: false }), "Chrome"), false);
+  assert.equal(seen(ready(), "Chrome"), true);
+  assert.equal(seen(ready(), "off"), true, "confirmed visits stay confirmed");
 });
 
 test("read guard: an automatic visit with T3 in the background is held until T3 comes forward with it open", () => {
