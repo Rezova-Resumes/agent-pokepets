@@ -89,7 +89,7 @@ An Appshot is a picture of one app window, added to Quick Chat as an image. It's
 - Take one by pressing both Command keys together (Command+Command), or with Control-Option-A. If Quick Chat is closed, it captures the front window of the app in front; if Quick Chat is open, it captures the app you were in before opening it. Only that one window is captured, never the whole screen.
 - It shows up in Quick Chat like a pasted image: a placeholder while capturing, then a thumbnail you can click to remove. Nothing is sent until you press Send, and closing Quick Chat discards it. It's kept in memory only, never written to disk or logged.
 - Turning Appshots on asks macOS for Screen Recording. Command+Command also needs Input Monitoring, asked for when you turn it on; the helper watches only modifier keys. Settings shows whether each is allowed, with a button to the right System Settings pane. macOS may need the app to be quit and reopened after you allow one.
-- ChatGPT also uses Command+Command. If it's running the first time you turn Appshots on, Command+Command starts off and Control-Option-A is the way to take one; you can turn it on later.
+- ChatGPT and Codex (including the combined ChatGPT/Codex app) also use Command+Command. If one is running the first time you turn Appshots on, Command+Command starts off and Control-Option-A is the way to take one; you can turn it on later.
 - Turning Appshots off stops the native helper and releases Control-Option-A.
 
 ## T3 Code sign-in

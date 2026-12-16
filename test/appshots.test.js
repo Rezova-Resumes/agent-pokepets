@@ -131,6 +131,14 @@ test("first enable: asks for Screen Recording and Input Monitoring, then watches
   await done(ctx);
 });
 
+test("the Codex app (merged ChatGPT/Codex) also holds Command+Command", async () => {
+  const ctx = setup({ apps: ["com.openai.codex"] });
+  const v = await ctx.a.setEnabled(true);
+  assert.deepEqual(ctx.stored(), { enabled: true, commandCommand: false });
+  assert.deepEqual(v.conflicts, ["Codex"]);
+  await done(ctx);
+});
+
 test("first enable with ChatGPT running: Command+Command starts off and Input Monitoring isn't asked", async () => {
   const ctx = setup({ apps: ["com.openai.chat"] });
   const v = await ctx.a.setEnabled(true);
