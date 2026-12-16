@@ -137,7 +137,7 @@ const DEFAULT_SETTINGS = {
   trayMax: 3,
   showSubagents: false,
   t3Browser: "off",
-  sources: { t3: true, claude: true, codex: true, antigravity: true },
+  sources: { t3: true, claude: true, codex: true, antigravity: true, copilot: true, cursor: true, opencode: true, kiro: true, junie: true, devin: true, cline: true, pi: true },
   readyRetentionMin: 60,
   encounterEvery: 100_000_000,
   tokensPerXp: 25_000,
@@ -1182,28 +1182,21 @@ function registerIpc() {
   const hooksGuard = () => {
     if (!PROFILE.manageHooks) throw new Error("Only the installed app with its normal data changes agent hooks.");
   };
-  handle("install-hooks", (opts) => {
+  const changeHooks = (operation, opts) => {
     hooksGuard();
     try {
+      const provider = opts?.provider;
       const antigravity = opts?.antigravity === true;
-      const result = hooksInstall.install({ antigravity });
-      hooks.resetVerification(antigravity);
+      const result = operation({ provider, antigravity });
+      if (provider) hooks.verifiedHooks.delete(provider);
+      else hooks.resetVerification(antigravity);
       return result;
     } finally {
       broadcast();
     }
-  });
-  handle("uninstall-hooks", (opts) => {
-    hooksGuard();
-    try {
-      const antigravity = opts?.antigravity === true;
-      const result = hooksInstall.uninstall({ antigravity });
-      hooks.resetVerification(antigravity);
-      return result;
-    } finally {
-      broadcast();
-    }
-  });
+  };
+  handle("install-hooks", (opts) => changeHooks(hooksInstall.install, opts));
+  handle("uninstall-hooks", (opts) => changeHooks(hooksInstall.uninstall, opts));
   // T3 Code sign-in. The token stays in this process; the renderer only sees t3Connection.view().
   handle("t3-connect", async () => {
     await t3Connection.connect();
@@ -1645,7 +1638,7 @@ app.whenReady().then(async () => {
   syncWakeFlag();
   // Keep the login item pointing at wherever the app lives now.
   if (settings().launchAtLogin) setLoginItem(true);
-  hooks = new HookSource({ port, token, isT3Hosted: defaultIsT3Hosted });
+  hooks = new HookSource({ port, token, isT3Hosted: defaultIsT3Hosted, usageDir: PROFILE.appDir });
   frontApp = new FrontApp();
   codexRead = new CodexReadSource({
     frontApp: IS_MAC ? frontApp : null,
@@ -1771,7 +1764,7 @@ app.whenReady().then(async () => {
     log: (msg) => console.error("[appshots]", msg),
   });
 
-  tracker = new UsageTracker(usageStore, { applyCredit: onUsageCredit });
+  tracker = new UsageTracker(usageStore, { applyCredit: onUsageCredit, hookDir: PROFILE.appDir });
   tracker.on("error", (err) => console.error("[usage]", err.message));
 
   registerIpc();

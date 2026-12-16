@@ -38,21 +38,30 @@
     return status("muted", "Not found", `Install the hooks after you install ${name}.`);
   }
 
-  function antigravityStatus(s) {
-    if (s.settings?.sources?.antigravity === false) return status("off", "Off", "Turned off in Settings → Agents");
-    const h = s.health?.hooks?.antigravity;
-    if (!h || h.error || h.conflict) return status("warn", "Can't check", "Its hook settings can't be read. See Settings → Hooks.");
-    if (h.disabled) return status("warn", "Turned off", "The hook is off in Antigravity. Turn it on there.");
-    if (h.installed) return installedStatus(s, "antigravity");
-    if (s.health?.agents?.antigravity || (s.usage?.byProvider?.antigravity ?? 0) > 0) return status("muted", "Optional", "Found on this computer. Optional hooks add its conversation cards.");
-    return status("muted", "Not found", "Optional. Supported if you use it.");
-  }
+  const optionalAgents = [
+    { id: "antigravity", name: "Antigravity" },
+    { id: "copilot", name: "GitHub Copilot" },
+    { id: "cursor", name: "Cursor" },
+    { id: "opencode", name: "OpenCode", how: "Plugin", hint: "Adds live cards and token XP from new requests." },
+    { id: "kiro", name: "Kiro CLI v3", how: "Optional hooks", hint: "Hooks add standalone cards. Logs already provide estimated token XP." },
+    { id: "junie", name: "Junie CLI", hint: "Hooks add live cards. Local session logs provide token XP." },
+    { id: "devin", name: "Devin and Windsurf", hint: "Devin Desktop (formerly Windsurf) and the Devin CLI. Hooks add live cards. Local usage provides token XP." },
+    { id: "cline", name: "Cline", hint: "The CLI and the VS Code extension. Hooks add live cards. Local sessions provide token XP." },
+    { id: "pi", name: "Pi", how: "Extension", hint: "Adds live cards. Session logs provide token XP." },
+  ];
 
-  function kiroStatus(s) {
-    const hint = "Kiro threads in T3 Code get cards. Standalone sessions earn XP only.";
-    if ((s.usage?.byProvider?.kiro ?? 0) > 0) return status("ok", "Counting tokens", hint);
-    if (s.health?.agents?.kiro) return status("ok", "Found", hint);
-    return status("muted", "Not found", hint);
+  function optionalStatus(s, { id, name, hint }) {
+    if (s.settings?.sources?.[id] === false) return status("off", "Off", "Turned off in Settings → Agents");
+    const h = s.health?.hooks?.[id];
+    if (!h || h.error || h.conflict) return status("warn", "Can't check", "Its hook settings can't be read. See Settings → Hooks.");
+    if (h.disabled) return status("warn", "Turned off", `The hook is off in ${name}. Turn it on there.`);
+    if (h.installed) return installedStatus(s, id);
+    if (h.partial) return status("warn", "Incomplete", "Reinstall the hooks in Settings → Hooks.");
+    const counted = (s.usage?.byProvider?.[id] ?? 0) > 0;
+    if (id === "kiro" && counted) return { ...status("ok", "Estimated XP", hint), canInstall: true };
+    if (["junie", "devin", "cline", "pi"].includes(id) && counted) return { ...status("ok", "Counting tokens", hint), canInstall: true };
+    if (s.health?.agents?.[id] || counted) return { ...status("muted", "Optional", hint ?? "Found on this computer. Optional hooks add its conversation cards."), canInstall: true };
+    return status("muted", "Not found", "Optional. Supported if you use it.");
   }
 
   /** One row per supported agent, in the order the guide lists them. */
@@ -61,8 +70,7 @@
       { id: "t3", name: "T3 Code", how: "Any agent T3 runs", ...t3Status(s) },
       { id: "claude", name: "Claude Code", how: "Terminal hooks", ...terminalStatus(s, "claude", "Claude Code") },
       { id: "codex", name: "Codex", how: "Terminal and app hooks", ...terminalStatus(s, "codex", "Codex") },
-      { id: "antigravity", name: "Antigravity", how: "Optional hooks", ...antigravityStatus(s) },
-      { id: "kiro", name: "Kiro", how: "T3 cards and XP", ...kiroStatus(s) },
+      ...optionalAgents.map(agent => ({ how: "Optional hooks", ...agent, ...optionalStatus(s, agent) })),
     ];
   }
 
@@ -75,16 +83,15 @@
     const manage = Boolean(s.profile?.manageHooks);
     const readable = !hooks.error && hooks.claude && !hooks.claude.error && hooks.codex && !hooks.codex.error;
     const terminalMissing = readable && (!hooks.claude.installed || !hooks.codex.installed);
-    const ag = hooks.antigravity;
-    const agUseful = Boolean(ag && !ag.error && !ag.conflict && !ag.installed && (s.health?.agents?.antigravity || (s.usage?.byProvider?.antigravity ?? 0) > 0));
+    const optional = optionalAgents.filter(agent => optionalStatus(s, agent).canInstall);
     return {
       manage,
       terminal: manage && terminalMissing,
-      antigravity: manage && agUseful,
+      optional: manage ? optional : [],
       // A dev or test copy would have something to offer if it were the installed app.
-      blocked: !manage && (terminalMissing || agUseful),
+      blocked: !manage && (terminalMissing || optional.length > 0),
     };
   }
 
-  return { agentStatuses, setupOffer };
+  return { agentStatuses, setupOffer, optionalAgents };
 });

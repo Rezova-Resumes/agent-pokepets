@@ -86,7 +86,7 @@ function launch(name) {
   const home = path.join(tmp, name);
   const dataDir = path.join(home, "data");
   fs.mkdirSync(dataDir, { recursive: true });
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(T3(CODE)?_|CLAUDE_CONFIG_DIR$|CODEX_HOME$)/.test(k)));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(T3(CODE)?_|CLAUDE_CONFIG_DIR$|CODEX_HOME$|COPILOT_HOME$|XDG_CONFIG_HOME$|XDG_DATA_HOME$|JUNIE_HOME$)/.test(k)));
   Object.assign(env, {
     HOME: home,
     T3CODE_HOME: path.join(home, ".t3"),
@@ -227,7 +227,7 @@ check(await panel.eval("document.body.classList.contains('guide-mode') && !docum
 check(await panel.eval(`state.game.pets.length === 1 && state.game.pets[0].speciesId === ${Number(chosen.split(":")[1])}`), "the starter Enter picked is the one saved");
 
 const agentRows = await panel.eval(`[...document.querySelectorAll(".guide-agent")].map((r) => [r.dataset.agent, r.querySelector(".guide-status").textContent])`);
-check(JSON.stringify(agentRows.map(([a]) => a)) === JSON.stringify(["t3", "claude", "codex", "antigravity", "kiro"]), "lists T3 Code, Claude Code, Codex, Antigravity and Kiro");
+check(JSON.stringify(agentRows.map(([a]) => a)) === JSON.stringify(["t3", "claude", "codex", "antigravity", "copilot", "cursor", "opencode", "kiro", "junie", "devin", "cline", "pi"]), "lists T3 Code, Claude Code, Codex, Antigravity, GitHub Copilot, Cursor, OpenCode, Kiro, Junie, Devin, Cline and Pi");
 check(agentRows.every(([, label]) => label === "Not found"), "an empty HOME shows every agent as Not found");
 check(await panel.eval(`!document.querySelector('[data-key="guide:install"]')`), "a dev copy offers no hook install");
 await shootPanel(panel, "03-agents-fresh", "Connect your agents, fresh throwaway profile: nothing installed, dev copy");
@@ -240,9 +240,9 @@ const SAMPLE_AGENTS = `(() => {
   s.dev = false;
   s.profile = { ...s.profile, dev: false, kind: "prod", manageHooks: true, manageLoginItem: true };
   s.health.t3 = true;
-  s.health.agents = { t3: true, claude: true, codex: true, antigravity: true, kiro: true };
-  s.health.hooks = { claude: { installed: true }, codex: { installed: false }, antigravity: { installed: true } };
-  s.health.verifiedHooks = ["claude"];
+  s.health.agents = { t3: true, claude: true, codex: true, antigravity: true, copilot: true, cursor: true, opencode: true, kiro: true, junie: true, devin: true, cline: true, pi: true };
+  s.health.hooks = { claude: { installed: true }, codex: { installed: false }, antigravity: { installed: true }, copilot: { installed: false }, cursor: { installed: true }, opencode: { installed: false }, kiro: { installed: false }, junie: { installed: false }, devin: { installed: false }, cline: { installed: false }, pi: { installed: false } };
+  s.health.verifiedHooks = ["claude", "cursor"];
   s.usage.byProvider = { claude: 4200000, kiro: 310000 };
   s.t3Connection = { status: "connected", access: "approval-required" };
   state = s;
@@ -253,8 +253,9 @@ const SAMPLE_AGENTS = `(() => {
 const RESTORE = `(() => { if (window.realState) state = window.realState; window.realState = undefined; guideKey = null; render(); return true; })()`;
 await shootPanel(panel, "04-agents-sample-data", "Connect your agents with sample data: installed app, T3 Code connected, Codex hook missing (Install offered)", SAMPLE_AGENTS);
 const sampleRows = await panel.eval(`[...document.querySelectorAll(".guide-agent")].map((r) => r.dataset.tone + ":" + r.querySelector(".guide-status").textContent)`);
-check(sampleRows.join() === "ok:Connected,ok:Verified,warn:Not connected,muted:Hooks installed,ok:Counting tokens", `sample data statuses read ${sampleRows.join(", ")}`);
+check(sampleRows.join() === "ok:Connected,ok:Verified,warn:Not connected,muted:Hooks installed,muted:Optional,ok:Verified,muted:Optional,ok:Estimated XP,muted:Optional,muted:Optional,muted:Optional,muted:Optional", `sample data statuses read ${sampleRows.join(", ")}`);
 check(await panel.eval(`Boolean(document.querySelector('[data-key="guide:install"]')) && document.activeElement?.dataset.key !== "guide:install-antigravity"`), "the installed app gets an explicit Install hooks button");
+check(await panel.eval(`[...document.querySelectorAll('[data-key^="guide:install-"]')].map(b => b.dataset.key).join() === "guide:install-copilot,guide:install-opencode,guide:install-kiro,guide:install-junie,guide:install-devin,guide:install-cline,guide:install-pi"`), "offers missing optional hooks even when Kiro already earns XP");
 await panel.eval(RESTORE);
 await until(async () => (await panel.eval(`!document.querySelector('[data-key="guide:install"]')`)), "real state back");
 
@@ -267,6 +268,33 @@ check(await panel.eval(`!document.body.classList.contains('guide-mode') && !docu
 // ---------- reopening it from Settings ----------
 await panel.eval(`document.querySelector("[data-tab=settings]").click(); true`);
 await until(() => panel.eval(`Boolean(document.querySelector('[data-key="guide:open"]'))`), "Setup guide row");
+check(await panel.eval(`(() => {
+  const real = state;
+  try {
+    state = structuredClone(real);
+    state.profile.manageHooks = true;
+    state.health.hooks.copilot = { installed: false };
+    state.health.hooks.cursor = { installed: true };
+    state.health.hooks.kiro = { installed: false };
+    state.health.hooks.opencode = { installed: true };
+    state.health.hooks.junie = { installed: false };
+    state.health.hooks.devin = { installed: true };
+    state.health.hooks.cline = { installed: false };
+    state.health.hooks.pi = { installed: true };
+    renderSettings();
+    return document.querySelector('[data-key="hook:copilot"]')?.getAttribute("aria-label") === "Install GitHub Copilot hooks"
+      && document.querySelector('[data-key="hook:cursor"]')?.getAttribute("aria-label") === "Remove Cursor hooks"
+      && document.querySelector('[data-key="hook:kiro"]')?.textContent === "Install"
+      && document.querySelector('[data-key="hook:opencode"]')?.textContent === "Remove"
+      && document.querySelector('[data-key="hook:junie"]')?.textContent === "Install"
+      && document.querySelector('[data-key="hook:devin"]')?.textContent === "Remove"
+      && document.querySelector('[data-key="hook:cline"]')?.textContent === "Install"
+      && document.querySelector('[data-key="hook:pi"]')?.textContent === "Remove";
+  } finally {
+    state = real;
+    renderSettings();
+  }
+})()`), "Settings offers independent optional hook controls for sample data");
 await shootPanel(panel, "05-settings-entry", "Settings → Agents → Setup guide", `(() => { const b = document.querySelector('[data-key="guide:open"]'); b.scrollIntoView({ block: "center" }); return true; })()`);
 await panel.eval(`document.querySelector('[data-key="guide:open"]').focus(); true`);
 await panel.press("Enter");

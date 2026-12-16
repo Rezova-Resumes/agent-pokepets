@@ -12,9 +12,29 @@ This guide describes the current source. The [latest release](https://github.com
 | Claude Code outside T3 | Hooks in `~/.claude/settings.json` | The terminal app it runs in |
 | Codex outside T3 | Hooks in `~/.codex/hooks.json` (approve them once in Codex's hook settings) | The exact Codex Desktop thread, or the terminal app for CLI sessions |
 | Antigravity outside T3 | Opt-in hooks in `~/.gemini/config/hooks.json` | Antigravity, or the terminal app for CLI sessions when detected |
+| GitHub Copilot outside T3 | Opt-in hooks in `~/.copilot/hooks/agent-pokepets.json` or `$COPILOT_HOME/hooks/agent-pokepets.json` | The detected host app or project folder |
+| Cursor outside T3 | Opt-in hooks in `~/.cursor/hooks.json` | Cursor on Mac and Windows, or the project folder on Linux |
+| OpenCode outside T3 | Opt-in plugin in `~/.config/opencode/plugins/agent-pokepets.js` (uses `$XDG_CONFIG_HOME` when set) | The detected host app or project folder |
+| Kiro CLI v3 outside T3 | Opt-in hooks in `~/.kiro/hooks/agent-pokepets.json` | The detected host app or project folder |
+| Junie CLI outside T3 | Opt-in hooks in `~/.junie/config.json` (or `$JUNIE_HOME/config.json`) | The detected host app or project folder |
+| Devin Desktop (formerly Windsurf) and Devin CLI outside T3 | Opt-in hooks in `~/.config/devin/config.json` (or `%APPDATA%\devin\config.json` on Windows) | The detected host app or project folder |
+| Cline CLI and VS Code extension (4.x) | Opt-in hook files in `~/.cline/hooks` | The detected host app or project folder |
+| Pi outside T3 | Opt-in extension at `~/.pi/agent/extensions/agent-pokepets.js` | The detected host app or project folder |
 | Tokens | `~/.claude/projects`, `~/.codex/sessions`, Antigravity (`~/.gemini/antigravity/brain`, `~/.gemini/antigravity-cli/brain`, `~/.t3/userdata/providers/antigravity`), and Kiro (`~/.kiro/sessions`) transcripts | |
 
 Token totals follow T3 Code’s usage page and include fresh input + cache reads + cache writes + output, with Claude's repeated content blocks and Codex's repeated or forked events removed. Only usage after the first launch counts. Kiro reports context usage as a percentage, so Agent PokePets estimates tokens from the model’s context window.
+
+OpenCode earns XP from the token counts it reports after you install the plugin. The plugin saves request and session IDs, timestamps and token counts in `~/.agent-pokepets/opencode-usage/requests.jsonl` so PokePets can catch up after it reopens.
+
+- **Copilot CLI** earns XP from per-request usage in `~/.copilot/session-state/*/events.jsonl` (or under `$COPILOT_HOME`). The CLI must write per-request usage records. PokePets can catch up from those logs after it reopens.
+- **VS Code Copilot Chat** earns XP from local model requests recorded in its debug files. For the local harness, enable `github.copilot.chat.agentDebugLog.fileLogging.enabled` in VS Code. PokePets reads the standard VS Code and VS Code Insiders log directories. The amount and cache breakdown depend on what your version records.
+- **Cursor** earns XP when its installed `stop` hook sends per-turn counts while PokePets is running. The desktop app and compatible interactive CLI versions can report these counts. Coverage depends on the hook payload, so some client versions, headless runs and subagents may be missing. PokePets can recover captured counts after restart from `~/.agent-pokepets/cursor-usage.jsonl`.
+- **Junie CLI** earns XP from timestamped model usage in `~/.junie/sessions/*/events.jsonl`, or under `$JUNIE_HOME`.
+- **Devin Desktop (formerly Windsurf) and Devin CLI** earn XP from reported request counts in the local `devin/cli` data directory. PokePets reads `sessions.db` in read-only mode and also supports `sessions/*/log.jsonl`. Devin Cloud usage is outside this local integration.
+- **Cline** earns XP from the per-request counts in `~/.cline/data/sessions/*/*.messages.json`, shared by the CLI and the VS Code extension. Cline's input count includes cache reads and writes, so PokePets counts the uncached remainder once.
+- **Pi** earns XP from the usage Pi records in its session logs under `~/.pi/agent/sessions`, including tool-result model calls, cache warming and summaries. Forked sessions copy entries with the same IDs, so they don't earn XP twice.
+
+The usage files PokePets creates contain IDs, token counts, timestamps and any reported model name. They contain no prompts, replies or tool content.
 
 ## Game
 
@@ -87,11 +107,37 @@ Start a task outside T3 in the agent you want to check. Look for a new card abov
 
 In builds with **Settings → Agents → Setup guide**, **Hooks installed** means the hook is configured. **Verified** means PokePets received activity from that agent during this launch. The check starts over when you reopen PokePets or reinstall the hooks.
 
-Install hooks from Settings or with `npm run hooks:install`. Both keep existing AgentPet hooks. To explicitly replace AgentPet's hooks, run `npm run hooks:install -- --remove-agentpet`. Remove Agent PokePets hooks with `npm run hooks:uninstall`. Every change backs up the file next to it as `*.pokepets-backup-<time>`.
+Install Claude Code and Codex hooks from Settings or with `npm run hooks:install`. Both keep existing AgentPet hooks. To explicitly replace AgentPet's hooks, run `npm run hooks:install -- --remove-agentpet`. Remove those two sets of hooks with `npm run hooks:uninstall`. Every change backs up the file next to it as `*.pokepets-backup-<time>`.
 
 If you installed Codex hooks before Failed cards supported usage limits, run `npm run hooks:install` again to add the new hook. Review and trust it in Codex if prompted.
 
 Enable Antigravity in **Settings → Hooks → Antigravity → Install**, or run `npm run hooks:install -- --antigravity`. To remove it, use the same Settings row or run `npm run hooks:uninstall -- --antigravity`. The [Antigravity hooks](https://antigravity.google/docs/hooks/) report work, explicit agent questions, and how a turn ended. Completed cards stay until opened, dismissed, or expired. The hooks don't report other approval dialogs, whether a conversation was read, or token totals.
+
+Each optional agent has its own **Install** and **Remove** buttons in **Settings → Hooks**. Start a new local session after changing hooks. You can also use these commands with a compatible installed build.
+
+| Agent | Install | Remove |
+| --- | --- | --- |
+| GitHub Copilot | `npm run hooks:install -- --copilot` | `npm run hooks:uninstall -- --copilot` |
+| Cursor | `npm run hooks:install -- --cursor` | `npm run hooks:uninstall -- --cursor` |
+| OpenCode | `npm run hooks:install -- --opencode` | `npm run hooks:uninstall -- --opencode` |
+| Kiro CLI v3 | `npm run hooks:install -- --kiro` | `npm run hooks:uninstall -- --kiro` |
+| Junie CLI | `npm run hooks:install -- --junie` | `npm run hooks:uninstall -- --junie` |
+| Devin and Windsurf | `npm run hooks:install -- --devin` | `npm run hooks:uninstall -- --devin` |
+| Cline | `npm run hooks:install -- --cline` | `npm run hooks:uninstall -- --cline` |
+| Pi | `npm run hooks:install -- --pi` | `npm run hooks:uninstall -- --pi` |
+
+- [GitHub Copilot](https://docs.github.com/en/copilot/reference/hooks-reference) reports prompts, tool activity, completed turns and unrecoverable errors. In [VS Code](https://code.visualstudio.com/docs/agent-customization/hooks), select **Copilot** as the session target. Restart Copilot CLI after removing hooks.
+- [Cursor](https://cursor.com/docs/agent/hooks) reports prompts and whether a turn completed, failed or was canceled. Canceled turns disappear from the card list.
+- [OpenCode](https://opencode.ai/docs/build/plugins/migrate-v1/) reports work, questions and turn outcomes. Restart OpenCode, including any background server, after installing or removing the plugin. Token tracking starts with new requests.
+- [Kiro CLI v3](https://kiro.dev/docs/hooks/types/) reports prompts, tool activity and completed turns. Removing its hooks stops the cards. Estimated token XP continues from local session logs.
+- [Junie CLI](https://junie.jetbrains.com/docs/junie-cli-hooks.html) reports prompts, tool activity, task completions and model failures when the CLI exposes the corresponding events. Junie exposes fewer events in batch and ACP sessions.
+- [Devin Local and CLI](https://docs.devin.ai/cli/extensibility/hooks/lifecycle-hooks) report prompts, tool activity and completed turns. The integration uses hooks available to local sessions. Windsurf is now Devin Desktop, whose agent runs the same Devin CLI hooks from `~/.config/devin/config.json`, so one install covers both. Windsurf's older Cascade agent was removed in Devin Desktop 3.9.19 and isn't supported.
+- [Cline hooks](https://docs.cline.bot) report task start, tool activity, completion, errors and cancellation. PokePets writes one small script per event to `~/.cline/hooks`, which both the CLI and the VS Code extension read, and refuses to install if a hook file with one of those names already exists. The CLI skips hooks in `--yolo` mode, which is its default for `cline "prompt"`, so pass `--act` or `--plan` to see a card; XP is counted either way. On Windows the hook files are `.ps1` scripts, so PowerShell's execution policy must allow local scripts (for example `RemoteSigned`).
+- [Pi extensions](https://pi.dev) receive lifecycle events. The PokePets extension only observes them: it never returns a value, so it can't block or change a run. It reports when Pi settles, after any retry, compaction or queued follow-up.
+
+OpenCode and Kiro each use a dedicated file. PokePets leaves a conflicting or locally edited file alone. When you remove an unchanged file, PokePets keeps a timestamped backup beside it.
+
+Copilot, Cursor and Kiro forward event data, including prompt text and any tool arguments or results in the event, to PokePets on this computer. These three integrations don’t report approval alerts. OpenCode sends only card metadata to the local receiver. Clicking a card cannot select the exact chat. Turning an agent off in **Settings → Agents** hides its cards. To stop forwarding events, remove its hooks.
 
 ## Windows installation options
 

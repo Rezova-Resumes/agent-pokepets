@@ -1,11 +1,15 @@
 # Agent PokePets hook (Windows). Forwards the hook event (stdin JSON) to the running app.
-# It never blocks or fails the agent: short timeouts, no output, always exit 0.
+# It never blocks or fails the agent: short timeouts, passive responses, always exit 0.
 # If the app isn't running and "Wake with agents" is on, a new prompt or session opens it.
 param([string]$Agent = "claude", [string]$Event = "")
 
 $ErrorActionPreference = "SilentlyContinue"
 function Finish-Hook {
-  if ($Agent -eq "antigravity") {
+  if ($Agent -eq "cursor" -and $Event -eq "beforeSubmitPrompt") {
+    '{"continue":true}'
+  } elseif ($Agent -eq "cursor" -or $Agent -eq "copilot" -or $Agent -eq "cline") {
+    '{}'
+  } elseif ($Agent -eq "antigravity") {
     switch ($Event) {
       "PreToolUse" { '{"decision":"allow"}' }
       "Stop" { '{"decision":"stop"}' }
@@ -30,6 +34,9 @@ try {
   $bytes = $ms.ToArray()
   $ms.Dispose()
 
+  # Devin loads Claude's hook config as well as its own.
+  if ($Agent -eq "claude" -and $env:DEVIN_PROJECT_DIR) { Finish-Hook }
+
   if (-not (Test-Path -LiteralPath $tokenFile)) {
     Finish-Hook
   }
@@ -41,7 +48,7 @@ try {
   function Try-WakeApp([byte[]]$rawBytes) {
     if (-not $wakeEnabled -or -not $appPath -or -not (Test-Path -LiteralPath $appPath)) { return }
     $text = [System.Text.Encoding]::UTF8.GetString($rawBytes)
-    if (($Agent -eq "antigravity" -and $Event -eq "PreInvocation") -or $text -match '"(UserPromptSubmit|SessionStart)"') {
+    if (($Agent -eq "cursor" -and $Event -eq "beforeSubmitPrompt") -or ($Agent -eq "antigravity" -and $Event -eq "PreInvocation") -or ($Agent -eq "cline" -and $Event -match "^(TaskStart|TaskResume|UserPromptSubmit)$") -or $text -match '"(UserPromptSubmit|SessionStart)"') {
       $workDir = Split-Path -Parent $appPath
       Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
       Start-Process -FilePath $appPath -WorkingDirectory $workDir | Out-Null
@@ -68,6 +75,10 @@ try {
   $winApp = ""
   if ($env:CURSOR_TRACE_ID -or ($env:VSCODE_GIT_ASKPASS_NODE -and $env:VSCODE_GIT_ASKPASS_NODE -match "Cursor")) {
     $winApp = "Cursor"
+  } elseif ($env:VSCODE_GIT_ASKPASS_NODE -and $env:VSCODE_GIT_ASKPASS_NODE -match "Devin") {
+    $winApp = "Devin"
+  } elseif ($env:VSCODE_GIT_ASKPASS_NODE -and $env:VSCODE_GIT_ASKPASS_NODE -match "Windsurf") {
+    $winApp = "Windsurf"
   } elseif ($env:VSCODE_GIT_ASKPASS_NODE -and $env:VSCODE_GIT_ASKPASS_NODE -match "Insiders") {
     $winApp = "Code - Insiders"
   } elseif ($env:TERM_PROGRAM -eq "vscode" -or $env:VSCODE_PID -or $env:VSCODE_IPC_HOOK_CLI) {
@@ -98,8 +109,8 @@ try {
   $req = [System.Net.HttpWebRequest]::Create($uri)
   $req.Method = "POST"
   $req.ContentType = "application/json"
-  $req.Timeout = 1500
-  $req.ReadWriteTimeout = 1500
+  $req.Timeout = 800
+  $req.ReadWriteTimeout = 800
   $req.Proxy = $null
 
   function Add-SafeHeader($request, [string]$name, [string]$value) {
@@ -116,6 +127,14 @@ try {
   Add-SafeHeader $req "X-Codex-Originator" $env:CODEX_INTERNAL_ORIGINATOR_OVERRIDE
   Add-SafeHeader $req "X-Wt-Session" $env:WT_SESSION
   Add-SafeHeader $req "X-Win-App" $winApp
+  if ($Agent -eq "junie") {
+    $agentCwd = if ($env:EJ_PROJECT) { $env:EJ_PROJECT } else { (Get-Location).Path }
+    Add-SafeHeader $req "X-Agent-Session" $env:MATTERHORN_SESSION_ID
+    Add-SafeHeader $req "X-Agent-Cwd" $agentCwd
+  } elseif ($Agent -eq "devin") {
+    $agentCwd = if ($env:DEVIN_PROJECT_DIR) { $env:DEVIN_PROJECT_DIR } else { (Get-Location).Path }
+    Add-SafeHeader $req "X-Agent-Cwd" $agentCwd
+  }
 
   $req.ContentLength = $bytes.Length
   $failedConnect = $false

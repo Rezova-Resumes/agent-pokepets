@@ -1,5 +1,5 @@
 "use strict";
-// Watches Claude Code, Codex, Antigravity, and Kiro transcripts and credits new token usage.
+// Watches local agent usage records and credits new token usage.
 //
 // "Start fresh": only usage with a timestamp at or after `installedAt` counts. Files last
 // modified before install are marked dormant and skipped; if one grows later (a resumed
@@ -10,27 +10,41 @@ const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const path = require("node:path");
 const os = require("node:os");
-const { randomUUID } = require("node:crypto");
+const { randomUUID, createHash } = require("node:crypto");
 const { EventEmitter } = require("node:events");
 const { t3Home } = require("../t3/server");
 const { parseClaudeLine } = require("./claude");
 const { parseCodexLine, initialState } = require("./codex");
 const { parseAntigravityLine, sessionIdFromPath } = require("./antigravity");
 const { parseKiroLine, initialKiroState } = require("./kiro");
+const { parseOpenCodeLine } = require("./opencode");
+const { CURSOR_USAGE_FILE, parseCursorLine, parseCopilotLine, vscodeUsageRoots, findCopilotFiles } = require("./copilot-cursor");
+const { junieHome, devinPaths, clinePaths, piPaths } = require("../agent-paths");
+const { findJunieDevinFiles, parseJunieLine, parseDevinLine, devinDbStamp, readDevinUsageDb } = require("./junie-devin");
+const { piSessionId, parsePiLine, findClineFiles, clineFileStamp, parseClineMessages } = require("./cline-pi");
 
 const CHUNK = 4 * 1024 * 1024;
 const DEDUPE_RETENTION_MS = 14 * 24 * 3600 * 1000;
 const DAY_RETENTION = 45;
 
-function defaultRoots(home, claudeConfigDir, t3Dir, codexConfigDir) {
-  const claudeHome = claudeConfigDir?.trim() || path.join(home, ".claude");
+function defaultRoots(home, env, t3Dir, hookDir) {
+  const claudeHome = env.CLAUDE_CONFIG_DIR?.trim() || path.join(home, ".claude");
+  const copilotHome = env.COPILOT_HOME?.trim() || path.join(home, ".copilot");
   return [
     { provider: "claude", dir: path.join(claudeHome, "projects") },
-    { provider: "codex", dir: path.join(codexConfigDir?.trim() || path.join(home, ".codex"), "sessions") },
+    { provider: "codex", dir: path.join(env.CODEX_HOME?.trim() || path.join(home, ".codex"), "sessions") },
     { provider: "antigravity", dir: path.join(home, ".gemini", "antigravity", "brain") },
     { provider: "antigravity", dir: path.join(home, ".gemini", "antigravity-cli", "brain") },
     { provider: "antigravity", dir: path.join(t3Dir, "userdata", "providers", "antigravity"), layout: "t3-acp" },
     { provider: "kiro", dir: path.join(home, ".kiro", "sessions") },
+    { provider: "opencode", dir: path.join(home, ".agent-pokepets", "opencode-usage") },
+    { provider: "copilot", dir: path.join(copilotHome, "session-state") },
+    ...vscodeUsageRoots(home, env),
+    { provider: "cursor", dir: hookDir },
+    { provider: "junie", dir: path.join(junieHome(home, env), "sessions") },
+    ...devinPaths(home, env).sessionRoots.map(root => ({ provider: "devin", dir: path.dirname(root) })),
+    { provider: "cline", dir: clinePaths(home, env).sessionDir },
+    { provider: "pi", dir: piPaths(home, env).sessionDir },
   ];
 }
 
@@ -65,6 +79,22 @@ async function walkJsonl(dir, rolloutOnly, out = []) {
     else if (e.isFile() && e.name.endsWith(".jsonl") && (!rolloutOnly || e.name.startsWith("rollout-"))) out.push(p);
   }
   return out;
+}
+
+// The first bytes of a file identify what was already read. A log that is rewritten in place
+// (VS Code trims old Copilot entries) can keep its size or grow past the old offset, so the
+// offset alone can't tell a rewrite from an append.
+const HEAD_BYTES = 4096;
+const hashHead = buf => createHash("sha256").update(buf).digest("hex");
+async function headChanged(file, head) {
+  const fh = await fsp.open(file, "r");
+  try {
+    const buf = Buffer.alloc(head.len);
+    const { bytesRead } = await fh.read(buf, 0, head.len, 0);
+    return bytesRead < head.len || hashHead(buf) !== head.hash;
+  } finally {
+    await fh.close();
+  }
 }
 
 async function isFile(filePath) {
@@ -143,6 +173,17 @@ async function findKiroSessionTranscripts(rootDir, out = []) {
 }
 
 async function findRootFiles(root) {
+  if (root.provider === "junie" || root.provider === "devin") return findJunieDevinFiles(root);
+  if (root.provider === "cline") return findClineFiles(root.dir);
+  if (root.provider === "copilot") return findCopilotFiles(root);
+  if (root.provider === "cursor") {
+    const ledger = path.join(root.dir, CURSOR_USAGE_FILE);
+    return (await isFile(ledger)) ? [ledger] : [];
+  }
+  if (root.provider === "opencode") {
+    const ledger = path.join(root.dir, "requests.jsonl");
+    return (await isFile(ledger)) ? [ledger] : [];
+  }
   if (root.provider === "kiro") return findKiroSessionTranscripts(root.dir);
   if (root.provider !== "antigravity") return walkJsonl(root.dir, root.rolloutOnly);
   if (root.layout === "t3-acp") {
@@ -157,11 +198,11 @@ async function findRootFiles(root) {
 
 class UsageTracker extends EventEmitter {
   /** applyCredit must synchronously save the game receipt or throw. */
-  constructor(store, { roots, home = os.homedir(), env = process.env, now = Date.now, applyCredit } = {}) {
+  constructor(store, { roots, home = os.homedir(), env = process.env, hookDir = path.join(home, ".agent-pokepets"), now = Date.now, applyCredit } = {}) {
     super();
     this.store = store;
     const t3Dir = t3Home({ T3CODE_HOME: env.T3CODE_HOME?.trim() }, home);
-    this.roots = roots ?? defaultRoots(home, env.CLAUDE_CONFIG_DIR, t3Dir, env.CODEX_HOME);
+    this.roots = roots ?? defaultRoots(home, env, t3Dir, hookDir);
     this.t3CodexDir = roots ? null : path.join(t3Dir, "userdata", "providers", "codex");
     this.now = now;
     this.applyCredit = applyCredit;
@@ -211,6 +252,8 @@ class UsageTracker extends EventEmitter {
   async #ensureWatchers() {
     if (!this.started) return;
     for (const root of this.roots) {
+      // VS Code's User folder contains many other files. Discover its logs on each poll.
+      if (root.layout === "vscode") continue;
       if (root.provider === "antigravity" && root.layout === "t3-acp") {
         // Watch only the top-level provider dir (non-recursively) and each `<hash>/antigravity-acp/brain`
         // recursively, never `antigravity-acp/worktrees/`.
@@ -296,7 +339,12 @@ class UsageTracker extends EventEmitter {
       for (const file of files) {
         if (this.stopped) return [];
         try {
-          if (await this.#scanFile(draft, file, root.provider, credited)) changed = true;
+          const updated = root.provider === "devin" && path.basename(file) === "sessions.db"
+            ? await this.#scanDevinDb(draft, file, credited)
+            : root.provider === "cline"
+              ? await this.#scanClineFile(draft, file, credited)
+              : await this.#scanFile(draft, file, root, credited);
+          if (updated) changed = true;
         } catch (err) {
           this.emit("error", err);
         }
@@ -319,7 +367,35 @@ class UsageTracker extends EventEmitter {
     return credited;
   }
 
-  async #scanFile(draft, file, provider, credited) {
+  async #scanDevinDb(draft, file, credited) {
+    const stamp = await devinDbStamp(file);
+    if (this.stopped || draft.files[file]?.stamp === stamp) return false;
+    const records = readDevinUsageDb(file);
+    const entry = { provider: "devin", stamp };
+    for (const record of records) this.#credit(draft, entry, record, credited, 0);
+    draft.files[file] = entry;
+    return true;
+  }
+
+  // Cline rewrites the whole transcript on each update. Old files are only stamped; once one
+  // changes it is read again, and dedupe keys plus the install cutoff skip what was counted.
+  async #scanClineFile(draft, file, credited) {
+    const stamp = await clineFileStamp(file);
+    const previous = draft.files[file];
+    if (this.stopped || previous?.stamp === stamp) return false;
+    if (!previous && (await fsp.stat(file)).mtimeMs < draft.installedAt) {
+      draft.files[file] = { provider: "cline", stamp, dormant: true };
+      return true;
+    }
+    const records = parseClineMessages(await fsp.readFile(file, "utf8"), file);
+    if (this.stopped) return false;
+    const entry = { provider: "cline", stamp, lastTs: previous?.lastTs ?? 0 };
+    for (const record of records) this.#credit(draft, entry, record, credited, 0);
+    draft.files[file] = entry;
+    return true;
+  }
+
+  async #scanFile(draft, file, { provider, layout }, credited) {
     const st = await fsp.stat(file);
     if (this.stopped) return false;
     const previous = draft.files[file];
@@ -327,11 +403,14 @@ class UsageTracker extends EventEmitter {
       draft.files[file] = { provider, offset: st.size, dormant: true };
       return true;
     }
-    if (st.size === previous?.offset) return false;
+    const rewritten = Boolean(previous?.head && !previous.dormant && st.mtimeMs !== previous.mtimeMs &&
+      await headChanged(file, previous.head));
+    if (this.stopped) return false;
+    if (st.size === previous?.offset && !rewritten) return false;
     const entry = previous ? structuredClone(previous) : { provider, offset: 0, dormant: false, lastTs: 0 };
     const knownSession = entry.state?.sessionId;
     let rereadCutoff = 0;
-    if (st.size < entry.offset || entry.dormant) {
+    if (st.size < entry.offset || entry.dormant || rewritten) {
       // Rewritten or reopened: re-read from the start, crediting only records not seen before.
       rereadCutoff = entry.lastTs ?? 0;
       entry.offset = 0;
@@ -340,7 +419,10 @@ class UsageTracker extends EventEmitter {
     }
     if (provider === "codex") entry.state ??= initialState();
     else if (provider === "kiro") entry.state ??= initialKiroState(file);
-    const sessionId = provider === "antigravity" ? sessionIdFromPath(file) : "";
+    let sessionId = "";
+    if (provider === "antigravity") sessionId = sessionIdFromPath(file);
+    if (["copilot", "junie", "devin"].includes(provider)) sessionId = path.basename(path.dirname(file));
+    if (provider === "pi") sessionId = piSessionId(file);
 
     // Keep this file separate until the read and close succeed. A retry must see
     // the previous offset, parser state and totals if any part of the read failed.
@@ -365,19 +447,30 @@ class UsageTracker extends EventEmitter {
         for (const rawLine of text.slice(0, lastNl).split("\n")) {
           const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
           if (line.length === 0) continue;
-          const parsed =
-            provider === "claude"
-              ? parseClaudeLine(line)
-              : provider === "codex"
-                ? parseCodexLine(line, entry.state)
-                : provider === "kiro"
-                  ? parseKiroLine(line, entry.state)
-                  : parseAntigravityLine(line, sessionId);
+          let parsed;
+          switch (provider) {
+            case "claude": parsed = parseClaudeLine(line); break;
+            case "codex": parsed = parseCodexLine(line, entry.state); break;
+            case "kiro": parsed = parseKiroLine(line, entry.state); break;
+            case "opencode": parsed = parseOpenCodeLine(line); break;
+            case "copilot": parsed = parseCopilotLine(line, sessionId, layout); break;
+            case "cursor": parsed = parseCursorLine(line); break;
+            case "junie": parsed = parseJunieLine(line, sessionId); break;
+            case "devin": parsed = parseDevinLine(line, sessionId); break;
+            case "pi": parsed = parsePiLine(line, sessionId); break;
+            case "antigravity": parsed = parseAntigravityLine(line, sessionId); break;
+            default: continue;
+          }
           for (const record of parsed) records.push(record);
         }
       }
       // Only advance past complete lines; a partial last line is re-read next time.
       entry.offset = pos - Buffer.byteLength(carry, "utf8");
+      const len = Math.min(entry.offset, HEAD_BYTES);
+      const head = Buffer.alloc(len);
+      const { bytesRead } = await fh.read(head, 0, len, 0);
+      entry.head = { len: bytesRead, hash: hashHead(head.subarray(0, bytesRead)) };
+      entry.mtimeMs = st.mtimeMs;
     } finally {
       await fh.close();
     }
@@ -424,8 +517,10 @@ class UsageTracker extends EventEmitter {
   #pruneDedupe(draft) {
     const cutoff = this.now() - DEDUPE_RETENTION_MS;
     const keys = draft.seenKeys;
-    // A Codex rollout can be copied into another home long after it was first scanned.
-    for (const k in keys) if (!k.startsWith("codex:") && keys[k] < cutoff) delete keys[k];
+    // Keep stable request and turn IDs so copied logs cannot earn XP again.
+    for (const k in keys) {
+      if (!/^(codex|opencode|copilot|cursor|junie|devin|cline|pi|kiro):/.test(k) && keys[k] < cutoff) delete keys[k];
+    }
     const days = Object.keys(draft.totals.byDay).sort();
     for (const day of days.slice(0, Math.max(0, days.length - DAY_RETENTION))) {
       delete draft.totals.byDay[day];

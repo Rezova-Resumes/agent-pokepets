@@ -11,7 +11,7 @@ const installCore = require("./install-core");
 
 const APPLIER_FILES = ["applier.js", "install-core.js", "mac-install.js", "semver.js"];
 // Agents' hook configs kept in each backup, as scripts/install-app.mjs does.
-const agentConfigs = (bundleId) => [".claude/settings.json", ".codex/hooks.json", ".codex/config.toml", ".gemini/config/hooks.json", `Library/Preferences/${bundleId}.plist`];
+const agentConfigs = (bundleId) => [".claude/settings.json", ".codex/hooks.json", ".codex/config.toml", ".gemini/config/hooks.json", ".copilot/hooks/agent-pokepets.json", ".cursor/hooks.json", ".kiro/hooks/agent-pokepets.json", ".config/opencode/plugins/agent-pokepets.js", ".junie/config.json", ".config/devin/config.json", ".cline/hooks", ".pi/agent/extensions/agent-pokepets.js", `Library/Preferences/${bundleId}.plist`];
 
 /**
  * Whether `dir` is the same folder as one of `others`, by device and inode, so spelling (case on

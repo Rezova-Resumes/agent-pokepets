@@ -142,7 +142,16 @@ Compare all 64 characters, ignoring capitalization. If they differ, don’t open
 | Claude Code outside T3 | Yes | Install hooks in **Settings → Hooks**. |
 | Codex outside T3 | Yes | Install hooks, then approve them in Codex. |
 | Antigravity outside T3 | Yes | Enable the optional Antigravity hook. |
-| Kiro outside T3 | XP only | Local session logs are detected automatically. |
+| GitHub Copilot outside T3 | Yes, in source builds | Enable GitHub Copilot in **Settings → Hooks**. Use the Copilot session target in VS Code or Copilot CLI. |
+| Cursor outside T3 | Yes, in source builds | Enable Cursor in **Settings → Hooks** and start a new chat. |
+| OpenCode outside T3 | Yes, in source builds | Install the OpenCode plugin in **Settings → Hooks** and restart OpenCode for live cards and token XP. |
+| Kiro CLI v3 outside T3 | Yes, in source builds | Enable Kiro CLI v3 in **Settings → Hooks** for cards. Local session logs provide estimated XP automatically. |
+| Junie CLI outside T3 | Yes, in source builds | Enable Junie CLI in **Settings → Hooks** for cards. Local usage logs provide token XP. |
+| Devin Desktop (formerly Windsurf) and Devin CLI outside T3 | Yes, in source builds | Enable Devin and Windsurf in **Settings → Hooks** for cards. The local session store provides token XP. |
+| Cline CLI and VS Code extension | Yes, in source builds | Enable Cline in **Settings → Hooks** for cards. Local Cline sessions provide token XP. |
+| Pi outside T3 | Yes, in source builds | Enable the Pi extension in **Settings → Hooks** for cards. Pi's session logs provide token XP. |
+
+Copilot CLI earns token XP from local usage logs. VS Code Copilot Chat can earn XP when its debug logs are written to disk. Cursor earns XP when its stop hook reports token counts while PokePets is running. [See how token XP works for each agent](docs/user-guide.md#what-it-reads).
 
 To check a hook, start a task outside T3 and look for its card above your pet. If you have **Settings → Agents → Setup guide** (not in v0.2.0), **Hooks installed** changes to **Verified** when PokePets receives activity. [Troubleshoot hooks](docs/user-guide.md#install-or-remove-agent-hooks).
 

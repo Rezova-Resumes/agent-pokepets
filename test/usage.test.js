@@ -9,6 +9,8 @@ const { parseClaudeLine } = require("../src/main/usage/claude");
 const { parseCodexLine, initialState } = require("../src/main/usage/codex");
 const { parseAntigravityLine, sessionIdFromPath } = require("../src/main/usage/antigravity");
 const { parseKiroLine, initialKiroState, contextWindowForModel } = require("../src/main/usage/kiro");
+const { parseCopilotLine, vscodeUsageRoots } = require("../src/main/usage/copilot-cursor");
+const { junieHome, devinPaths, clinePaths, piPaths } = require("../src/main/agent-paths");
 const { UsageTracker, localDay } = require("../src/main/usage/tracker");
 const { saveGameCredit } = require("../src/main/usage/credit");
 const { JsonStore } = require("../src/main/store");
@@ -328,6 +330,34 @@ function assertGameplay(store, tokens, encounters) {
   assert.equal(state.nextEncounterAt, (encounters + 1) * gameContext.settings.encounterEvery);
 }
 
+test("OpenCode credits complete requests once across duplicate events, partial writes and restarts", async t => {
+  const home = tmpDir(t);
+  const ts = Date.now() - 2000;
+  const options = { home, env: {}, now: () => ts };
+  const first = openTracker(home, options);
+  equipStarter(first.gameStore);
+  const dir = path.join(home, ".agent-pokepets", "opencode-usage");
+  const row = fields => JSON.stringify({
+    sessionId: "s", id: "step", timestampMs: ts, input: 9900, output: 40, reasoning: 10, read: 30, write: 20, ...fields,
+  });
+  writeTranscript(path.join(dir, "ignored.jsonl"), [row({ id: "other" })]);
+  const file = writeTranscript(path.join(dir, "requests.jsonl"), [
+    row({ id: "old", timestampMs: ts - 1 }), row({ id: "negative", read: -1 }), row({ id: "invalid", input: "1" }),
+    "broken", row(), row(),
+  ]);
+  fs.appendFileSync(file, row({ sessionId: "another" }));
+  await first.tracker.scan();
+  assert.deepEqual(first.errors, []);
+  assert.equal(first.store.data.totals.byProvider.opencode, 10_000);
+  assertGameplay(first.gameStore, 10_000, 1);
+  const reopened = openTracker(home, options);
+  fs.appendFileSync(file, "\n" + row() + "\n");
+  await reopened.tracker.scan();
+  assert.deepEqual(reopened.errors, []);
+  assert.equal(reopened.store.data.totals.byProvider.opencode, 20_000);
+  assertGameplay(reopened.gameStore, 20_000, 2);
+});
+
 test("tracker discovers only T3 Codex rollout files in the default or configured home", async (t) => {
   for (const [label, mode] of [["default home", "missing"], ["T3CODE_HOME", "configured"], ["blank T3CODE_HOME", "blank"]]) {
     await t.test(label, async (t) => {
@@ -362,6 +392,13 @@ test("tracker discovers only T3 Codex rollout files in the default or configured
         path.join(home, ".gemini", "antigravity-cli", "brain"),
         path.join(t3Home, "userdata", "providers", "antigravity"),
         path.join(home, ".kiro", "sessions"),
+        path.join(home, ".agent-pokepets", "opencode-usage"),
+        path.join(home, ".copilot", "session-state"),
+        path.join(home, ".agent-pokepets"),
+        path.join(home, ".junie", "sessions"),
+        ...devinPaths(home, env ?? {}).sessionRoots.map(root => path.dirname(root)),
+        path.join(home, ".cline", "data", "sessions"),
+        path.join(home, ".pi", "agent", "sessions"),
       ]);
       assert.deepEqual(errors, []);
     });
@@ -526,4 +563,218 @@ test("legacy saves preserve historical gameplay and skip old usage in a newly di
   assert.equal(migrated.store.data.totals.lifetime, 20_200);
   assertGameplay(migrated.gameStore, 15_100, 1);
   assert.deepEqual(migrated.errors, []);
+});
+
+test("Kiro estimates and OpenCode requests credit the same pet once across restart", async t => {
+  const home = tmpDir(t);
+  const ts = Date.now() - 1000;
+  const opts = { home, env: {}, now: () => ts };
+  const first = openTracker(home, opts);
+  equipStarter(first.gameStore);
+  await first.tracker.scan();
+
+  const kiro = path.join(home, ".kiro", "sessions", "workspace", "session", "messages.jsonl");
+  const opencode = path.join(home, ".agent-pokepets", "opencode-usage", "requests.jsonl");
+  const rows = [
+    [kiro, kiroCtx(ts + 1, "request", 0.1)],
+    [opencode, JSON.stringify({ sessionId: "session", id: "request", timestampMs: ts + 1,
+      input: 100, read: 25, write: 0, output: 20, reasoning: 6 })],
+  ];
+  for (const [file, line] of rows) writeTranscript(file, [line]);
+  await first.tracker.scan();
+  assert.deepEqual(first.tracker.totals.byProvider, { kiro: 1000, opencode: 151 });
+  assertGameplay(first.gameStore, 1151, 0);
+  assert.deepEqual(first.errors, []);
+
+  for (const [file, line] of rows) fs.appendFileSync(file, line + "\n");
+  const reopened = openTracker(home, opts);
+  assert.deepEqual(await reopened.tracker.scan(), []);
+  assert.equal(reopened.tracker.totals.lifetime, 1151);
+  assertGameplay(reopened.gameStore, 1151, 0);
+  assert.deepEqual(reopened.errors, []);
+});
+
+test("Copilot CLI and VS Code count per-request usage once from their local logs", async t => {
+  const home = tmpDir(t);
+  const ts = Date.now() - 1000;
+  const env = { COPILOT_HOME: path.join(home, "custom copilot") };
+  const opts = { home, env, now: () => ts };
+  const first = openTracker(home, opts);
+  equipStarter(first.gameStore);
+  await first.tracker.scan();
+  const cliUsage = { inputTokens: 125, outputTokens: 26, cacheReadTokens: 20, cacheWriteTokens: 5, reasoningTokens: 6,
+    accounting: { usageId: "request".repeat(80), sourceSessionId: "original-session" } };
+  const cliRow = { type: "session.usage_record", timestamp: iso(ts + 1), id: "event", data: { usage: cliUsage } };
+  const cliLine = JSON.stringify(cliRow);
+  assert.deepEqual(parseCopilotLine(cliLine, "folder")[0].totals,
+    { uncachedInputTokens: 100, outputTokens: 26, cachedInputTokens: 20, cacheCreationTokens: 5 });
+  const sessionState = path.join(env.COPILOT_HOME, "session-state");
+  writeTranscript(path.join(sessionState, "original-session", "events.jsonl"), [
+    cliLine,
+    JSON.stringify({ ...cliRow, type: "session.shutdown" }),
+    JSON.stringify({ ...cliRow, timestamp: iso(ts - 1), data: { usage: { ...cliUsage, accounting: { usageId: "old" } } } }),
+  ]);
+  writeTranscript(path.join(sessionState, "original-session", "other.jsonl"), [
+    JSON.stringify({ ...cliRow, data: { usage: { ...cliUsage, accounting: { usageId: "ignore" } } } }),
+  ]);
+  const [vscode, insiders] = vscodeUsageRoots(home, env);
+  const row = (spanId, timestamp = ts + 2) => JSON.stringify({
+    type: "llm_request", ts: timestamp, spanId, attrs: { inputTokens: 50, cachedTokens: 10, outputTokens: 5 },
+  });
+  const legacy = path.join(vscode.dir, "workspaceStorage", "workspace", "GitHub.copilot-chat", "debug-logs", "ide-session");
+  writeTranscript(path.join(legacy, "main.jsonl"), [row("span")]);
+  writeTranscript(path.join(legacy, "runSubagent-plan-01.jsonl"), [row("child")]);
+  const current = path.join(insiders.dir, "globalStorage", "github.copilot-chat", "debug-logs", "ide-session", "main.jsonl");
+  writeTranscript(current, [row("span"), row("span", ts + 3)]);
+  await first.tracker.scan();
+  assert.equal(first.tracker.totals.byProvider.copilot, 151 + 3 * 55);
+  assertGameplay(first.gameStore, 316, 0);
+  assert.deepEqual(first.errors, []);
+
+  writeTranscript(path.join(sessionState, "copied-session", "events.jsonl"), [
+    JSON.stringify({ ...cliRow, id: "copied-event" }),
+  ]);
+  fs.appendFileSync(current, row("child") + "\n");
+  const reopened = openTracker(home, opts);
+  assert.deepEqual(await reopened.tracker.scan(), []);
+  assertGameplay(reopened.gameStore, 316, 0);
+  assert.deepEqual(reopened.errors, []);
+});
+
+test("Junie and Devin local usage credits gameplay and deduplicates logs and Devin WAL updates", async t => {
+  const { DatabaseSync } = require("node:sqlite");
+  const home = tmpDir(t);
+  const ts = Date.now() - 1000;
+  const env = { JUNIE_HOME: path.join(home, "junie"), XDG_DATA_HOME: path.join(home, "data"), APPDATA: path.join(home, "roaming") };
+  const opts = { home, env, now: () => ts };
+  const first = openTracker(home, opts);
+  equipStarter(first.gameStore);
+  await first.tracker.scan();
+  const junie = path.join(junieHome(home, env), "sessions", "fixture", "events.jsonl");
+  const junieRow = JSON.stringify({ timestampMs: ts + 1, event: { agentEvent: {
+    kind: "LlmResponseMetadataEvent", modelUsage: [
+      { model: "one", inputTokens: 70, outputTokens: 20, cacheInputTokens: 10 },
+      { model: "two", inputTokens: 20, outputTokens: 5, cacheCreateTokens: 5 },
+    ],
+  } } });
+  writeTranscript(junie, [junieRow, junieRow]);
+  const [devin] = devinPaths(home, env).sessionRoots;
+  const dbPath = path.join(path.dirname(devin), "sessions.db");
+  const log = path.join(devin, "fixture", "log.jsonl");
+  const message = (id, time) => ({ role: "assistant", metadata: {
+    request_id: id, created_at: iso(time), generation_model: "model",
+    metrics: { input_tokens: 150, output_tokens: 20, cache_read_tokens: 30, cache_creation_tokens: 10 },
+  } });
+  const rows = [message("shared", ts + 2), message("offline", ts + 3), message("old", ts - 1)];
+  writeTranscript(log, [JSON.stringify({ kind: "node", at: (ts + 2) / 1000, node: { id: 1, message: rows[0] } })]);
+  const db = new DatabaseSync(dbPath);
+  t.after(() => { if (db.isOpen) db.close(); });
+  db.exec("PRAGMA journal_mode=WAL; CREATE TABLE message_nodes (session_id TEXT, node_id INTEGER, chat_message TEXT, created_at TEXT)");
+  const put = db.prepare("INSERT INTO message_nodes VALUES ('fixture', ?, ?, ?)");
+  rows.forEach((row, index) => put.run(index + 1, JSON.stringify(row), iso(ts + 4)));
+  await first.tracker.scan();
+  assert.deepEqual(first.tracker.totals.byProvider, { junie: 130, devin: 420 });
+  assertGameplay(first.gameStore, 550, 0);
+  assert.deepEqual(first.errors, []);
+
+  fs.appendFileSync(junie, junieRow + "\n");
+  put.run(9, JSON.stringify(rows[0]), iso(ts + 5));
+  put.run(10, JSON.stringify(message("new", ts + 6)), iso(ts + 6));
+  const reopened = openTracker(home, opts);
+  assert.deepEqual((await reopened.tracker.scan()).map(r => r.tokens), [210]);
+  assertGameplay(reopened.gameStore, 760, 0);
+  assert.deepEqual(reopened.errors, []);
+  db.close();
+});
+
+test("Cline and Pi credit each request once across rewrites, forks, copies and restarts", async t => {
+  const home = tmpDir(t);
+  const ts = Date.now() - 1000;
+  const env = {};
+  const opts = { home, env, now: () => ts };
+  const first = openTracker(home, opts);
+  equipStarter(first.gameStore);
+  await first.tracker.scan();
+
+  // Pi: `input` is already uncached. Assistant replies, tool results with nested calls, usage
+  // entries and summaries all count. A fork copies entries with the same IDs and timestamps.
+  const piDir = path.join(piPaths(home, env).sessionDir, "--work-proj--");
+  const usage = (input, output, cacheRead, cacheWrite = 0) => ({ input, output, cacheRead, cacheWrite, totalTokens: input + output + cacheRead + cacheWrite });
+  const entry = (id, offset, fields) => JSON.stringify({ id, parentId: null, timestamp: iso(ts + offset), ...fields });
+  const piLines = [
+    JSON.stringify({ type: "session", version: 3, id: "pi-session", timestamp: iso(ts), cwd: "/work/proj" }),
+    entry("a1", 1, { type: "message", message: { role: "assistant", model: "m", stopReason: "toolUse", timestamp: ts + 1, usage: usage(70, 20, 30) } }),
+    entry("t1", 2, { type: "message", message: { role: "toolResult", timestamp: ts + 2, usage: usage(5, 5, 0) } }),
+    entry("u1", 3, { type: "usage", kind: "cache_warm", model: "m", usage: usage(0, 0, 50) }),
+    entry("c1", 4, { type: "compaction", summary: "x", firstKeptEntryId: "c1", usage: usage(10, 10, 0, 5) }),
+    entry("p1", 5, { type: "message", message: { role: "assistant", stopReason: "pending", timestamp: ts + 5, usage: usage(99, 99, 99) } }),
+    entry("x1", 6, { type: "message", message: { role: "user", timestamp: ts + 6, content: "usage" } }),
+  ];
+  const piFile = path.join(piDir, `${iso(ts).replace(/[:.]/g, "-")}_pi-session.jsonl`);
+  writeTranscript(piFile, piLines);
+
+  // Cline: `inputTokens` includes cache reads and writes. The transcript is rewritten on each update.
+  const clineDir = path.join(clinePaths(home, env).sessionDir, "s1");
+  const clineFile = path.join(clineDir, "s1.messages.json");
+  const reply = (id, offset, metrics) => ({ id, role: "assistant", ts: ts + offset, modelInfo: { id: "m" }, metrics });
+  const transcript = messages => JSON.stringify({ version: 1, sessionId: "s1", messages: [{ id: "u", role: "user", ts: ts + 1, content: [] }, ...messages] });
+  const metrics = { inputTokens: 100, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 0 };
+  fs.mkdirSync(clineDir, { recursive: true });
+  fs.writeFileSync(clineFile, transcript([reply("m1", 2, metrics), reply("old", -5000, metrics)]));
+  await first.tracker.scan();
+  // Pi: 120 + 10 + 50 + 25. Cline: 120 (70 uncached + 30 cached + 20 output); "old" predates install.
+  assert.deepEqual(first.tracker.totals.byProvider, { pi: 205, cline: 120 });
+  assertGameplay(first.gameStore, 325, 0);
+
+  // A rewrite with one new reply credits only that reply (its 50 input include 20 cache writes),
+  // and a fork of the Pi session adds nothing.
+  fs.writeFileSync(clineFile, transcript([reply("m1", 2, metrics), reply("m2", 3, { inputTokens: 50, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 20 })]));
+  const fork = [JSON.stringify({ type: "session", version: 3, id: "fork", timestamp: iso(ts + 7), cwd: "/work/proj", parentSession: piFile }), ...piLines.slice(1)];
+  writeTranscript(path.join(piDir, `${iso(ts + 7).replace(/[:.]/g, "-")}_fork.jsonl`), fork);
+  assert.deepEqual((await first.tracker.scan()).map(r => [r.provider, r.tokens]), [["cline", 60]]);
+
+  // After a restart, a copied Cline session and an appended Pi line earn only the new line.
+  const copy = path.join(clinePaths(home, env).sessionDir, "s2", "s2.messages.json");
+  fs.mkdirSync(path.dirname(copy), { recursive: true });
+  fs.copyFileSync(clineFile, copy);
+  fs.appendFileSync(piFile, entry("a2", 8, { type: "message", message: { role: "assistant", stopReason: "stop", timestamp: ts + 8, usage: usage(1, 2, 3) } }) + "\n");
+  const reopened = openTracker(home, opts);
+  assert.deepEqual((await reopened.tracker.scan()).map(r => [r.provider, r.tokens]), [["pi", 6]]);
+  assertGameplay(reopened.gameStore, 391, 0);
+  assert.deepEqual([...first.errors, ...reopened.errors], []);
+});
+
+test("a log rewritten in place, same size then appended, credits every new request once", async t => {
+  const home = tmpDir(t);
+  const ts = Date.now() - 1000;
+  const opts = { home, env: {}, now: () => ts };
+  const { tracker } = openTracker(home, opts);
+  await tracker.scan();
+  const file = path.join(home, ".claude", "projects", "p", "s.jsonl");
+  const usage = { input_tokens: 10, output_tokens: 20 };
+  writeTranscript(file, [claudeLine(ts + 1, "aaaa", usage)]);
+  assert.deepEqual((await tracker.scan()).map(r => r.tokens), [30]);
+  // Rewritten with a different request of the same length, as a log that trims old entries can be.
+  const size = fs.statSync(file).size;
+  writeTranscript(file, [claudeLine(ts + 2, "bbbb", usage)]);
+  assert.equal(fs.statSync(file).size, size);
+  fs.utimesSync(file, new Date(), new Date(Date.now() + 5000));
+  fs.appendFileSync(file, claudeLine(ts + 3, "cccc", usage) + "\n");
+  assert.deepEqual((await tracker.scan()).map(r => r.tokens), [30, 30]);
+  assert.deepEqual(await tracker.scan(), []);
+});
+
+test("one Devin integer beyond JavaScript's range doesn't hide the valid rows", async t => {
+  const { DatabaseSync } = require("node:sqlite");
+  const { readDevinUsageDb } = require("../src/main/usage/junie-devin");
+  const dir = tmpDir(t);
+  const file = path.join(dir, "sessions.db");
+  const db = new DatabaseSync(file);
+  db.exec("CREATE TABLE message_nodes (session_id TEXT, node_id INTEGER, chat_message TEXT, created_at TEXT)");
+  const put = db.prepare("INSERT INTO message_nodes VALUES ('s', ?, ?, ?)");
+  const message = input => `{"role":"assistant","metadata":{"request_id":"r${input}","created_at":"${iso(Date.now())}","metrics":{"input_tokens":${input},"output_tokens":1}}}`;
+  put.run(1, message("99999999999999999999"), iso(Date.now()));
+  put.run(2, message("5"), iso(Date.now()));
+  db.close();
+  assert.deepEqual(readDevinUsageDb(file).map(r => r.totals.uncachedInputTokens), [5]);
 });

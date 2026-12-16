@@ -29,7 +29,7 @@ const TARGET = process.env.POKEPETS_INSTALL_TARGET || `/Applications/${release.a
 const BACKUP_ROOT = process.env.POKEPETS_INSTALL_BACKUPS || path.join(HOME, "Library/Application Support/Agent PokePets Backups");
 const DATA_DIR = path.join(HOME, "Library/Application Support", release.appName);
 const HOOK_DIR = path.join(HOME, ".agent-pokepets");
-const AGENT_CONFIGS = [".claude/settings.json", ".codex/hooks.json", ".codex/config.toml", ".gemini/config/hooks.json", `Library/Preferences/${release.bundleId}.plist`];
+const AGENT_CONFIGS = [".claude/settings.json", ".codex/hooks.json", ".codex/config.toml", ".gemini/config/hooks.json", ".copilot/hooks/agent-pokepets.json", ".cursor/hooks.json", ".kiro/hooks/agent-pokepets.json", ".config/opencode/plugins/agent-pokepets.js", ".junie/config.json", ".config/devin/config.json", ".cline/hooks", ".pi/agent/extensions/agent-pokepets.js", `Library/Preferences/${release.bundleId}.plist`];
 
 const log = (m) => console.log(`▸ ${m}`);
 

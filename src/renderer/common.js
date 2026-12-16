@@ -26,8 +26,13 @@ window.PP = (() => {
     codex: { label: "Codex", color: "#6b7280" },
     antigravity: { label: "Antigravity", color: "#5376da" },
     kiro: { label: "Kiro", color: "#8b5cf6" },
+    copilot: { label: "GitHub Copilot", color: "#8250df" },
     cursor: { label: "Cursor", color: "#3b82f6" },
     opencode: { label: "OpenCode", color: "#10b981" },
+    junie: { label: "Junie", color: "#14b8a6" },
+    devin: { label: "Devin", color: "#6366f1" },
+    cline: { label: "Cline", color: "#0ea5e9" },
+    pi: { label: "Pi", color: "#e11d48" },
     grok: { label: "Grok", color: "#111827" },
     gemini: { label: "Gemini", color: "#4f8df7" },
   };
