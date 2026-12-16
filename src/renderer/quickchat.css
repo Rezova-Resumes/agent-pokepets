@@ -155,6 +155,15 @@ textarea[readonly] {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* The access picker sits just left of the model picker and looks the same. It never shrinks; the
+   model name truncates instead. */
+.access-btn {
+  flex: none;
+  max-width: 110px;
+}
+#model {
+  min-width: 0;
+}
 .model-btn .caret {
   font-size: 8px;
   color: var(--muted);

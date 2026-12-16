@@ -2,10 +2,11 @@
 // Quick Chat composer. It only holds choices; the main process checks them against T3's own
 // lists and the sign-in's access level before sending anything.
 //
-// Compact by default: the text box, a model picker and Send. Project, thread, thinking effort,
-// runtime mode and other options sit behind the options button. A fresh Quick Chat goes to a new
-// thread in No project with the lowest runtime mode; anything else shows as an amber pill above
-// the text box, so a message can't quietly go somewhere unexpected.
+// Compact by default: the text box, an access picker (the runtime mode), a model picker and Send.
+// Project, thread, thinking effort and other options sit behind the options button. A fresh Quick
+// Chat goes to a new thread in No project with the lowest runtime mode. Another project or an
+// existing thread shows as an amber pill above the text box, so a message can't quietly go
+// somewhere unexpected; the access picker always shows the mode, so it needs no pill.
 
 const qc = window.quickChat;
 const $ = (id) => document.getElementById(id);
@@ -49,7 +50,9 @@ const scratchProject = () => data?.projects?.find((p) => p.scratch) ?? data?.pro
 const lowestMode = () => provider()?.runtimeModes[0]?.value ?? null;
 const modeLabel = () => provider()?.runtimeModes.find((x) => x.value === sel.runtimeMode)?.label ?? null;
 // What differs from a fresh Quick Chat.
-const changed = () => ({ project: Boolean(project() && !project().scratch), thread: Boolean(sel.threadId), mode: !sel.threadId && Boolean(sel.runtimeMode) && sel.runtimeMode !== lowestMode() });
+const changed = () => ({ project: Boolean(project() && !project().scratch), thread: Boolean(sel.threadId) });
+// Short names for the access picker in the bar; the menu shows T3's full labels.
+const ACCESS_SHORT = { "approval-required": "Ask", "auto-accept-edits": "Auto-edit", auto: "Auto", "full-access": "Full access" };
 
 function chooseModel(providerId, modelId) {
   const p = data.providers.find((x) => x.id === providerId);
@@ -198,7 +201,6 @@ function resetPill(kind) {
     sel.threadId = null;
   }
   if (kind === "thread") sel.threadId = null;
-  if (kind === "mode") sel.runtimeMode = lowestMode();
   render();
   prompt.focus();
 }
@@ -212,7 +214,6 @@ function renderDest() {
   const pills = [];
   if (c.project) pills.push(pill("project", p.title, p.path ?? p.title));
   if (c.thread) pills.push(pill("thread", t ? `${t.busy ? "Queue in" : "To"} “${t.title}”` : "Existing thread", t?.title));
-  if (c.mode) pills.push(pill("mode", modeLabel(), "Runtime mode: what the agent may do without asking"));
   d.replaceChildren(...pills);
   d.classList.toggle("hidden", !pills.length);
   $("more-dot").classList.toggle("hidden", !pills.length);
@@ -252,7 +253,6 @@ function renderAdvanced() {
   const rows = [row("project", "Project", project()?.title ?? "Pick a project", { changed: c.project, shortcut: "⌘1", title: project()?.path ?? undefined }), row("thread", "Thread", t ? t.title : "New thread", { changed: c.thread, shortcut: "⌘2" })];
   if (!t) {
     if (m?.effort) rows.push(row("effort", "Thinking", label(m.effort, option(m.effort)), { shortcut: "⌘4" }));
-    rows.push(row("mode", "Mode", modeLabel() ?? "None allowed", { changed: c.mode, shortcut: "⌘5" }));
     if (m?.others.length) rows.push(row("options", "Options", m.others.map((o) => `${o.label}: ${label(o, option(o))}`).join(", ")));
   }
   // Keep focus on the same row across re-renders.
@@ -275,6 +275,13 @@ function render() {
   mb.querySelector(".v").textContent = t ? (t.model ?? "Thread's model") : (m?.label ?? "Pick a model");
   mb.title = t ? "Messages use the thread's own model" : m ? `${provider().name} · ${m.label}${m.effort ? ` · ${label(m.effort, option(m.effort))} thinking` : ""} (⌘3)` : "Model (⌘3)";
   mb.setAttribute("aria-expanded", String(menu?.kind === "model"));
+  const ab = $("access");
+  const modes = provider()?.runtimeModes ?? [];
+  ab.classList.toggle("hidden", !ready || Boolean(t));
+  ab.disabled = !modes.length;
+  ab.querySelector(".v").textContent = modes.length ? (ACCESS_SHORT[sel.runtimeMode] ?? modeLabel() ?? "Access") : "No access";
+  ab.title = modes.length ? `Access: ${modeLabel() ?? "pick a level"}. What the agent may do without asking (⌘5)` : "Your T3 sign-in allows no runtime mode";
+  ab.setAttribute("aria-expanded", String(menu?.kind === "mode"));
   $("more").classList.toggle("hidden", !ready);
   const text = prompt.value.trim();
   renderThumbs();
@@ -302,9 +309,9 @@ function showError(message) {
 
 // ---------- pickers ----------
 
-const ADVANCED_KINDS = new Set(["project", "thread", "effort", "mode", "options"]);
+const ADVANCED_KINDS = new Set(["project", "thread", "effort", "options"]);
 const MODE_HINTS = { "approval-required": "Asks before edits and commands", "auto-accept-edits": "Edits without asking", auto: "Decides what needs asking", "full-access": "Never asks" };
-const TITLES = { project: "Project", thread: "Thread", model: "Model", effort: "Thinking effort", mode: "Runtime mode", options: "Model options" };
+const TITLES = { project: "Project", thread: "Thread", model: "Model", effort: "Thinking effort", mode: "Access", options: "Model options" };
 const shortPath = (p) => (p ? p.replace(/^\/Users\/[^/]+/, "~") : null);
 
 async function menuItems(kind) {
@@ -343,7 +350,7 @@ async function menuItems(kind) {
 
 async function openMenu(kind) {
   if (!data?.ready) return;
-  if (kind === "model" && thread()) return;
+  if ((kind === "model" || kind === "mode") && thread()) return;
   if (ADVANCED_KINDS.has(kind) && !advanced) {
     advanced = true;
     render();
@@ -503,13 +510,15 @@ $("menu-search").addEventListener("input", (e) => {
 $("menu-search").addEventListener("keydown", onMenuKey);
 $("menu-list").addEventListener("keydown", onMenuKey);
 
-$("model").addEventListener("click", () => (menu?.kind === "model" ? closeMenu() : openMenu("model")));
-$("model").addEventListener("keydown", (e) => {
-  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-    e.preventDefault();
-    openMenu("model");
-  }
-});
+for (const [id, kind] of [["model", "model"], ["access", "mode"]]) {
+  $(id).addEventListener("click", () => (menu?.kind === kind ? closeMenu() : openMenu(kind)));
+  $(id).addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      openMenu(kind);
+    }
+  });
+}
 
 function toggleAdvanced(on = !advanced) {
   advanced = on;

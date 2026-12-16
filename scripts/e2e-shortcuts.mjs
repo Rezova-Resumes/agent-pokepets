@@ -635,10 +635,12 @@ await check("after connecting, it's compact: text box, model and send; no projec
   await shot("2-ready");
 });
 
-await check("⌘, shows project, thread, thinking and mode; defaults are No project, New thread, Approval required", async () => {
+await check("access sits in the bar left of the model and starts at Ask; ⌘, shows project, thread and thinking", async () => {
+  eq(await composerPage.eval("document.querySelector('#access .v').textContent"), "Ask", "access label");
+  eq(await composerPage.eval("document.querySelector('#access').nextElementSibling.id"), "model", "access is just left of the model");
   await key(composerPage, "Comma", { meta: true });
-  await until(async () => (await rows()).length >= 4, "options rows");
-  eq(await rows(), ["Project: No project", "Thread: New thread", "Thinking: Medium", "Mode: Approval required"], "rows");
+  await until(async () => (await rows()).length >= 3, "options rows");
+  eq(await rows(), ["Project: No project", "Thread: New thread", "Thinking: Medium"], "rows");
   await shot("3-expanded");
   await key(composerPage, "Comma", { meta: true });
   await until(() => composerPage.eval("document.querySelector('#advanced').classList.contains('hidden')"), "collapsed again");
