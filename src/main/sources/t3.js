@@ -48,9 +48,13 @@ function buildQuery(recentMinutes, { hasTurnItems = true } = {}) {
   (select json_group_array(json_object(
       'child', json_extract(i.payload_json, '$.childThreadId'),
       'status', i.status,
-      'native', json_extract(i.payload_json, '$.origin') = 'provider_native'
+      'native', json_extract(i.payload_json, '$.origin') = 'provider_native',
+      'at', i.updated_at,
+      -- A settled child is done with, so its failure no longer needs you.
+      'settled', (select coalesce(json_extract(c.payload_json, '$.settledOverride') in ('settled', 1), 0)
+        from orchestration_v2_projection_threads c where c.thread_id = json_extract(i.payload_json, '$.childThreadId'))
     )) from (
-      select status, payload_json from orchestration_v2_projection_turn_items
+      select status, updated_at, payload_json from orchestration_v2_projection_turn_items
       where thread_id = l.thread_id and run_id = l.run_id and type = 'subagent' and json_valid(payload_json)
       order by ordinal, turn_item_id
     ) i) as workersJson`
@@ -230,9 +234,10 @@ function toSession(row, environmentId) {
     startedAt: Date.parse(row.requestedAt) || Date.now(),
     updatedAt: Date.parse(row.completedAt || row.requestedAt) || Date.now(),
     finishedAt,
-    // T3's own read state. Older T3 builds also mark a thread read when it finishes while open,
-    // even with T3 in the background; T3ReadGuard (t3-read.js) checks that before a card is cleared.
-    seen: status === "ready" && Number.isFinite(finishedAt) && Date.parse(row.lastVisitedAt) >= finishedAt,
+    // T3's own read state, for finished and failed runs alike: opening the thread in T3 shows
+    // you either. Older T3 builds also mark a thread read when it finishes while open, even with
+    // T3 in the background; T3ReadGuard (t3-read.js) checks that before a card is cleared.
+    seen: (status === "ready" || status === "error") && Number.isFinite(finishedAt) && Date.parse(row.lastVisitedAt) >= finishedAt,
     // When that visit happened, and whether this is the thread T3 has open now.
     visitedAt: Date.parse(row.visitedAt) || null,
     openInT3: row.openThreadId === row.threadId,

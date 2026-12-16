@@ -527,6 +527,7 @@ async function openSession(id) {
     uiStore.data.reviewed[s.reviewKey] = Date.now();
     uiStore.saveSoon();
   }
+  if (s.subagentProgress?.failed) t3Read.lookedAt(s);
   if (attempt === sessionOpenAttempt) {
     sessionOpenError = null;
     if (panelWin?.isVisible()) panelWin.hide();
@@ -1668,8 +1669,10 @@ app.whenReady().then(async () => {
   hooks.start();
 
   t3Read = new T3ReadGuard({ frontApp });
+  // Coming back to T3 can clear a card whose automatic read mark was held back, or a parent's
+  // failed subagents you hadn't seen. Codex receipts held in the background are released too.
   frontApp.on("change", () => {
-    if (codexRead.releasePending() || t3Read.pending.size) refreshSessions();
+    if (codexRead.releasePending() || t3Read.pending.size || t3Read.failuresPending) refreshSessions();
   });
   t3 = new T3Source({ recentMinutes: settings().readyRetentionMin });
   t3.on("change", refreshSessions);

@@ -13,7 +13,9 @@ const ORDER = { waiting: 0, error: 1, ready: 2, working: 3, idle: 4 };
 
 // Live threads determine whether the parent stays open. Run items supply outcomes
 // even after T3 removes a child from the visible list. A retry replaces its old result.
-function workerProgress(items, children, activeCount) {
+// A failure you've seen (its child settled, or the parent looked at since: `seenAt`) leaves
+// the count, as if it had been cancelled.
+function workerProgress(items, children, activeCount, seenAt = 0) {
   const waiting = children.filter((c) => c.status === "waiting").length;
   const workers = new Map();
   let known = activeCount === children.length;
@@ -29,7 +31,8 @@ function workerProgress(items, children, activeCount) {
   let done = 0;
   let failed = 0;
   let nativeActive = 0;
-  for (const { status, native } of workers.values()) {
+  for (const { status, native, at, settled } of workers.values()) {
+    if (status === "failed" && (settled || Date.parse(at) <= seenAt)) continue;
     if (status === "completed") done++;
     else if (status === "failed") failed++;
     // Native workers have no separate T3 run. Don't resurrect settled app-owned threads.
@@ -67,7 +70,7 @@ function mergeSessions({ t3 = [], hooks = [], t3Detail = () => null, subagents =
     list.push(child);
     children.set(child.parentId, list);
   }
-  const consider = ({ runWorkers = [], ...s }) => {
+  const consider = ({ runWorkers = [], failuresSeenAt = 0, ...s }) => {
     if (settings.sources?.[s.source] === false) return;
     if (s.settled) return;
     const separate = s.subagent && !settings.showSubagents && s.source === "t3" && needsOwnCard(s, threads);
@@ -83,7 +86,7 @@ function mergeSessions({ t3 = [], hooks = [], t3Detail = () => null, subagents =
       s.detail = `Waiting on ${n} ${n === 1 ? "subagent" : "subagents"}`;
     }
     if (s.status === "working" || s.status === "waiting") {
-      const progress = workerProgress(runWorkers, live, n);
+      const progress = workerProgress(runWorkers, live, n, failuresSeenAt);
       if (progress) s.subagentProgress = progress;
       if (!settings.showSubagents && s.status === "working") {
         if (progress?.waiting && !separate) {
@@ -96,6 +99,8 @@ function mergeSessions({ t3 = [], hooks = [], t3Detail = () => null, subagents =
         }
       }
     }
+    // Read in T3 covers failed runs too: opening the thread shows the error.
+    if (s.status === "error" && s.seen) return;
     if (s.status === "ready" && (s.seen || (s.source === "codex" && codexRead(s)))) return;
     const finished = s.status === "ready" || s.status === "error";
     if (finished) {

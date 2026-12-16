@@ -1,5 +1,5 @@
 "use strict";
-// T3 marks a thread read the moment a run finishes if that thread is open, even when T3 is
+// T3 marks a thread read the moment a run finishes (or fails) if that thread is open, even when T3 is
 // in the background and nobody saw it. This decides which of T3's "read" marks to believe:
 //
 // - A visit that lands right after the finish is T3's automatic one. It counts only if T3 was
@@ -9,6 +9,10 @@
 // - With no front-app sample near the visit (PokéPets just started, say), T3 is believed.
 // - A settled thread gets no card at all, so it isn't tracked. If it's un-settled later, its
 //   read mark is judged afresh then.
+//
+// The same rule clears failed subagents from a parent's progress: they count as seen once you
+// look at the parent (opened in T3 with T3 in front, or clicked on the pet). T3 records visits
+// to the open thread as it updates, even in the background, so those alone don't count.
 const T3_BUNDLE_ID = "com.t3tools.t3code";
 // Only the browser name crosses IPC. The front-app sample cannot distinguish tabs.
 const BROWSERS = new Map([
@@ -33,27 +37,57 @@ class T3ReadGuard {
     this.autoVisitMs = autoVisitMs;
     this.confirmed = new Set(); // run ids whose read mark counts
     this.pending = new Map(); // run id -> visitedAt of an automatic visit nobody saw
+    this.looked = new Map(); // parent run id -> when you last looked at it, for its failed subagents
+    this.judgedVisit = new Map(); // parent run id -> the visit last judged for it
+    this.failuresPending = false; // a parent has failed subagents you haven't seen
   }
 
-  /** T3 sessions with `seen` cleared where T3's read mark doesn't count (yet). */
+  /** You opened this parent from the pet: its failed subagents so far are seen. */
+  lookedAt(s, at = Date.now()) {
+    if (s?.reviewKey) this.looked.set(s.reviewKey, Math.max(at, this.looked.get(s.reviewKey) ?? 0));
+  }
+
+  /** T3 sessions (ready or failed) with `seen` cleared where T3's read mark doesn't count (yet). */
   apply(sessions) {
     const browserId = BROWSERS.get(this.browser);
     const isT3 = (id) => id === this.bundleId || (browserId !== undefined && id === browserId);
     const live = new Set();
+    const parents = new Set();
+    this.failuresPending = false;
     const out = sessions.map((s) => {
       const key = s.reviewKey;
-      if (s.settled || s.status !== "ready" || !s.seen || !key) return s;
+      if (!s.settled && key && s.runWorkers?.some((w) => w.status === "failed" && !w.settled)) {
+        parents.add(key);
+        const failuresSeenAt = this.#failuresSeenAt(s, key, isT3);
+        this.failuresPending ||= s.runWorkers.some((w) => w.status === "failed" && !w.settled && !(Date.parse(w.at) <= failuresSeenAt));
+        s = { ...s, failuresSeenAt };
+      }
+      if (s.settled || (s.status !== "ready" && s.status !== "error") || !s.seen || !key) return s;
       live.add(key);
       return this.#believe(s, key, isT3) ? s : { ...s, seen: false };
     });
     for (const key of this.confirmed) if (!live.has(key)) this.confirmed.delete(key);
     for (const key of this.pending.keys()) if (!live.has(key)) this.pending.delete(key);
+    for (const map of [this.looked, this.judgedVisit]) for (const key of map.keys()) if (!parents.has(key)) map.delete(key);
     return out;
+  }
+
+  #failuresSeenAt(s, key, isT3) {
+    let seenAt = this.looked.get(key) ?? 0;
+    // Judged once per visit, like #believe: front-app samples age out, and that mustn't flip it.
+    if (Number.isFinite(s.visitedAt) && this.judgedVisit.get(key) !== s.visitedAt) {
+      this.judgedVisit.set(key, s.visitedAt);
+      const front = this.frontApp.at(s.visitedAt);
+      if (front === undefined || isT3(front)) seenAt = Math.max(seenAt, s.visitedAt);
+    }
+    if (s.openInT3 && isT3(this.frontApp.current())) seenAt = this.frontApp.now();
+    if (seenAt) this.looked.set(key, seenAt);
+    return seenAt;
   }
 
   /** Whether front-app samples are needed: a run could finish, or a card waits on T3 coming forward. */
   needsFrontApp(sessions) {
-    return this.pending.size > 0 || sessions.some((s) => !s.settled && (s.status === "working" || s.status === "waiting"));
+    return this.pending.size > 0 || this.failuresPending || sessions.some((s) => !s.settled && (s.status === "working" || s.status === "waiting"));
   }
 
   #believe(s, key, isT3) {
