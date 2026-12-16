@@ -87,7 +87,7 @@ const LAYOUT_CHECK = `(() => {
   }
   const bar = document.querySelector(".bar").getBoundingClientRect();
   if (bar.height > 30) problems.push("the bottom bar wrapped");
-  return { problems, model: document.querySelector("#model .v").textContent, pills: [...document.querySelectorAll("#dest .pill .t")].map((e) => e.textContent), rows: [...document.querySelectorAll("#advanced .row")].map((r) => r.innerText.replace(/\\s+/g, " ")), side: document.querySelector("#root").dataset.side, card: Math.round(card.width) + "×" + Math.round(card.height) };
+  return { problems, model: document.querySelector("#model .v").textContent, amber: Boolean(document.querySelector("#dest, .pill, #more-dot, .row .v.changed")), rows: [...document.querySelectorAll("#advanced .row")].map((r) => r.innerText.replace(/\\s+/g, " ")), side: document.querySelector("#root").dataset.side, card: Math.round(card.width) + "×" + Math.round(card.height) };
 })()`;
 
 let failed = 0;
@@ -129,7 +129,7 @@ try {
     fs.writeFileSync(path.join(OUT, `${name}.png`), Buffer.from(result.data, "base64"));
     const ok = layout.problems.length === 0;
     if (!ok) failed++;
-    console.log(`${ok ? "✔" : "✖"} ${name} (${layout.card}, ${layout.side})${ok ? "" : `: ${layout.problems.join("; ")}`}\n    model: ${layout.model} | pills: ${layout.pills.join(" | ") || "none"}${layout.rows.length ? ` | rows: ${layout.rows.join(" | ")}` : ""}`);
+    console.log(`${ok ? "✔" : "✖"} ${name} (${layout.card}, ${layout.side})${ok ? "" : `: ${layout.problems.join("; ")}`}\n    model: ${layout.model} | amber: ${layout.amber ? "YES" : "none"}${layout.rows.length ? ` | rows: ${layout.rows.join(" | ")}` : ""}`);
   };
   const geo = () => panel.evaluate("window.pokepets.debugQuickChat('geometry')");
   const wa = (await geo()).workArea;
@@ -165,13 +165,15 @@ try {
     await pickRow("Digit5", "Auto-accept");
     await capture(`${scheme}-5-expanded-long-project-and-mode`);
     await keyDown("Comma", true);
-    await capture(`${scheme}-6-collapsed-with-pills`);
+    await capture(`${scheme}-6-collapsed-other-project`);
     await pickRow("Digit2", "Investigate");
     await keyDown("Comma", true);
     await capture(`${scheme}-7-existing-thread`);
     // Back to the defaults for the next scheme.
-    await qc.evaluate("[...document.querySelectorAll('#dest .pill button')].reverse().forEach((b) => b.click())");
-    await qc.evaluate("[...document.querySelectorAll('#dest .pill button')].forEach((b) => b.click())");
+    await pickRow("Digit1", "No project");
+    await pickRow("Digit5", "Approval required");
+    await keyDown("Comma", true);
+    await until(() => qc.evaluate("document.querySelector('#advanced').classList.contains('hidden')"), "collapsed");
     await setText("");
   }
 

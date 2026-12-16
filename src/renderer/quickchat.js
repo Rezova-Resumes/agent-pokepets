@@ -3,9 +3,9 @@
 // lists and the sign-in's access level before sending anything.
 //
 // Compact by default: the text box, a model picker and Send. Project, thread, thinking effort,
-// runtime mode and other options sit behind the options button. A fresh Quick Chat goes to a new
-// thread in No project with the lowest runtime mode; anything else shows as an amber pill above
-// the text box, so a message can't quietly go somewhere unexpected.
+// access (the runtime mode) and other options sit behind the options button. A fresh Quick Chat
+// goes to a new thread in No project with the lowest runtime mode. Nothing here is amber: in the
+// app amber means an agent needs you.
 
 const qc = window.quickChat;
 const $ = (id) => document.getElementById(id);
@@ -48,8 +48,6 @@ const label = (o, v) => o?.values.find((x) => x.value === v)?.label ?? String(v)
 const scratchProject = () => data?.projects?.find((p) => p.scratch) ?? data?.projects?.[0] ?? null;
 const lowestMode = () => provider()?.runtimeModes[0]?.value ?? null;
 const modeLabel = () => provider()?.runtimeModes.find((x) => x.value === sel.runtimeMode)?.label ?? null;
-// What differs from a fresh Quick Chat.
-const changed = () => ({ project: Boolean(project() && !project().scratch), thread: Boolean(sel.threadId), mode: !sel.threadId && Boolean(sel.runtimeMode) && sel.runtimeMode !== lowestMode() });
 
 function chooseModel(providerId, modelId) {
   const p = data.providers.find((x) => x.id === providerId);
@@ -183,47 +181,12 @@ function renderNotice() {
   set(data.error ?? "Couldn't reach T3 Code.", retry);
 }
 
-function pill(kind, text, title) {
-  return el(
-    "span",
-    { class: "pill", title },
-    el("span", { class: "t" }, text),
-    el("button", { type: "button", "aria-label": `Back to the default ${kind}`, title: "Back to the default", onclick: () => resetPill(kind) }, "×"),
-  );
-}
-
-function resetPill(kind) {
-  if (kind === "project") {
-    sel.projectId = scratchProject()?.id ?? null;
-    sel.threadId = null;
-  }
-  if (kind === "thread") sel.threadId = null;
-  if (kind === "mode") sel.runtimeMode = lowestMode();
-  render();
-  prompt.focus();
-}
-
-function renderDest() {
-  const d = $("dest");
-  if (!data?.ready) return d.classList.add("hidden");
-  const c = changed();
-  const p = project();
-  const t = thread();
-  const pills = [];
-  if (c.project) pills.push(pill("project", p.title, p.path ?? p.title));
-  if (c.thread) pills.push(pill("thread", t ? `${t.busy ? "Queue in" : "To"} “${t.title}”` : "Existing thread", t?.title));
-  if (c.mode) pills.push(pill("mode", modeLabel(), "Runtime mode: what the agent may do without asking"));
-  d.replaceChildren(...pills);
-  d.classList.toggle("hidden", !pills.length);
-  $("more-dot").classList.toggle("hidden", !pills.length);
-}
-
-function row(kind, key, value, { changed: isChanged, shortcut, disabled, title } = {}) {
+function row(kind, key, value, { shortcut, disabled, title } = {}) {
   const b = el(
     "button",
     { class: "row", type: "button", "data-kind": kind, "aria-haspopup": "listbox", "aria-expanded": menu?.kind === kind ? "true" : "false", disabled, title },
     el("span", { class: "k" }, key),
-    el("span", { class: `v${isChanged ? " changed" : ""}` }, value),
+    el("span", { class: "v" }, value),
     shortcut ? el("span", { class: "shortcut" }, shortcut) : null,
   );
   b.addEventListener("click", () => (menu?.kind === kind ? closeMenu() : openMenu(kind)));
@@ -246,13 +209,12 @@ function renderAdvanced() {
   $("more").setAttribute("aria-expanded", String(advanced));
   a.classList.toggle("hidden", !advanced || !data?.ready);
   if (!advanced || !data?.ready) return;
-  const c = changed();
   const t = thread();
   const m = model();
-  const rows = [row("project", "Project", project()?.title ?? "Pick a project", { changed: c.project, shortcut: "⌘1", title: project()?.path ?? undefined }), row("thread", "Thread", t ? t.title : "New thread", { changed: c.thread, shortcut: "⌘2" })];
+  const rows = [row("project", "Project", project()?.title ?? "Pick a project", { shortcut: "⌘1", title: project()?.path ?? undefined }), row("thread", "Thread", t ? t.title : "New thread", { shortcut: "⌘2" })];
   if (!t) {
     if (m?.effort) rows.push(row("effort", "Thinking", label(m.effort, option(m.effort)), { shortcut: "⌘4" }));
-    rows.push(row("mode", "Mode", modeLabel() ?? "None allowed", { changed: c.mode, shortcut: "⌘5" }));
+    rows.push(row("mode", "Access", modeLabel() ?? "None allowed", { shortcut: "⌘5", title: "What the agent may do without asking" }));
     if (m?.others.length) rows.push(row("options", "Options", m.others.map((o) => `${o.label}: ${label(o, option(o))}`).join(", ")));
   }
   // Keep focus on the same row across re-renders.
@@ -263,7 +225,6 @@ function renderAdvanced() {
 
 function render() {
   renderNotice();
-  renderDest();
   renderAdvanced();
   const ready = Boolean(data?.ready);
   const p = project();
@@ -304,7 +265,7 @@ function showError(message) {
 
 const ADVANCED_KINDS = new Set(["project", "thread", "effort", "mode", "options"]);
 const MODE_HINTS = { "approval-required": "Asks before edits and commands", "auto-accept-edits": "Edits without asking", auto: "Decides what needs asking", "full-access": "Never asks" };
-const TITLES = { project: "Project", thread: "Thread", model: "Model", effort: "Thinking effort", mode: "Runtime mode", options: "Model options" };
+const TITLES = { project: "Project", thread: "Thread", model: "Model", effort: "Thinking effort", mode: "Access", options: "Model options" };
 const shortPath = (p) => (p ? p.replace(/^\/Users\/[^/]+/, "~") : null);
 
 async function menuItems(kind) {
