@@ -266,6 +266,54 @@ await check("Agents rows and controls keep keyboard focus across state updates a
   for (const [name, passed] of Object.entries(result)) eq(passed, true, name);
 });
 
+await check("the encounter banner keeps keyboard focus across state updates and hiding", async () => {
+  const result = await panel.eval(`(async () => {
+    const base = await window.pokepets.state();
+    const wild = (speciesId, name) => ({ speciesId, name, level: 5 });
+    const enc = (id, ...options) => ({ id, milestone: 1, options });
+    const update = (...pendingEncounters) => render({ ...base, game: { ...base.game, pendingEncounters } });
+    const banner = document.getElementById("encounter-banner");
+    const agentsTab = document.querySelector('[data-tab="agents"]');
+    agentsTab.click();
+    const pair = () => enc("a", wild(25, "Pikachu"), wild(133, "Eevee"));
+    try {
+      update(pair());
+      const eevee = banner.querySelector('[data-key="wild:1:133:0"]');
+      eevee.focus();
+      update(pair());
+      const keptOnSamePush = document.activeElement === eevee;
+      update(pair(), enc("b", wild(1, "Bulbasaur")));
+      const sameButtonAfterRebuild = document.activeElement !== eevee && document.activeElement?.dataset.key === "wild:1:133:0" && banner.contains(document.activeElement);
+      update(enc("b", wild(1, "Bulbasaur")));
+      const firstButtonWhenGone = document.activeElement?.dataset.key === "catch";
+      update();
+      const tabAfterHide = document.activeElement === agentsTab;
+      return { keptOnSamePush, sameButtonAfterRebuild, firstButtonWhenGone, tabAfterHide };
+    } finally {
+      render(base);
+    }
+  })()`);
+  for (const [name, passed] of Object.entries(result)) eq(passed, true, name);
+});
+
+await check("the footer's Trainer card button keeps keyboard focus across state updates", async () => {
+  const result = await panel.eval(`(async () => {
+    const base = await window.pokepets.state();
+    try {
+      const button = document.querySelector("#footer .footer-today");
+      button.focus();
+      render({ ...base, usage: { ...base.usage, today: { claude: 1234 } }, health: { ...base.health, t3: !base.health.t3 } });
+      const kept = document.activeElement === button && document.querySelector("#footer .footer-today") === button;
+      const updated = button.textContent.includes("1K");
+      const t3Updated = document.querySelector("#footer .t3-status").classList.contains("on") === !base.health.t3;
+      return { kept, updated, t3Updated };
+    } finally {
+      render(base);
+    }
+  })()`);
+  for (const [name, passed] of Object.entries(result)) eq(passed, true, name);
+});
+
 await check("a failed handoff keeps the finished row visible until dismissed", async () => {
   const sessionId = "missing-destination";
   const id = `claude:${sessionId}`;

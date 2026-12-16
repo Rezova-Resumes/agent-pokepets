@@ -59,57 +59,78 @@ async function catchEncounter(id, option) {
   }
 }
 
+// The banners rebuild only when what they show changes, so a state push doesn't take focus off
+// their buttons. When a rebuild or hiding does, focus moves to the same button in the new content,
+// else the first one, else the current tab.
+function updateBanner(banner, key, build) {
+  const focused = banner.contains(document.activeElement) ? document.activeElement.dataset.key ?? "" : null;
+  banner.classList.toggle("hidden", key === null);
+  if (key === null) {
+    delete banner.dataset.key;
+  } else if (key !== banner.dataset.key) {
+    banner.dataset.key = key;
+    banner.replaceChildren(...build());
+  }
+  // A hidden banner still contains its focused button until Chromium blurs it, so hiding always
+  // moves focus on.
+  if (focused === null || (key !== null && banner.contains(document.activeElement))) return;
+  const same = key === null ? null : banner.querySelector(`[data-key="${CSS.escape(focused)}"]`) ?? banner.querySelector("button");
+  (same ?? document.querySelector(`#tabs [data-tab="${tab}"]`)).focus();
+}
+
 function renderEncounterBanner() {
   const banner = $("encounter-banner");
-  const pending = state.game.pendingEncounters[0];
-  banner.classList.toggle("hidden", !pending);
-  if (!pending) return;
-  const { id, options } = pending;
-  const single = options.length === 1;
-  banner.replaceChildren(
-    el("p", {}, single ? "Wild Pokémon is waiting" : `${options.length} wild Pokémon appeared! Catch one:`),
-    single ? el("button", {
-      class: "btn primary",
-      disabled: catchingEncounter,
-      onclick: () => catchEncounter(id, options[0]),
-    }, "Catch") : el(
-      "div",
-      { class: "wild-choices" },
-      options.map((o) => {
-        const img = el("img", { alt: "", draggable: "false", class: "sprite-px" });
-        setSprite(img, o.speciesId, { animated: false, shiny: o.shiny });
-        return el(
-          "button",
-          { class: "wild", disabled: catchingEncounter, onclick: () => catchEncounter(id, o) },
-          o.shiny ? el("span", { class: "shiny" }, "✨") : null,
-          img,
-          el("span", { class: "n" }, o.name),
-          el("span", { class: "l" }, `Lv ${o.level}`),
-        );
-      }),
-    ),
-    ...(encounterNotice?.id === id ? [el("small", { role: "status", class: "more-pending" }, encounterNotice.message)] : []),
-    ...(state.game.pendingEncounters.length > 1 ? [el("small", { class: "more-pending" }, `${state.game.pendingEncounters.length - 1} more waiting`)] : []),
-  );
+  const all = state.game.pendingEncounters;
+  const pending = all[0];
+  const notice = pending && encounterNotice?.id === pending.id ? encounterNotice.message : null;
+  const key = pending ? JSON.stringify([pending.id, pending.options, notice, all.length]) : null;
+  updateBanner(banner, key, () => {
+    const { id, options } = pending;
+    const single = options.length === 1;
+    banner.classList.toggle("inline", single);
+    return [
+      el("p", {}, single ? "A wild Pokémon is waiting" : `${options.length} wild Pokémon appeared! Catch one:`),
+      single ? el("button", {
+        class: "btn primary",
+        dataset: { key: "catch" },
+        onclick: () => catchEncounter(id, options[0]),
+      }, "Catch") : el(
+        "div",
+        { class: "wild-choices" },
+        options.map((o, i) => {
+          const img = el("img", { alt: "", draggable: "false", class: "sprite-px" });
+          setSprite(img, o.speciesId, { animated: false, shiny: o.shiny });
+          return el(
+            "button",
+            { class: "wild", dataset: { key: `wild:${i}:${o.speciesId}:${o.shiny ? 1 : 0}` }, "aria-label": `Catch ${o.name}, level ${o.level}${o.shiny ? ", shiny" : ""}`, onclick: () => catchEncounter(id, o) },
+            o.shiny ? el("span", { class: "shiny" }, "✨") : null,
+            img,
+            el("span", { class: "n" }, o.name),
+            el("span", { class: "l" }, `Lv ${o.level}`),
+          );
+        }),
+      ),
+      ...(notice ? [el("small", { role: "status", class: "more-pending warn" }, notice)] : []),
+      ...(all.length > 1 ? [el("small", { class: "more-pending" }, `${all.length - 1} more waiting`)] : []),
+    ];
+  });
+  // Busy buttons stay focusable (a disabled one would drop focus); catchEncounter ignores them.
+  for (const b of banner.querySelectorAll("button")) b.setAttribute("aria-disabled", String(catchingEncounter));
 }
 
 function renderEvolutionBanner() {
   const banner = $("evolve-banner");
   const pet = state.game.pets.find((p) => p.awaitingChoice && !p.everstone && !bannerDismissed.has(p.uid));
-  if (!pet) {
-    banner.classList.add("hidden");
-    return;
-  }
-  banner.classList.remove("hidden");
-  banner.replaceChildren(
+  const key = pet ? JSON.stringify([pet.uid, pet.name, pet.options]) : null;
+  updateBanner(banner, key, () => [
     el("p", {}, `${pet.name} is ready to evolve! Pick one:`),
     el(
       "div",
       { class: "choices" },
-      pet.options.map((o) => el("button", { class: "btn primary", onclick: () => api.evolve(pet.uid, o.id) }, o.name)),
-      el("button", { class: "btn", onclick: () => (bannerDismissed.add(pet.uid), renderEvolutionBanner()) }, "Not now"),
+      pet.options.map((o) => el("button", { class: "btn primary", dataset: { key: `evolve:${o.id}` }, onclick: () => api.evolve(pet.uid, o.id) }, o.name)),
+      el("button", { class: "btn", dataset: { key: "not-now" }, onclick: () => (bannerDismissed.add(pet.uid), renderEvolutionBanner()) }, "Not now"),
     ),
-  );
+  ]);
 }
 
 // ---------- agents ----------
@@ -124,7 +145,11 @@ function buildSessionRow(id) {
       tabindex: "0",
       dataset: { key: `session:${id}` },
       onclick: open,
-      onkeydown: (e) => e.target === e.currentTarget && e.key === "Enter" && open(),
+      onkeydown: (e) => {
+        if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+        e.preventDefault();
+        open();
+      },
     },
     el("span", { class: "status-dot" }),
     el(
@@ -136,7 +161,7 @@ function buildSessionRow(id) {
         { class: "sub" },
         el("span", { class: "agent-tag" }),
         el("span", { class: "host" }),
-        el("span", { class: "worker-label" }, "· subagent"),
+        el("span", { class: "worker-label" }, "subagent"),
       ),
       el("div", { class: "detail" }),
     ),
@@ -160,7 +185,8 @@ function updateSessionRow(row, s, isChild) {
   row.querySelector(".title").textContent = s.title ?? "";
   const agent = agentInfo(s.agent);
   const tag = row.querySelector(".agent-tag");
-  tag.style.background = agent.color;
+  tag.style.background = agent.tag ?? agent.color;
+  tag.classList.toggle("ink-dark", agent.ink === "dark");
   tag.textContent = agent.label;
   row.querySelector(".host").textContent = [host, s.project].filter(Boolean).join(" · ");
   row.querySelector(".worker-label").hidden = !s.subagent;
@@ -226,7 +252,7 @@ function renderAgents() {
       "div",
       { class: "empty", dataset: { key: "empty" } },
       el("b", {}, "All quiet"),
-      "Start an agent in T3 Code, Claude Code or Codex and it shows up here. Click a row to jump to it.",
+      "Start a coding agent (T3 Code, Claude Code, Codex and more) and it shows up here.",
     ));
   }
 
@@ -504,7 +530,7 @@ function renderParty() {
   if (!selected) {
     $("party-empty-title").textContent = noFavorites ? "No favorites yet" : "No Pokémon found";
     $("party-empty-help").textContent = noFavorites
-      ? "Tap a heart in All to save a favorite."
+      ? "Click a heart in All to save a favorite."
       : (favoritesOnly ? "Try another name or search in All." : "Try a different species or nickname.");
   }
   renderPartyGrid(visible, selected, g.equippedUid);
@@ -1414,17 +1440,33 @@ function renderFooter() {
     parts.length ? parts.join(" · ") : null,
     "Click for your Trainer card",
   ].filter(Boolean).join("\n");
-  $("footer").replaceChildren(
-    el("button", { type: "button", class: "footer-today", title: tip, "aria-label": `${glance.join(", ")}. Open Trainer card`, onclick: () => Sheets.show("trainer") }, glance.join(" · ")),
-    el("span", { title: "Reading T3 Code's thread list" }, state.health.t3 ? "T3 ●" : "T3 ○"),
-  );
+  const t3 = state.health.t3 ? "Reading T3 Code's thread list" : "Not reading T3 Code's thread list";
+  // Built once and updated in place, so a focused Trainer card button keeps focus across state pushes.
+  const footer = $("footer");
+  if (!footer.querySelector(".footer-today")) {
+    footer.replaceChildren(
+      el("button", { type: "button", class: "footer-today", onclick: () => Sheets.show("trainer") }),
+      el("span", { class: "t3-status", role: "img" }, el("span", { class: "dot" }), "T3"),
+    );
+  }
+  const [button, status] = footer.children;
+  button.textContent = glance.join(" · ");
+  button.title = tip;
+  button.setAttribute("aria-label", `${glance.join(", ")}. Open Trainer card`);
+  status.classList.toggle("on", Boolean(state.health.t3));
+  status.title = t3;
+  status.setAttribute("aria-label", t3);
 }
 
 function setTab(next) {
   stopRecording();
   const enteringParty = next === "party" && tab !== next;
   tab = next;
-  for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("active", b.dataset.tab === tab);
+  for (const b of document.querySelectorAll("#tabs button")) {
+    b.classList.toggle("active", b.dataset.tab === tab);
+    if (b.dataset.tab === tab) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  }
   for (const t of ["agents", "party", "settings"]) $(`tab-${t}`).classList.toggle("hidden", t !== tab);
   render();
   if (enteringParty) $("tab-party").parentElement.scrollTop = 0;
