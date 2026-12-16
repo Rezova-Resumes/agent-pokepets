@@ -2,6 +2,10 @@
 // Quick Chat's state in the main process: the draft (memory only), the remembered choices,
 // and submission, with protection against duplicates.
 //
+// Where a message goes is a destination (./destinations): T3 Code today, with Claude Code, Codex
+// and other orchestrators later. This file holds what's the same for all of them; the
+// destination says what it offers, checks a choice against it, and sends it.
+//
 // Duplicate protection:
 // - One submission at a time.
 // - Each submission gets a clientRequestId. T3 runs a launch or send with the same id only once.
@@ -26,15 +30,8 @@
 
 const crypto = require("node:crypto");
 const model = require("./model");
-const { validateImages, AttachmentError } = require("./attachments");
-const { McpNotExecutedError, McpAuthError, McpToolError, McpProtocolError } = require("../t3/mcp");
-const { T3Unavailable, T3Untrusted } = require("../t3/server");
-const { SessionChanged } = require("../t3/connection");
-
-/** The sign-in changed or ended mid-send. Nothing was sent: its uploads belong to the old one. */
-function sessionChanged(connection) {
-  return connection.sessionKey() ? { ok: false, error: "The T3 Code sign-in changed while sending, so nothing was sent. Press Send to try again.", retrySafe: true } : { ok: false, error: "Signed out of T3 Code, so nothing was sent. Connect again in Settings.", retrySafe: false };
-}
+const { validateImages } = require("./attachments");
+const { T3Destination, describe } = require("./destinations/t3");
 
 const RECENT_PROJECTS = 8;
 const RESEND_GUARD_MS = 10_000;
@@ -48,13 +45,14 @@ const MAX_UPLOADED = 64;
 class QuickChat {
   /**
    * @param {object} o
-   * @param {import("../t3/connection").T3Connection} o.connection
+   * @param {object} [o.destination]  Where messages go (see destinations/t3.js for the interface).
+   * @param {import("../t3/connection").T3Connection} [o.connection]  Shorthand for a T3 destination.
    * @param {{ get(): object, set(patch: object): void }} o.memory  Remembered choices (settings).
    * @param {(info: object) => void} [o.onSent]
    * @param {() => number} [o.now]
    */
-  constructor({ connection, memory, onSent = () => {}, now = Date.now, newRequestId = model.newRequestId }) {
-    Object.assign(this, { connection, memory, onSent, now, newRequestId });
+  constructor({ destination, connection, memory, onSent = () => {}, now = Date.now, newRequestId = model.newRequestId }) {
+    Object.assign(this, { destination: destination ?? new T3Destination(connection), memory, onSent, now, newRequestId });
     this.draft = ""; // never written to disk
     this.sending = false;
     this.uncertain = new Map(); // fingerprint → { clientRequestId, at }: submissions that didn't clearly succeed
@@ -70,41 +68,25 @@ class QuickChat {
 
   /** What the composer shows. Never includes a token. */
   async load({ refresh = false } = {}) {
-    // Opening Quick Chat is when a stored sign-in is first needed. You asked for it and the
-    // app's other windows are long up by then, so a Keychain prompt here can't keep the pet or
-    // the menu bar icon from appearing. Tried once per launch; Try again (unlock) asks again.
-    if (this.connection.view().status === "locked") this.connection.unlock();
-    const c = this.connection.view();
-    const base = { connection: { status: c.status, access: c.access, error: c.error, label: c.label, readIssue: c.readIssue ?? null }, draft: this.draft, sending: this.sending, memory: this.#memory() };
-    if (c.status !== "connected") return { ...base, ready: false };
-    if (c.access === "read-only") return { ...base, ready: false };
-    try {
-      const [projects, caps] = await Promise.all([this.connection.projects({ refresh }), this.connection.capabilities({ refresh })]);
-      const providers = model.usableProviders(caps).map((p) => ({
-        id: p.providerInstanceId,
-        name: p.displayName ?? p.providerInstanceId,
-        driver: p.driverKind,
-        runtimeModes: model.allowedRuntimeModes(c.access, p).map((m) => ({ value: m, label: model.RUNTIME_LABELS[m] })),
-        models: p.models.map((m) => ({ id: m.id, label: m.label ?? m.id, ...model.modelOptions(m, { access: c.access }) })),
-      }));
-      return { ...base, ready: true, projects: model.sortProjects(projects?.projects, this.#memory().recentProjects), providers };
-    } catch (err) {
-      return { ...base, ready: false, error: describe(err) };
-    }
+    const draft = this.draft;
+    const sending = this.sending;
+    const memory = this.#memory();
+    const d = await this.destination.load({ refresh, recentProjects: memory.recentProjects });
+    const base = { connection: d.view, draft, sending, memory };
+    if (d.ready) return { ...base, ready: true, projects: d.projects, providers: d.providers };
+    return { ...base, ready: false, ...(d.error ? { error: d.error } : {}) };
   }
 
   /** Try again after the Keychain said no: asks it once more, then reloads. */
   async unlock() {
-    this.connection.unlock({ retry: true });
+    this.destination.unlock();
     return this.load();
   }
 
   /** Threads in a project, for the thread picker. */
   async threads(projectId, { refresh = false } = {}) {
     if (typeof projectId !== "string" || !projectId) throw new model.QuickChatError("Pick a project.");
-    if (projectId === model.SCRATCH_ID) return [];
-    const list = await this.connection.threads({ projectId, refresh });
-    return model.threadChoices(list, this.connection.view().access);
+    return this.destination.threads(projectId, { refresh });
   }
 
   #memory() {
@@ -168,81 +150,71 @@ class QuickChat {
     }
     this.sending = true;
     const closedAt = this.closedCount;
-    // Closing Quick Chat discards its images, so a send that carries them stops before reaching T3.
+    // Closing Quick Chat discards its images, so a send that carries them stops before it's sent.
     const closed = () => images.length > 0 && this.closedCount !== closedAt;
     const closedResult = { ok: false, error: "Quick Chat closed, so nothing was sent.", retrySafe: true };
+    const dest = this.destination;
     try {
-      const access = this.connection.view().access;
-      const toThread = Boolean(choice?.threadId) && choice.projectId !== model.SCRATCH_ID;
-      let projects, caps, threads;
+      let snap;
       try {
-        [projects, caps, threads] = await Promise.all([
-          this.connection.projects(),
-          this.connection.capabilities(),
-          // Fresh for images to a thread, so the "it's running" warning is current.
-          toThread ? this.connection.threads({ projectId: choice.projectId, refresh: images.length > 0 }) : null,
-        ]);
+        snap = await dest.snapshot(choice, { images: images.length });
       } catch (err) {
-        return { ok: false, error: `Nothing was sent. ${describe(err, { phase: "check" })}`, retrySafe: true };
+        return { ok: false, error: `Nothing was sent. ${dest.describe(err, { phase: "check" })}`, retrySafe: true };
       }
       const clientRequestId = this.#requestIdFor(fp);
-      const placeholders = images.map((i) => ({ type: "image", id: "pending", name: i.name, mimeType: i.mimeType, sizeBytes: i.sizeBytes }));
       // Check everything before uploading anything.
-      const plan = model.buildSubmission({ choice, access, caps, projects: projects?.projects, threads, clientRequestId, attachments: placeholders });
+      const plan = dest.plan(choice, snap, { clientRequestId, attachments: dest.pendingAttachments(images) });
       const askFor = (p, extra = {}) => ({ ok: false, retrySafe: false, confirm: { token: this.#confirmToken(fp, p), thread: p.summary.thread, steers: p.summary.steers, maybeSent: this.maybeSent.has(fp), images: images.length, ...extra } });
       // A stale yes (the thread changed between the question and the click) asks again, saying so.
-      if (plan.tool === "t3_thread_send_attachments" && choice.confirmed !== this.#confirmToken(fp, plan)) return askFor(plan, choice.confirmed ? { changed: true } : {});
+      if (plan.confirm && choice.confirmed !== this.#confirmToken(fp, plan)) return askFor(plan, choice.confirmed ? { changed: true } : {});
 
-      const session = this.connection.sessionKey();
+      const session = dest.sessionKey();
       let refs;
       try {
         refs = await this.#uploadAll(images, session, fp);
       } catch (err) {
         if (closed()) return closedResult;
-        if (err instanceof SessionChanged) return sessionChanged(this.connection);
-        return { ok: false, error: describe(err, { phase: "upload" }), retrySafe: true };
+        if (dest.sessionChanged(err)) return dest.sessionChangedResult();
+        return { ok: false, error: dest.describe(err, { phase: "upload" }), retrySafe: true };
       }
       if (closed()) return closedResult;
       // The sign-in changed during the uploads: those ids belong to the old one.
-      if (this.connection.sessionKey() !== session) return sessionChanged(this.connection);
+      if (dest.sessionKey() !== session) return dest.sessionChangedResult();
       // Uploads can take a while. Look at the thread again right before the send, and if it
       // started or stopped running, or anything else the yes covered changed, ask again.
-      let fresh = threads;
-      if (plan.tool === "t3_thread_send_attachments") {
+      let fresh = snap;
+      if (plan.confirm) {
         try {
-          fresh = await this.connection.threads({ projectId: choice.projectId, refresh: true });
+          fresh = await dest.recheck(choice, snap);
         } catch (err) {
-          return { ok: false, error: `Couldn't check “${plan.summary.thread}” again before sending, so nothing was sent. ${describe(err, { phase: "check" })}`, retrySafe: true };
+          return { ok: false, error: `Couldn't check “${plan.summary.thread}” again before sending, so nothing was sent. ${dest.describe(err, { phase: "check" })}`, retrySafe: true };
         }
       }
-      const { tool, args, summary, retryable } = model.buildSubmission({ choice, access, caps, projects: projects?.projects, threads: fresh, clientRequestId, attachments: refs });
-      if (tool === "t3_thread_send_attachments") {
-        const now = { tool, summary };
-        if (choice.confirmed !== this.#confirmToken(fp, now)) return askFor(now, { changed: true });
-      }
+      const final = dest.plan(choice, fresh, { clientRequestId, attachments: refs });
+      const { summary, retryable } = final;
+      if (final.confirm && choice.confirmed !== this.#confirmToken(fp, final)) return askFor(final, { changed: true });
       // Checked again with no await before the call: the window may have closed, or the sign-in
-      // changed, during the recheck. connection.call checks the sign-in once more after it has a client.
+      // changed, during the recheck. The destination checks the sign-in once more as it sends.
       if (closed()) return closedResult;
-      if (this.connection.sessionKey() !== session) return sessionChanged(this.connection);
+      if (dest.sessionKey() !== session) return dest.sessionChangedResult();
       // Recorded before the call, so any outcome short of success keeps it.
       if (retryable) this.uncertain.set(fp, { clientRequestId, at: this.now() });
       let result;
       try {
-        // Resent only if T3 confirms it didn't run, and only with a request id.
-        result = await this.connection.call(tool, args, { resendIfNotExecuted: retryable, ...(refs.length ? { sessionKey: session } : {}) });
+        result = await dest.send(final, { sessionKey: refs.length ? session : undefined });
       } catch (err) {
-        if (err instanceof SessionChanged) return sessionChanged(this.connection);
-        if (!retryable && !(err instanceof McpNotExecutedError)) {
-          // No request id for T3's attachment send: a retry might send it twice, so it's flagged.
+        if (dest.sessionChanged(err)) return dest.sessionChangedResult();
+        if (!retryable && !dest.notExecuted(err)) {
+          // No request id for this send: a retry might send it twice, so it's flagged.
           this.maybeSent.add(fp);
-          // If it did arrive, T3 has claimed these uploads; a retry uploads afresh.
+          // If it did arrive, the destination has claimed these uploads; a retry uploads afresh.
           for (const d of digests) this.uploaded.delete(`${session}|${fp}|${d}`);
         }
-        return { ok: false, error: describe(err, { retryable }), retrySafe: retryable };
+        return { ok: false, error: dest.describe(err, { retryable }), retrySafe: retryable };
       }
       this.uncertain.delete(fp);
       this.maybeSent.delete(fp);
-      for (const d of digests) this.uploaded.delete(`${session}|${fp}|${d}`); // T3 has claimed them now
+      for (const d of digests) this.uploaded.delete(`${session}|${fp}|${d}`); // claimed by the send now
       this.lastSent = { fingerprint: fp, at: this.now() };
       this.draft = "";
       // It was sent: nothing after this may turn it into an error that invites sending it again.
@@ -250,14 +222,14 @@ class QuickChat {
         this.remember({ ...choice, options: choice.threadId ? undefined : choice.options });
         const m = this.#memory();
         if (summary.projectId !== model.SCRATCH_ID) this.memory.set({ ...m, recentProjects: [summary.projectId, ...m.recentProjects.filter((id) => id !== summary.projectId)].slice(0, RECENT_PROJECTS) });
-        this.connection.cache.delete(`threads:${summary.projectId}`);
+        dest.sent(summary);
         this.onSent({ summary, result });
       } catch (err) {
         console.error("[quick chat] after sending:", err?.message);
       }
       return { ok: true, summary, result: { threadId: result?.threadId ?? summary.threadId, delivery: result?.delivery ?? null } };
     } catch (err) {
-      return { ok: false, error: describe(err), retrySafe: !(err instanceof model.QuickChatError) };
+      return { ok: false, error: dest.describe(err), retrySafe: !(err instanceof model.QuickChatError) };
     } finally {
       this.sending = false;
       if (this.closedCount !== closedAt) this.uploaded.clear(); // closed mid-send: drop what it uploaded
@@ -276,7 +248,7 @@ class QuickChat {
   async #uploadAll(images, session, fp) {
     const now = this.now();
     for (const [k, v] of this.uploaded) {
-      // Another sign-in's, or past T3's clean-up of unclaimed uploads (a day; kept well within).
+      // Another sign-in's, or past the destination's clean-up of unclaimed uploads (T3: a day; kept well within).
       if (v.session !== session || now - v.at >= 12 * 3600e3) this.uploaded.delete(k);
     }
     const refs = [];
@@ -286,7 +258,7 @@ class QuickChat {
       if (!kept) {
         let ref;
         try {
-          ref = await this.connection.uploadImage(img);
+          ref = await this.destination.uploadImage(img);
         } catch (err) {
           err.imageName = img.name;
           throw err;
@@ -303,32 +275,6 @@ class QuickChat {
 
 function sanitizeOptions(o) {
   return Object.fromEntries(Object.entries(o).filter(([k, v]) => typeof k === "string" && k.length < 64 && (typeof v === "string" || typeof v === "boolean")));
-}
-
-/**
- * A message for the composer.
- * `phase: "upload"`: nothing was sent yet. `retryable: false`: T3's attachment send, which has no
- * request id, so an unclear outcome can't be made safe to retry and must never claim it is.
- */
-function describe(err, { phase = "send", retryable = true } = {}) {
-  // Raised before anything is sent, so it's the same message in every phase.
-  if (err?.code === "keychain_locked") return err.message;
-  if (phase === "check") return err instanceof McpAuthError ? "T3 Code ended this sign-in. Connect again in Settings." : `${(err?.message ?? "Something went wrong.").replace(/\.?$/, ".")} Press Send to try again.`;
-  if (phase === "upload") {
-    if (err instanceof McpAuthError) return "T3 Code ended this sign-in. Connect again in Settings.";
-    const what = err?.imageName ? `upload ${err.imageName}` : "upload an image";
-    const why = err instanceof McpToolError ? `T3 Code: ${err.message}` : err?.message ?? "Something went wrong.";
-    return `Couldn't ${what}, so nothing was sent. ${why.replace(/\.?$/, ".")} Press Send to try again.`;
-  }
-  if (err instanceof model.QuickChatError || err instanceof AttachmentError) return err.message;
-  if (err instanceof McpNotExecutedError) return "T3 Code restarted its connection, so nothing was sent. Press Send to try again.";
-  if (err instanceof McpAuthError) return "T3 Code ended this sign-in. Connect again in Settings.";
-  if (err instanceof McpToolError) return `T3 Code: ${err.message}`;
-  if (err instanceof T3Untrusted) return err.message;
-  const base = (err?.message ?? "Something went wrong.").replace(/\.?$/, ".");
-  if (!retryable) return `${base} T3 Code may still have received it, and this kind of send can't be checked or protected against duplicates. Look in the thread before sending again; sending again may deliver it twice.`;
-  if (err instanceof McpProtocolError || err instanceof T3Unavailable) return `${base} T3 Code may still have received it; pressing Send again won't send it twice.`;
-  return err?.message ?? "Something went wrong.";
 }
 
 module.exports = { QuickChat, fingerprint, describe };
