@@ -40,9 +40,26 @@ function workerProgress(items, children, activeCount) {
   return total || waiting || failed ? { total, done, failed, waiting } : null;
 }
 
+// A stopped or missing ancestor breaks the chain of cards that normally represents
+// this worker. A settled parent, by contrast, was deliberately put away.
+function needsOwnCard(worker, threads) {
+  if (worker.status !== "working" && worker.status !== "waiting") return false;
+  const seen = new Set();
+  let current = worker;
+  while (current.subagent && current.parentId && !current.parentSettled && !seen.has(current.id)) {
+    seen.add(current.id);
+    const parent = threads.get(current.parentId);
+    if (parent?.settled) return false;
+    if (!parent || parent.status === "stopped") return true;
+    current = parent;
+  }
+  return false;
+}
+
 function mergeSessions({ t3 = [], hooks = [], t3Detail = () => null, subagents = () => [], codexRead = () => false, reviewed = {}, settings, now = Date.now() }) {
   const retentionMs = (settings.readyRetentionMin ?? 60) * 60_000;
   const out = [];
+  const threads = new Map(t3.map((s) => [s.id, s]));
   const children = new Map();
   for (const child of t3) {
     if (child.settled || !child.subagent || !child.parentId || !["working", "waiting"].includes(child.status)) continue;
@@ -53,7 +70,8 @@ function mergeSessions({ t3 = [], hooks = [], t3Detail = () => null, subagents =
   const consider = ({ runWorkers = [], ...s }) => {
     if (settings.sources?.[s.source] === false) return;
     if (s.settled) return;
-    if (s.subagent && !settings.showSubagents) return;
+    const separate = s.subagent && !settings.showSubagents && s.source === "t3" && needsOwnCard(s, threads);
+    if (s.subagent && !settings.showSubagents && !separate) return;
     if (s.status === "stopped") return;
     const live = children.get(s.id) ?? [];
     const ids = live.map((c) => c.providerThreadId ? `${c.agent}:${c.providerThreadId}` : c.id);
@@ -68,7 +86,7 @@ function mergeSessions({ t3 = [], hooks = [], t3Detail = () => null, subagents =
       const progress = workerProgress(runWorkers, live, n);
       if (progress) s.subagentProgress = progress;
       if (!settings.showSubagents && s.status === "working") {
-        if (progress?.waiting) {
+        if (progress?.waiting && !separate) {
           s.status = "waiting";
           s.detail = "A subagent needs your input";
           s.subagentRequest = live.find((c) => c.status === "waiting").title;
