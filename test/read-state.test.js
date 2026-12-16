@@ -204,6 +204,76 @@ test("a hidden failure leaves the group without failing the parent, and requests
   assert.equal(mergeSessions({ t3, settings })[0].subagentProgress.failed, 0, "a live retry supersedes failure");
 });
 
+test("failed subagents leave the parent's grid once settled or seen, not on T3's background visits", (t) => {
+  const { sql, rows, visit } = t3Db(t);
+  const c = clock(Date.now());
+  const front = new FrontApp({ now: c.now });
+  const guard = new T3ReadGuard({ frontApp: front });
+  const progress = () => mergeSessions({ t3: guard.apply(rows()), settings, now: c.now() }).find((s) => s.id === "t3:p").subagentProgress;
+  const failedAt = c.now();
+  const child = (id) => `('${id}', '${id}', null, '{"lineage":{"parentThreadId":"p","relationshipToParent":"subagent"}}', null, null)`;
+  sql(`insert into orchestration_v2_projection_threads values ('p', 'Parent', null, '{}', null, null), ${["f1", "f2", "r1", "r2"].map(child).join(", ")};
+       insert into orchestration_v2_projection_runs values
+         ('p', 'run', 1, 'claude', null, 'running', '${iso(failedAt - 60_000)}', null),
+         ('r1', 'r1-run', 1, 'claude', null, 'running', '${iso(failedAt)}', null),
+         ('r2', 'r2-run', 1, 'claude', null, 'running', '${iso(failedAt)}', null);
+       insert into orchestration_v2_projection_turn_items values
+         ('a', 'p', 'run', 1, 'subagent', 'failed', '${iso(failedAt)}', '{"childThreadId":"f1"}'),
+         ('b', 'p', 'run', 2, 'subagent', 'failed', '${iso(failedAt)}', '{"childThreadId":"f2"}'),
+         ('c', 'p', 'run', 3, 'subagent', 'running', '${iso(failedAt)}', '{"childThreadId":"r1"}'),
+         ('d', 'p', 'run', 4, 'subagent', 'running', '${iso(failedAt)}', '{"childThreadId":"r2"}');`);
+  assert.deepEqual(progress(), { total: 4, done: 0, failed: 2, waiting: 0 });
+
+  // T3 has the parent open in the background and records a visit as the failures land.
+  for (let at = failedAt - 3000; at <= failedAt + 1000; at += 1000) front.record(TERMINAL, at);
+  visit("p", iso(failedAt + 300));
+  assert.equal(progress().failed, 2, "nobody saw it");
+  assert.equal(guard.needsFrontApp(rows()), true);
+  // Front-app samples age out; the same visit isn't judged again.
+  for (let i = 0; i < 180; i++) { c.advance(1000); front.record(TERMINAL); }
+  assert.equal(progress().failed, 2);
+
+  // Settling a failed child clears it.
+  sql(`update orchestration_v2_projection_threads set payload_json = '{"settledOverride":"settled"}' where thread_id = 'f1';`);
+  assert.deepEqual(progress(), { total: 3, done: 0, failed: 1, waiting: 0 });
+
+  // Coming back to T3 with the parent open clears the rest.
+  c.advance(1000);
+  front.record(T3_BUNDLE_ID);
+  assert.deepEqual(progress(), { total: 2, done: 0, failed: 0, waiting: 0 });
+  assert.equal(guard.failuresPending, false);
+
+  // A new failure after that shows up again, until you open the parent from the pet.
+  c.advance(60_000);
+  front.record(TERMINAL);
+  sql(`update orchestration_v2_projection_turn_items set status = 'failed', updated_at = '${iso(c.now())}' where turn_item_id = 'c';
+       update orchestration_v2_projection_runs set status = 'failed', completed_at = '${iso(c.now())}' where thread_id = 'r1';`);
+  assert.deepEqual(progress(), { total: 2, done: 0, failed: 1, waiting: 0 });
+  guard.lookedAt({ reviewKey: "run" }, c.now() + 10);
+  assert.deepEqual(progress(), { total: 1, done: 0, failed: 0, waiting: 0 });
+});
+
+test("a visit to the parent while T3 was in front clears its failed subagents", (t) => {
+  const { sql, rows, visit } = t3Db(t);
+  const c = clock(Date.now());
+  const front = new FrontApp({ now: c.now });
+  const guard = new T3ReadGuard({ frontApp: front });
+  const failedAt = c.now() - 30_000;
+  sql(`insert into orchestration_v2_projection_threads values ('p', 'Parent', null, '{}', null, null), ('q', 'Other', null, '{}', null, null);
+       insert into orchestration_v2_projection_runs values ('p', 'run', 1, 'claude', null, 'running', '${iso(failedAt - 60_000)}', null);
+       insert into orchestration_v2_projection_turn_items values
+         ('a', 'p', 'run', 1, 'subagent', 'failed', '${iso(failedAt)}', '{"childThreadId":"f1"}'),
+         ('b', 'p', 'run', 2, 'subagent', 'completed', '${iso(failedAt)}', '{"childThreadId":"ok"}');`);
+  const parent = () => mergeSessions({ t3: guard.apply(rows()), settings, now: c.now() })[0];
+  assert.equal(parent().subagentProgress.failed, 1);
+  // You looked at it in T3, then moved to another thread: still seen.
+  front.record(T3_BUNDLE_ID, c.now() - 2000);
+  visit("p", iso(c.now() - 2000));
+  visit("q", iso(c.now() - 1000));
+  assert.deepEqual(parent().subagentProgress, { total: 1, done: 1, failed: 0, waiting: 0 });
+  assert.equal(parent().failuresSeenAt, undefined, "the renderer doesn't get it");
+});
+
 test("unmatched hooks keep active counts, matching hooks are deduped, native items can report progress", () => {
   const runWorkers = [{ child: "done", status: "completed" }, { child: "c0", status: "running" }];
   const t3 = family({ parent: { status: "working", runWorkers }, children: [{ status: "working" }] });
@@ -468,13 +538,14 @@ test("read guard: each new run and each mark-unread is judged afresh", () => {
   assert.deepEqual([...guard.pending.keys()], ["run-2"], "run-1 forgotten once it's gone");
 });
 
-test("read guard: leaves everything but T3's ready-and-read cards alone", () => {
+test("read guard: leaves everything but T3's read ready and failed cards alone", () => {
   const { guard, frontmost, c } = guarded();
   frontmost(TERMINAL, c.now() - 3000, c.now());
   const input = [
     { id: "w", status: "working", seen: false },
     { id: "q", status: "waiting" },
     { id: "e", status: "error", seen: false, reviewKey: "e" },
+    { id: "x", status: "stopped", seen: true, reviewKey: "x" },
     { id: "r", status: "ready", seen: false, reviewKey: "r" },
   ];
   assert.deepEqual(guard.apply(input), input);
@@ -547,6 +618,39 @@ test("end to end: a run finishing while you watch it in T3 clears right away", (
   front.record(TERMINAL);
   assert.equal(mergeSessions({ t3: guard.apply(rows()), settings, now: c.now() }).length, 0);
 });
+
+test("end to end: a failed run clears once you open its thread in T3, not when T3 marks it in the background", (t) => {
+  const { sql, rows, visit } = t3Db(t);
+  const c = clock(Date.now());
+  const front = new FrontApp({ now: c.now });
+  const guard = new T3ReadGuard({ frontApp: front });
+  const cards = () => mergeSessions({ t3: guard.apply(rows()), settings, now: c.now() });
+  const done = c.now();
+  for (let at = done - 3000; at <= done; at += 1000) front.record(TERMINAL, at);
+  sql(`insert into orchestration_v2_projection_threads values ('a', 'A', null, '{}', null, null), ('b', 'B', null, '{}', null, null);
+       insert into orchestration_v2_projection_runs values ('a', 'a-run', 1, 'claude', null, 'failed', '${iso(done - 60_000)}', '${iso(done)}');`);
+  assert.deepEqual(cards().map((s) => s.status), ["error"]);
+
+  // T3 had it open in the background when it failed: that automatic mark doesn't count.
+  visit("a", iso(done + 150), iso(done));
+  c.advance(1000);
+  front.record(TERMINAL);
+  assert.equal(rows()[0].seen, true, "T3 says read");
+  assert.deepEqual(cards().map((s) => s.status), ["error"], "but nobody saw it");
+
+  // Opening the thread later clears it.
+  c.advance(5000);
+  front.record(T3_BUNDLE_ID);
+  visit("a", iso(c.now()), iso(done));
+  assert.equal(cards().length, 0);
+
+  // A new failed run on the same thread is a new card.
+  const again = c.advance(60_000);
+  sql(`insert into orchestration_v2_projection_runs values ('a', 'a-run2', 2, 'claude', null, 'failed', '${iso(again - 1000)}', '${iso(again)}');`);
+  visit("b", iso(again + 4000));
+  assert.deepEqual(cards().map((s) => s.status), ["error"]);
+});
+
 
 test("end to end: a delegating parent T3 marked read stays working, then waits for you to look", (t) => {
   const { sql, rows, visit } = t3Db(t);

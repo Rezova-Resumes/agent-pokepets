@@ -527,6 +527,7 @@ async function openSession(id) {
     uiStore.data.reviewed[s.reviewKey] = Date.now();
     uiStore.saveSoon();
   }
+  if (s.subagentProgress?.failed) t3Read.lookedAt(s);
   if (attempt === sessionOpenAttempt) {
     sessionOpenError = null;
     if (panelWin?.isVisible()) panelWin.hide();
@@ -1661,7 +1662,8 @@ app.whenReady().then(async () => {
   frontApp = new FrontApp();
   t3Read = new T3ReadGuard({ frontApp });
   // Coming back to T3 can clear a card whose automatic read mark was held back.
-  frontApp.on("change", () => t3Read.pending.size && refreshSessions());
+  // So can coming back to T3 on a parent whose failed subagents you hadn't seen.
+  frontApp.on("change", () => (t3Read.pending.size || t3Read.failuresPending) && refreshSessions());
   t3 = new T3Source({ recentMinutes: settings().readyRetentionMin });
   t3.on("change", refreshSessions);
   t3.on("error", (err) => console.error("[t3]", err.message));
