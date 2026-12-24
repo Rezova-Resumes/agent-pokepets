@@ -13,6 +13,7 @@ const { normalizeCopilotHook, normalizeCursorHook } = require("./copilot-cursor"
 const { normalizeJunieDevinHook } = require("./junie-devin");
 const { normalizeClineHook } = require("./cline-pi");
 const { appendCursorUsage } = require("../usage/copilot-cursor");
+const { claudePromptText, CLAUDE_DESKTOP_BUNDLE_ID } = require("./claude-session");
 const { usesCodexAutoReview } = require("./codex-approval");
 const { isTerminalUsageLimit, retryDetail, failureDetail } = require("./usage-limit");
 
@@ -30,6 +31,7 @@ const TURN_END_EVENTS = new Set(["Stop", "StopFailure", "Interrupt"]);
 const AGENT_LABELS = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", copilot: "GitHub Copilot", cursor: "Cursor", opencode: "OpenCode", kiro: "Kiro", junie: "Junie", devin: "Devin", cline: "Cline", pi: "Pi" };
 
 const TERMINAL_NAMES = {
+  [CLAUDE_DESKTOP_BUNDLE_ID]: "Claude",
   "com.apple.Terminal": "Terminal",
   "com.googlecode.iterm2": "iTerm",
   "com.mitchellh.ghostty": "Ghostty",
@@ -161,12 +163,13 @@ function inputRequestId(payload) {
 }
 
 class HookSource extends EventEmitter {
-  constructor({ port, token, isT3Hosted, usageDir }) {
+  constructor({ port, token, isT3Hosted, usageDir, claudeSessions = null }) {
     super();
     this.port = port;
     this.token = token;
     this.isT3Hosted = isT3Hosted ?? (() => false);
     this.usageDir = usageDir;
+    this.claudeSessions = claudeSessions; // ClaudeSessions, for real titles and desktop links
     this.sessions = new Map();
     this.t3Details = new Map(); // T3 thread id -> { detail, status, at }
     this.children = new Map(); // parent card id -> workers by provider and agent id
@@ -356,7 +359,8 @@ class HookSource extends EventEmitter {
     const cwd = typeof payload.cwd === "string" ? payload.cwd : "";
     const startsWork = event === "UserPromptSubmit" ||
       (agent === "antigravity" && event === "PreInvocation" && (!prev || TERMINAL_STATUSES.has(prev.status)));
-    const prompt = startsWork && typeof payload.prompt === "string" ? payload.prompt : null;
+    let prompt = startsWork && typeof payload.prompt === "string" ? payload.prompt : null;
+    if (prompt && agent === "claude") prompt = claudePromptText(prompt);
     const bundleId = env.bundleId || prev?.open?.bundleId || "";
     const inferredWinApp =
       env.winApp ||
@@ -378,6 +382,9 @@ class HookSource extends EventEmitter {
     const desktopAntigravity = agent === "antigravity" && (!payload.cli || !bundleId);
     if (desktopAntigravity) open = { kind: "app", bundleId: ANTIGRAVITY_BUNDLE_ID };
     if (agent === "cursor") open = { kind: "app", bundleId: "com.todesktop.230313mzl4w4u92" };
+    // Claude forgets a session when its process exits, so a finished card keeps what it had.
+    const claude = agent === "claude" ? this.claudeSessions?.lookup(sessionId) ?? prev?.claude ?? null : null;
+    if (claude?.url) open = { kind: "url", url: claude.url };
     const completedTurnId = event === "Stop" ? turnId : null;
     const finished = status === "ready" || status === "error";
     const waiting = status === "waiting";
@@ -388,7 +395,7 @@ class HookSource extends EventEmitter {
       id,
       source: agent,
       agent,
-      title: prompt ? prompt.replace(/\s+/g, " ").slice(0, 90) : (prev?.title ?? `${AGENT_LABELS[agent]} session`),
+      title: claude?.title ? claude.title : prompt ? prompt.replace(/\s+/g, " ").slice(0, 90) : (prev?.title ?? `${AGENT_LABELS[agent]} session`),
       project: base(cwd) || prev?.project || "",
       cwd: cwd || prev?.cwd || null,
       status,
@@ -404,7 +411,8 @@ class HookSource extends EventEmitter {
       reviewKey: finished ? `${id}:${completedTurnId ?? now}` : null,
       completedTurnId,
       codexThreadId: desktopCodex && CODEX_THREAD_ID.test(sessionId) ? sessionId : null,
-      host: desktopCodex || desktopAntigravity || agent === "cursor" ? AGENT_LABELS[agent] : TERMINAL_NAMES[bundleId] || WIN_TERMINAL_NAMES[inferredWinApp] || env.termProgram || "Terminal",
+      claude,
+      host: claude?.url ? "Claude" : desktopCodex || desktopAntigravity || agent === "cursor" ? AGENT_LABELS[agent] : TERMINAL_NAMES[bundleId] || WIN_TERMINAL_NAMES[inferredWinApp] || env.termProgram || "Terminal",
       open,
     };
     this.sessions.set(id, session);
@@ -423,6 +431,21 @@ class HookSource extends EventEmitter {
 
   subagents(parentId) {
     return [...(this.children.get(parentId) ?? [])].filter(([, worker]) => worker.active).map(([id]) => id);
+  }
+
+  /** Claude names a session some time after its first prompt, and people rename them. */
+  refreshClaudeTitles() {
+    let changed = false;
+    for (const s of this.sessions.values()) {
+      if (s.agent !== "claude") continue;
+      const claude = this.claudeSessions?.lookup(s.id.slice("claude:".length));
+      if (!claude) continue;
+      s.claude = claude;
+      if (!claude.title || claude.title === s.title) continue;
+      s.title = claude.title;
+      changed = true;
+    }
+    return changed;
   }
 
   #recordWorker(parentId, workerId, event, turnId, now) {
@@ -444,7 +467,7 @@ class HookSource extends EventEmitter {
 
   #sweep() {
     const cutoff = Date.now() - STALE_MS;
-    let changed = false;
+    let changed = this.refreshClaudeTitles();
     for (const [id, s] of this.sessions) {
       if (s.updatedAt < cutoff) {
         this.sessions.delete(id);
