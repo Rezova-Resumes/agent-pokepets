@@ -8,6 +8,7 @@ const { UsageTracker } = require("./usage/tracker");
 const { saveGameCredit } = require("./usage/credit");
 const { T3Source, agentName } = require("./sources/t3");
 const { HookSource, defaultIsT3Hosted } = require("./sources/hooks");
+const { ClaudeSessions } = require("./sources/claude-session");
 const { CodexReadSource } = require("./sources/codex-read");
 const { FrontApp } = require("./sources/front-app");
 const { T3ReadGuard, T3_BROWSER_NAMES, normalizeT3Browser } = require("./sources/t3-read");
@@ -1639,7 +1640,7 @@ app.whenReady().then(async () => {
   syncWakeFlag();
   // Keep the login item pointing at wherever the app lives now.
   if (settings().launchAtLogin) setLoginItem(true);
-  hooks = new HookSource({ port, token, isT3Hosted: defaultIsT3Hosted, usageDir: PROFILE.appDir });
+  hooks = new HookSource({ port, token, isT3Hosted: defaultIsT3Hosted, usageDir: PROFILE.appDir, claudeSessions: new ClaudeSessions() });
   frontApp = new FrontApp();
   codexRead = new CodexReadSource({
     frontApp: IS_MAC ? frontApp : null,
