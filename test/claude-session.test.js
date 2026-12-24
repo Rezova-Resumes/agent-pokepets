@@ -40,9 +40,9 @@ test("Claude desktop cards open their own thread under its sidebar title", (t) =
   assert.deepEqual([s.title, s.host, s.open], ["Fix the login bug", "Claude", { kind: "url", url: URL }]);
 
   f.setTitle("Login bug");
-  assert.equal(h.refreshClaudeTitles(), true);
+  assert.equal(h.refreshClaudeSessions(), true);
   assert.equal(h.list()[0].title, "Login bug");
-  assert.equal(h.refreshClaudeTitles(), false);
+  assert.equal(h.refreshClaudeSessions(), false);
   f.setTitle("Renamed");
   send({ hook_event_name: "UserPromptSubmit", prompt: "now add a test" });
   assert.equal(h.list()[0].title, "Renamed");
@@ -68,6 +68,13 @@ test("Claude lookups tolerate unknown, damaged and terminal sessions", (t) => {
   const h = new HookSource({ claudeSessions: f.sessions });
   h.ingest({ agent: "claude", env: desktopEnv, payload: { hook_event_name: "UserPromptSubmit", session_id: "unknown", prompt: "hi" } });
   assert.deepEqual(h.list()[0].open, { kind: "app", bundleId: desktopEnv.bundleId });
+
+  // A lookup that works only after the last hook still fixes the finished card's link.
+  h.ingest({ agent: "claude", env: desktopEnv, payload: { hook_event_name: "Stop", session_id: "unknown" } });
+  f.register(4, { sessionId: "unknown", entrypoint: "claude-desktop", hostSessionId: HOST_ID, name: "hi" });
+  assert.equal(h.refreshClaudeSessions(), true, "a new link counts as a change even with the same title");
+  assert.deepEqual([h.list()[0].host, h.list()[0].open], ["Claude", { kind: "url", url: URL }]);
+  assert.equal(h.refreshClaudeSessions(), false);
 });
 
 test("prompt titles skip the text Claude desktop wraps around messages", () => {

@@ -433,17 +433,24 @@ class HookSource extends EventEmitter {
     return [...(this.children.get(parentId) ?? [])].filter(([, worker]) => worker.active).map(([id]) => id);
   }
 
-  /** Claude names a session some time after its first prompt, and people rename them. */
-  refreshClaudeTitles() {
+  /** Claude names a session some time after its first prompt, and people rename them.
+   *  A lookup that failed during the hooks can also work now, so the link is refreshed too. */
+  refreshClaudeSessions() {
     let changed = false;
     for (const s of this.sessions.values()) {
       if (s.agent !== "claude") continue;
       const claude = this.claudeSessions?.lookup(s.id.slice("claude:".length));
       if (!claude) continue;
       s.claude = claude;
-      if (!claude.title || claude.title === s.title) continue;
-      s.title = claude.title;
-      changed = true;
+      if (claude.title && claude.title !== s.title) {
+        s.title = claude.title;
+        changed = true;
+      }
+      if (claude.url && claude.url !== s.open.url) {
+        s.open = { kind: "url", url: claude.url };
+        s.host = "Claude";
+        changed = true;
+      }
     }
     return changed;
   }
@@ -467,7 +474,7 @@ class HookSource extends EventEmitter {
 
   #sweep() {
     const cutoff = Date.now() - STALE_MS;
-    let changed = this.refreshClaudeTitles();
+    let changed = this.refreshClaudeSessions();
     for (const [id, s] of this.sessions) {
       if (s.updatedAt < cutoff) {
         this.sessions.delete(id);
