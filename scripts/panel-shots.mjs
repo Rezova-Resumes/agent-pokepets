@@ -243,8 +243,13 @@ const SCENES = {
     mutate: `s.sessions = ${JSON.stringify(SESSIONS.slice(1, 4))}; s.summary.counts = { waiting: 0, working: 2, ready: 0, error: 0, idle: 0 };
       s.game.pendingEncounters = [];
       const p = s.game.pets.find((p) => p.uid === s.game.equippedUid);
-      p.awaitingChoice = true; p.everstone = false; p.options = [{ id: 1, name: "Option A" }, { id: 2, name: "Option B" }];`,
+      Object.assign(p, { speciesId: 290, formId: 290, species: "Nincada", name: "Nincada", level: 20, awaitingChoice: true, everstone: false, evolveLater: false, evolvesAt: 20, evolutionProgress: 1, tokensToEvolution: 0,
+        nextEvolution: [{ id: 291, name: "Ninjask" }, { id: 292, name: "Shedinja" }] }); p.options = p.nextEvolution;`,
   },
+  "banner-evolve-eevee": { tab: "party", mutate: `s.game.pendingEncounters = [];
+      const p = s.game.pets.find((p) => p.uid === s.game.equippedUid);
+      Object.assign(p, { speciesId: 133, formId: 133, species: "Eevee", name: "Eevee", level: 30, awaitingChoice: true, everstone: false, evolveLater: false, evolvesAt: 22, evolutionProgress: 1, tokensToEvolution: 0,
+        nextEvolution: [[134, "Vaporeon"], [135, "Jolteon"], [136, "Flareon"], [196, "Espeon"], [197, "Umbreon"], [470, "Leafeon"], [471, "Glaceon"], [700, "Sylveon"]].map(([id, name]) => ({ id, name })) }); p.options = p.nextEvolution;` },
   party: { tab: "party", mutate: `s.game.pendingEncounters = [];` },
   "party-details": { tab: "party", mutate: `s.game.pendingEncounters = [];`, after: `document.getElementById("party-details").open = true; renderParty();` },
   "party-other-selected": { tab: "party", mutate: `s.game.pendingEncounters = [];`, after: `document.querySelectorAll("#party-grid .mon")[2]?.click();` },
@@ -269,7 +274,6 @@ for (const theme of ["light", "dark"]) {
       document.getElementById("party-query").value = "";
       document.getElementById("party-details").open = false;
       partyGridKey = partyDetailKey = partyPerksKey = null;
-      bannerDismissed.clear();
       encounterNotice = null;
       state = s;
       setTab(${JSON.stringify(scene.tab)});

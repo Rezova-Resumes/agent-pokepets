@@ -256,6 +256,17 @@ body.dragging #tray {
     filter: brightness(3);
   }
 }
+.card.has-action .when {
+  padding: 7px 12px;
+  border-radius: 9px;
+  background: var(--blue-strong);
+  color: white;
+  font-size: 12px;
+  font-weight: 650;
+}
+.card.has-action .go {
+  display: none;
+}
 .card.is-new .when {
   padding: 2px 6px;
   border-radius: 6px;

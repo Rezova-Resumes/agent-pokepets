@@ -306,17 +306,52 @@ function pendingEncounterItem() {
   };
 }
 
+/** A Pokémon whose evolution branches waits here until you pick, or put it off with ×. */
+function evolutionChoiceItem() {
+  const pet = state.game.pets.filter((p) => p.awaitingChoice && !p.everstone && !p.evolveLater)
+    .sort((a, b) => Number(b.uid === state.game.equippedUid) - Number(a.uid === state.game.equippedUid))[0];
+  if (!pet || queue.some((e) => e.type === "evolved")) return null;
+  loadPortrait(pet.formId, pet.shiny);
+  return {
+    id: `evolve:${pet.uid}`,
+    kind: "evolve",
+    status: "event",
+    uid: pet.uid,
+    title: `${pet.name} can evolve`,
+    line: pet.options.length === 1 ? `Into ${pet.options[0].name}` : `Pick from ${pet.options.length} forms`,
+    pictured: true,
+    portrait: portraits.get(portraitKey(pet.formId, pet.shiny)),
+    actionLabel: "Choose",
+    dismissable: true,
+  };
+}
+
+// Idle sheets for pictures on cards: undefined until asked for, null while loading or missing.
+const portraits = new Map();
+const portraitKey = (id, shiny) => `${id}:${shiny ? 1 : 0}`;
+async function loadPortrait(id, shiny) {
+  const key = portraitKey(id, shiny);
+  if (portraits.get(key) !== undefined) return portraits.get(key);
+  portraits.set(key, null);
+  const meta = await PmdActor.loadMeta(id, "Idle", Boolean(shiny)).catch(() => null);
+  if (meta?.url) portraits.set(key, meta);
+  else portraits.delete(key); // ask again next time
+  if (meta?.url) renderCards();
+  return meta?.url ? meta : null;
+}
+
 function visibleItems() {
   const mode = state.settings.tray ?? "always";
   const sessions = state.sessions;
   const encounter = pendingEncounterItem();
+  const evolution = evolutionChoiceItem();
   // Encounter/evolution cards share the space, so the stack never outgrows the window.
   // The window may be shorter for a while (Quick Chat open), so it says how many cards fit.
-  const room = Math.max(1, Math.min(EXPANDED_MAX, layout?.room ?? EXPANDED_MAX) - eventCards.length - (encounter ? 1 : 0));
+  const room = Math.max(1, Math.min(EXPANDED_MAX, layout?.room ?? EXPANDED_MAX) - eventCards.length - (encounter ? 1 : 0) - (evolution ? 1 : 0));
   let res = { entries: [], hidden: sessions.length };
   if (mode === "always") res = trayEntries(sessions, { max: Math.min(room, state.settings.trayMax ?? 3), room, expanded });
   else if (mode === "hover" && expanded) res = trayEntries(sessions, { room, expanded: true });
-  const items = [...eventCards, ...(encounter ? [encounter] : []), ...res.entries.map((e) => (e.type === "group" ? groupItem(e.sessions) : sessionItem(e.session)))];
+  const items = [...eventCards, ...(evolution ? [evolution] : []), ...(encounter ? [encounter] : []), ...res.entries.map((e) => (e.type === "group" ? groupItem(e.sessions) : sessionItem(e.session)))];
   const shownSessions = res.entries.reduce((n, e) => n + (e.type === "group" ? e.sessions.length : 1), 0);
   return { items, hidden: res.hidden, hiddenAttention: res.hiddenAttention, shownSessions };
 }
@@ -373,6 +408,7 @@ function buildCard() {
     if (e.target.closest(".x")) {
       e.stopPropagation();
       if (item.kind === "event") removeEventCard(item.id);
+      else if (item.kind === "evolve") api.evolveLater(item.uid);
       else api.dismissSession(item.id);
       return;
     }
@@ -381,6 +417,8 @@ function buildCard() {
     } else if (item.kind === "event") {
       removeEventCard(item.id);
       api.togglePanel(item.action === "party" ? "party" : "agents");
+    } else if (item.kind === "evolve") {
+      api.togglePanel("party"); // its banner has the choices
     } else if (item.kind === "group") {
       // Unfold the running threads in place, like ChatGPT's activity tray.
       setExpanded(true);
@@ -429,8 +467,8 @@ function updateSubagents(el, { subagentCount: count, subagentProgress: progress 
   if (summary.length) el.setAttribute("aria-label", summary.join(", "));
 }
 
-/** A catch's card starts with the waiting tile's ball, then shows the Pokémon once it has loaded. */
-function updateCatchPicture(el, portrait) {
+/** A game card's picture: a ball until the Pokémon has loaded. Evolving swaps one for the next. */
+function updatePicture(el, portrait) {
   const glyph = el.querySelector(".glyph");
   if (!el.classList.contains("has-portrait")) {
     el.classList.add("has-portrait");
@@ -438,7 +476,8 @@ function updateCatchPicture(el, portrait) {
     ball.className = "tile-ball";
     glyph.replaceChildren(ball);
   }
-  if (portrait && !glyph.querySelector(".picture")) {
+  if (portrait && glyph.dataset.picture !== portrait.url) {
+    glyph.dataset.picture = portrait.url;
     const picture = CatchScene.portrait(portrait, 42);
     picture.className = "picture";
     glyph.replaceChildren(picture);
@@ -463,7 +502,7 @@ function updateCard(el, item, isNew) {
     return;
   }
   el.style.setProperty("--tone", TONE[item.status] ?? TONE.working);
-  el.title = item.openError ?? (item.kind === "event" ? item.hint ?? "" : item.kind === "group" ? "Show each thread" : "Open thread");
+  el.title = item.openError ?? (item.kind === "event" ? item.hint ?? "" : item.kind === "evolve" ? "Choose its evolution" : item.kind === "group" ? "Show each thread" : "Open thread");
   const title = el.querySelector(".title");
   const line = el.querySelector(".line");
   line.classList.toggle("open-error", Boolean(item.openError));
@@ -476,10 +515,11 @@ function updateCard(el, item, isNew) {
       line.classList.add("tick");
     }
   }
-  el.querySelector(".when").textContent = item.isNew ? "New" : item.when ?? "";
+  el.querySelector(".when").textContent = item.actionLabel ?? (item.isNew ? "New" : item.when ?? "");
+  el.classList.toggle("has-action", Boolean(item.actionLabel));
   el.classList.toggle("is-new", Boolean(item.isNew));
   el.classList.toggle("landed", Boolean(item.landed));
-  if (item.wild) updateCatchPicture(el, item.portrait);
+  if (item.wild || item.pictured) updatePicture(el, item.portrait);
   updateSubagents(el.querySelector(".subagents"), item);
   const agents = item.agents ?? (item.agent ? [item.agent] : []);
   const dots = el.querySelector(".agents");
@@ -831,29 +871,38 @@ async function playEncounter(e) {
 }
 
 async function playEvolution(e) {
-  const still = motion() === "still";
-  const card = pushEventCard({ title: `What? ${e.fromName} is evolving!`, line: "…" }, 4000);
-  if (!still && actor.has("Charge")) {
+  const pet = state.game.pets.find((p) => p.uid === e.uid);
+  // Evolved from Party while another Pokémon is out: tell the story on the card only.
+  const onDesktop = e.uid === state.game.equippedUid;
+  const still = motion() === "still" || matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const animate = onDesktop && !still;
+  lastActiveAt = Date.now();
+  if (onDesktop) oneShot = false; // the scene replaces whatever the pet was doing, and its onDone
+  const [from, to] = await Promise.all([loadPortrait(e.fromId, pet?.shiny), loadPortrait(e.toId, pet?.shiny)]);
+  const card = pushEventCard({ title: `What? ${e.fromName} is evolving!`, line: "", action: "party", pictured: true, portrait: from }, null);
+  if (animate && actor.has("Charge")) {
     actor.play("Charge", { row: 0, loop: false, restart: true });
     await sleep(Math.min(1200, actor.duration("Charge")));
   }
-  if (!still) {
+  if (animate) {
     bounce.classList.add("evolving");
     await sleep(2600);
+  } else {
+    await sleep(1500);
   }
-  const pet = state.game.pets.find((p) => p.uid === e.uid);
-  await loadPetSprite(e.toId, pet?.shiny);
+  if (onDesktop) await loadPetSprite(e.toId, pet?.shiny);
   bounce.classList.remove("evolving");
   cry("game", e.toId);
-  if (!still) {
+  updateEventCard(card, { title: `Evolved into ${e.toName}!`, line: `From ${e.fromName}`, portrait: to ?? from, isNew: e.isNew });
+  setTimeout(() => removeEventCard(card), 9000);
+  if (animate) {
     bounce.classList.add("reveal");
     await sleep(700);
     bounce.classList.remove("reveal");
+    // A pose, not a hop: hopping covers the card.
+    if (!dragging && actor.has("Pose")) actor.play("Pose", { row: 0, loop: false, restart: true });
   }
-  removeEventCard(card);
-  pushEventCard({ title: `${e.fromName} evolved into ${e.toName}!`, line: "Congratulations!", action: "party" }, 7000);
-  setTimeout(() => playOnce("Hop"), 200);
-  await sleep(800);
+  await sleep(1200);
 }
 
 function showFloat(text, kind = "level") {
@@ -871,6 +920,12 @@ function showFloat(text, kind = "level") {
 function playLevelUp(e) {
   showFloat(`Lv ${e.to}!`, "level");
   hop();
+  const pet = state.game.pets.find((p) => p.uid === e.uid);
+  if (!pet || pet.everstone || e.to !== pet.evolvesAt - 1) return;
+  const next = pet.nextEvolution;
+  const into = next.length === 1 ? next[0].name : "You pick what it becomes";
+  loadPortrait(pet.formId, pet.shiny).then((portrait) =>
+    pushEventCard({ title: `${pet.name} is about to evolve`, line: `${into} · Lv ${pet.evolvesAt}`, action: "party", pictured: true, portrait }, 9000));
 }
 
 async function drain() {
@@ -899,7 +954,8 @@ async function drain() {
         const unlocked = e.unlocked.length ? `Unlocked: ${e.unlocked.join(", ")}` : `${e.to - e.from === 1 ? "A new star" : `${e.to - e.from} new stars`} for evolving your Pokémon`;
         pushEventCard({ title: `★ ${e.to} Trainer stars`, line: unlocked, action: "party" }, e.unlocked.length ? 12000 : 6000);
       } else if (e.type === "evolution-choice") {
-        pushEventCard({ title: "Something's happening…", line: "Your pet can evolve. Click to choose", action: "party" }, 15000);
+        hop(); // the choice waits on its own card
+        cry("game");
       }
     }
   } finally {

@@ -91,12 +91,27 @@ html:not([data-platform="darwin"]) .overlay {
   font-size: 11px;
 }
 
+.evolve-next {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  color: var(--fg-2);
+  font-size: 11px;
+}
+.evolve-next img {
+  width: 24px;
+  height: 24px;
+  margin: -2px 0;
+  object-fit: contain;
+}
+
 /* ---- banner ---- */
 .banner {
   margin: 0 12px 8px;
   padding: 10px 12px;
   border-radius: 12px;
-  background: linear-gradient(135deg, rgba(227, 53, 13, 0.12), rgba(245, 158, 11, 0.12));
+  background: var(--card);
 }
 .banner p {
   margin: 0 0 8px;
@@ -107,10 +122,7 @@ html:not([data-platform="darwin"]) .overlay {
   flex-wrap: wrap;
   gap: 6px;
 }
-/* A wild Pokémon: the same white card, ball and red Catch as the desktop tile. */
-#encounter-banner {
-  background: var(--card);
-}
+/* A wild Pokémon: the same card, ball and red Catch as the desktop tile. */
 #encounter-banner.inline {
   display: flex;
   align-items: center;
@@ -118,7 +130,7 @@ html:not([data-platform="darwin"]) .overlay {
   padding: 5px 11px 5px 7px;
 }
 /* The choices sit on that card, so they need their own shade to read as buttons. */
-#encounter-banner .wild {
+.banner .wild {
   background: var(--chip);
 }
 .wild-text {
@@ -476,7 +488,7 @@ footer .t3-status.on .dot {
   font-size: 12px;
 }
 #party-collection {
-  max-height: 224px;
+  max-height: 258px; /* two rows */
   overflow-y: auto;
   scrollbar-gutter: stable;
   scrollbar-width: thin;
@@ -503,7 +515,7 @@ footer .t3-status.on .dot {
   align-items: center;
   justify-content: flex-end;
   width: 100%;
-  height: 105px;
+  height: 122px; /* room for the evolution bar */
   border: 1px solid var(--line);
 }
 .party-card .mon[aria-pressed="true"] {
@@ -511,6 +523,7 @@ footer .t3-status.on .dot {
   background: var(--party-selected);
 }
 .party-card .mon .n {
+  flex: none;
   max-width: 100%;
 }
 .party-card .mon img {
@@ -627,6 +640,39 @@ footer .t3-status.on .dot {
   background: var(--blue-strong);
   color: white;
   font-weight: 650;
+}
+.evolve-meter {
+  display: block;
+  margin: 4px 8px 0;
+  color: var(--fg-2);
+}
+.evolve-meter .track {
+  display: block;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--chip);
+  overflow: hidden;
+}
+.evolve-meter i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--blue);
+}
+.evolve-meter small {
+  display: block;
+  margin-top: 2px;
+  font-size: 10px;
+}
+.evolve-meter.none .track {
+  visibility: hidden; /* keeps names level with the cards that have a bar */
+}
+.evolve-meter.ready {
+  color: var(--ok);
+  font-weight: 650;
+}
+.evolve-meter.ready i {
+  background: var(--green);
 }
 .detail-card {
   margin-top: 10px;
@@ -1439,6 +1485,26 @@ button.avatar:focus-visible,
 .footer-today:hover {
   color: var(--fg);
 }
+.evolve-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+/* Eevee has eight. */
+.wild-choices.many {
+  grid-auto-flow: row;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.wild-choices.many .wild img {
+  width: 56px;
+  height: 56px;
+  margin-bottom: 0;
+}
+.wild-choices.many .wild .n {
+  font-size: 11px;
+}
+.evolve-head .link,
 .dex-line .link {
   padding: 0;
   border: 0;
