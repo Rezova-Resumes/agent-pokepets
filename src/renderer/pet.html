@@ -18,7 +18,14 @@
           <div id="wild-effects" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
           <div id="wild-body"><div class="pmd" id="wild-pmd"></div></div>
         </div>
-        <div id="ball" class="hidden"></div>
+        <div id="ball" class="hidden" aria-hidden="true">
+          <div id="ball-shadow"></div>
+          <div id="ball-ring"></div>
+          <div id="ball-arc">
+            <div id="ball-body"><canvas id="ball-base"></canvas><div id="ball-glow"></div><canvas id="ball-lid"></canvas></div>
+          </div>
+          <i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+        </div>
         <div id="sparkle" class="hidden"><i></i><i></i><i></i><i></i></div>
         <div id="sprite-wrap">
           <div id="lift">
@@ -35,6 +42,7 @@
     </div>
     <script src="common.js"></script>
     <script src="pmd.js"></script>
+    <script src="catch.js"></script>
     <script src="../main/sessions.js"></script>
     <script src="pet.js"></script>
   </body>

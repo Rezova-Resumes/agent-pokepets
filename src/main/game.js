@@ -212,6 +212,11 @@ function encounterRarity(species) {
   return null;
 }
 
+/** Whether a saved encounter has a shiny or a legendary-class Pokémon, for the waiting tile's sparkles. */
+function isRareEncounter(encounter, pokedex) {
+  return (encounter?.options ?? []).some((o) => Boolean(o.shiny || encounterRarity(byId(pokedex, o.speciesId))));
+}
+
 function encounterPool(pokedex, state, perks = perksFor(0)) {
   const caught = new Set(state.dex.caught);
   return pokedex
@@ -357,10 +362,11 @@ function grantLevelFraction(state, fraction, { pokedex }) {
 }
 
 function catchWild(state, o, milestone, rng) {
+  const isNew = !state.dex.caught.includes(o.speciesId);
   const wild = newPet(state, o.speciesId, o.level, { rng, origin: "encounter", shiny: o.shiny });
   wild.metAtTokens = milestone;
   state.log.push({ type: "caught", uid: wild.uid, speciesId: o.speciesId, at: Date.now(), milestone });
-  return { type: "encounter", uid: wild.uid, speciesId: o.speciesId, name: o.name, level: o.level, shiny: o.shiny, odds: o.odds };
+  return { type: "encounter", uid: wild.uid, speciesId: o.speciesId, name: o.name, level: o.level, shiny: o.shiny, odds: o.odds, isNew };
 }
 
 /**
@@ -494,5 +500,6 @@ module.exports = {
   xpForLevel,
   retargetEncounters,
   rollEncounter,
+  isRareEncounter,
   encounterPool,
 };

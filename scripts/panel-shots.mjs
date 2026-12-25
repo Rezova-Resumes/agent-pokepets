@@ -204,7 +204,7 @@ const SESSIONS = [
 ];
 // The real pending encounter offers 1–3 choices depending on the random party's stars; scenes that
 // need one fix it here.
-const ONE_WILD = `s.game.pendingEncounters = [{ id: "one", options: [{ speciesId: 25, name: "Pikachu", level: 8 }] }];`;
+const ONE_WILD = `s.game.pendingEncounters = [{ id: "one", options: [{ speciesId: 25, name: "Pikachu", level: 8 }] }]; s.game.rareEncounter = false;`;
 const SCENES = {
   "agents-empty": { tab: "agents", mutate: `s.sessions = []; s.summary.counts = { waiting: 0, working: 0, ready: 0, error: 0, idle: 0 }; s.game.pendingEncounters = []; s.usage.today = {};` },
   "agents-busy": {
@@ -223,6 +223,10 @@ const SCENES = {
       s.game.pendingEncounters = [];`,
   },
   "banner-encounter": { tab: "agents", mutate: `s.sessions = ${JSON.stringify(SESSIONS.slice(1, 4))}; s.summary.counts = { waiting: 0, working: 2, ready: 0, error: 0, idle: 0 }; ${ONE_WILD}` },
+  "banner-encounter-rare": { tab: "agents", mutate: `s.sessions = []; s.summary.counts = { waiting: 0, working: 0, ready: 0, error: 0, idle: 0 };
+      s.game.pendingEncounters = [{ id: "rare", options: [{ speciesId: 249, name: "Lugia", level: 45, shiny: true }] }, { id: "rare-2", options: [] }]; s.game.rareEncounter = true;` },
+  "banner-encounter-notice": { tab: "agents", mutate: `s.sessions = []; s.summary.counts = { waiting: 0, working: 0, ready: 0, error: 0, idle: 0 }; ${ONE_WILD}`,
+    after: `encounterNotice = { id: "one", message: "Already collected. Try the updated encounter." }; renderEncounterBanner();` },
   "banner-encounter-pair": { tab: "agents", mutate: `s.sessions = ${JSON.stringify(SESSIONS.slice(1, 4))}; s.summary.counts = { waiting: 0, working: 2, ready: 0, error: 0, idle: 0 };
       s.game.pendingEncounters = [{ id: "pair", options: [{ speciesId: 25, name: "Pikachu", level: 12 }, { speciesId: 447, name: "Riolu", level: 14 }] }];` },
   "banner-encounter-choice": {

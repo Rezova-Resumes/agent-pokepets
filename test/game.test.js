@@ -432,6 +432,24 @@ test("catching a saved encounter looks up its rarity without changing the save f
   }
 });
 
+test("a waiting encounter is rare when any option is shiny or legendary", () => {
+  const rare = (...options) => game.isRareEncounter({ options }, POKEDEX);
+  assert.equal(rare({ speciesId: 25 }), false);
+  assert.equal(rare({ speciesId: 25, shiny: true }), true);
+  assert.equal(rare({ speciesId: 25 }, { speciesId: 144 }), true);
+  assert.equal(rare({ speciesId: 151 }), true);
+  assert.equal(rare({ speciesId: 793 }), true);
+  assert.equal(game.isRareEncounter(undefined, POKEDEX), false);
+});
+
+test("a catch says whether the species is new to the Pokédex", () => {
+  const s = starter(1);
+  const option = (shiny) => ({ speciesId: 25, name: "Pikachu", level: 12, shiny });
+  s.pendingEncounters = [{ id: "a", milestone: 1, options: [option(false)] }, { id: "b", milestone: 2, options: [option(true)] }];
+  assert.equal(game.chooseEncounter(s, "a", 25, { pokedex: POKEDEX })[0].isNew, true);
+  assert.equal(game.chooseEncounter(s, "b", 25, { pokedex: POKEDEX })[0].isNew, false);
+});
+
 test("catching announces its star only when it unlocks a perk", () => {
   const s = starter(1);
   game.equipped(s).everstone = true; // keep evolution stars out of it

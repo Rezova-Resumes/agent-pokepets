@@ -232,6 +232,37 @@ body.dragging #tray {
     linear-gradient(#e3350d 0 44%, #222 44% 56%, #f4f4f4 56%);
   animation: wobble 1.2s ease-in-out 2;
 }
+/* The ball gives way to the Pokémon, which fills in from its silhouette. */
+.card .glyph canvas.picture {
+  animation: picture-in 420ms var(--ease-out);
+}
+@keyframes picture-in {
+  from {
+    transform: scale(0.6);
+    filter: var(--silhouette);
+  }
+  40% {
+    transform: none;
+    filter: var(--silhouette);
+  }
+}
+/* The caught ball lands on the picture. */
+.card.landed .glyph canvas.picture {
+  animation: landed 340ms var(--spring);
+}
+@keyframes landed {
+  from {
+    transform: scale(0.2);
+    filter: brightness(3);
+  }
+}
+.card.is-new .when {
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ok) 15%, var(--card-bg));
+  color: var(--ok);
+  font-weight: 650;
+}
 @keyframes pop {
   from {
     transform: scale(0.3);
@@ -350,43 +381,44 @@ body.dragging #tray {
   width: 10px;
   opacity: 1;
 }
+/* The waiting tile and the card that follows it through the catch share one layout, so the ball,
+   the silhouette and the Pokémon's picture all sit in the same spot. */
+.encounter-card,
+.card.has-portrait {
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  gap: 10px;
+  min-height: 54px;
+  padding: 5px 11px 5px 7px;
+}
+.card.has-portrait .glyph {
+  width: 44px;
+  height: 44px;
+}
+.card.has-portrait .glyph::before {
+  content: none;
+}
+.card .glyph canvas {
+  grid-area: 1 / 1;
+  image-rendering: pixelated;
+}
 .encounter-card {
-  --encounter-color: light-dark(#a9311e, #ffad9b);
-  --encounter-wash: color-mix(in srgb, var(--encounter-color) 13%, var(--card-bg));
-  grid-template-columns: 28px minmax(0, 1fr) auto;
   width: 100%;
-  min-height: 53px;
-  border: 1px solid color-mix(in srgb, var(--encounter-color) 40%, var(--card-ring));
-  background: color-mix(in srgb, var(--encounter-color) 6%, var(--card-bg));
-  box-shadow: var(--card-shadow);
+  border: 0;
   text-align: left;
 }
-.encounter-card:hover {
-  background: color-mix(in srgb, var(--encounter-color) 10%, var(--card-bg-hover));
-  box-shadow: var(--card-shadow-hover);
-}
 .encounter-card:focus-visible {
-  outline: 2px solid var(--encounter-color);
+  outline: 2px solid var(--catch);
   outline-offset: 2px;
 }
 .encounter-card:disabled {
   cursor: wait;
 }
-.encounter-card .glyph {
-  width: 28px;
-  height: 28px;
-  border-radius: 9px;
-  background: var(--encounter-wash);
-}
-.encounter-card[data-status="event"] .glyph::before {
-  animation: none;
-}
 .encounter-action {
-  padding: 5px 8px;
-  border-radius: 7px;
-  background: var(--encounter-wash);
-  color: var(--encounter-color);
-  font-size: 11.5px;
+  padding: 7px 12px;
+  border-radius: 9px;
+  background: var(--catch);
+  color: white;
+  font-size: 12px;
   font-weight: 650;
 }
 .card .x {
@@ -445,7 +477,7 @@ body.dragging #tray {
 }
 /* Above the cards' anchor: the stage hugs the sprite so cards sit just over its head. */
 #root[data-placement="above"] #stage {
-  height: calc(var(--sprite-h, 120px) + var(--floor) + 4px);
+  height: calc(max(var(--sprite-h, 120px), var(--wild-h, 0px)) + var(--floor) + 4px);
 }
 #sprite-wrap {
   position: absolute;
@@ -692,23 +724,12 @@ body[data-motion="still"] #rustle .bang {
   z-index: 1;
   animation: wild-in 500ms ease-out;
 }
-#wild.caught {
-  animation: wild-out 380ms ease-in forwards;
-}
 @keyframes wild-in {
   from {
     opacity: 0;
     transform: translateX(16px);
   }
 }
-@keyframes wild-out {
-  to {
-    opacity: 0;
-    transform: scale(0.1);
-    filter: brightness(3);
-  }
-}
-
 #wild-body {
   position: relative;
   transform-origin: 50% calc(var(--wild-height, 0px) * -0.5);
@@ -724,7 +745,7 @@ body[data-motion="still"] #rustle .bang {
   pointer-events: none;
   color: var(--wild-effect-color);
 }
-#wild[data-arrival]:not(.caught) {
+#wild[data-arrival] {
   animation: none;
 }
 #wild[data-arrival] #wild-body {
@@ -862,46 +883,75 @@ body[data-motion="still"] #rustle .bang {
   to { opacity: 0; transform: translateX(0); }
 }
 
+/* ---- the catch (catch.js moves these) ---- */
+/* Sits at the wild Pokémon's feet, above the pet and the cards. */
 #ball {
   position: absolute;
-  width: 18px;
-  height: 18px;
-  left: calc(50% + var(--sprite-w, 100px) / 2 + 22px);
-  bottom: calc(var(--floor) + 8px);
+  left: calc(50% + var(--wild-off, 100px));
+  bottom: var(--floor);
+  width: 0;
+  height: 0;
+  z-index: 6;
+  pointer-events: none;
+}
+#ball > *,
+#ball-body > * {
+  position: absolute;
+}
+#ball-body {
+  position: absolute;
+  left: calc(var(--ball) / -2);
+  bottom: 0;
+  width: var(--ball);
+  height: var(--ball);
+}
+#ball canvas {
+  left: 0;
+  width: 100%;
+  image-rendering: pixelated;
+}
+#ball-lid {
+  top: 0;
+  height: calc(100% * 5 / 11);
+}
+#ball-base {
+  bottom: 0;
+  height: calc(100% * 6 / 11);
+}
+#ball-glow {
+  inset: 10% 15% 40%;
   border-radius: 50%;
-  background: radial-gradient(circle at 50% 50%, #fff 0 18%, #222 18% 28%, transparent 28%),
-    linear-gradient(#e3350d 0 45%, #222 45% 55%, #f4f4f4 55%);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
-  z-index: 3;
+  background: white;
+  box-shadow: 0 0 12px 5px white;
+  opacity: 0;
 }
-#ball.throw {
-  animation: throw 420ms ease-out;
+#ball-shadow {
+  left: calc(var(--ball) * -0.4);
+  bottom: -4px;
+  width: calc(var(--ball) * 0.8);
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.22);
+  filter: blur(2px);
+  opacity: 0;
 }
-#ball.shake {
-  animation: shake 1.5s ease-in-out;
+#ball-ring {
+  left: calc(var(--ball) * -0.67);
+  bottom: calc(var(--ball) * -0.17);
+  width: calc(var(--ball) * 1.34);
+  aspect-ratio: 1;
+  border: 3px solid white;
+  border-radius: 50%;
+  opacity: 0;
 }
-@keyframes throw {
-  from {
-    transform: translate(-260%, -120%) rotate(-360deg);
-  }
-}
-@keyframes shake {
-  0%,
-  30%,
-  60%,
-  100% {
-    transform: rotate(0);
-  }
-  10%,
-  40%,
-  70% {
-    transform: rotate(-22deg);
-  }
-  20%,
-  50%,
-  80% {
-    transform: rotate(22deg);
-  }
+#ball > i {
+  left: -6px;
+  bottom: calc(var(--ball) / 2 - 6px);
+  width: 12px;
+  height: 12px;
+  background: #ffd95c;
+  clip-path: polygon(50% 0, 64% 36%, 100% 50%, 64% 64%, 50% 100%, 36% 64%, 0 50%, 36% 36%);
+  opacity: 0;
 }
 
 /* ---- evolution ---- */
@@ -974,7 +1024,7 @@ body[data-motion="still"] .card[data-status="working"] .glyph::before {
 }
 #sparkle {
   position: absolute;
-  left: calc(50% + var(--sprite-w, 100px) / 2);
+  left: calc(50% + var(--wild-off, 100px) - 55px);
   bottom: var(--floor);
   width: 110px;
   height: 110px;
@@ -1004,20 +1054,10 @@ body[data-motion="still"] .card[data-status="working"] .glyph::before {
   --wild-side: -1;
 }
 #root[data-side="left"] #ball {
-  left: auto;
-  right: calc(50% + var(--sprite-w, 100px) / 2 + 22px);
-}
-#root[data-side="left"] #ball.throw {
-  animation-name: throw-left;
-}
-@keyframes throw-left {
-  from {
-    transform: translate(260%, -120%) rotate(360deg);
-  }
+  left: calc(50% - var(--wild-off, 100px));
 }
 #root[data-side="left"] #sparkle {
-  left: auto;
-  right: calc(50% + var(--sprite-w, 100px) / 2);
+  left: calc(50% - var(--wild-off, 100px) - 55px);
 }
 
 /* Grouped running threads read as a stack of cards. */

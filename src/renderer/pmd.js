@@ -117,6 +117,14 @@ window.PmdActor = (() => {
       return Math.max(r.cx - r.left, r.right + 1 - r.cx) * this.scale;
     }
 
+    /** Body height in a given idle direction (some stand taller sideways). */
+    bodyHeight(row = 0) {
+      const m = this.anims.Idle;
+      if (!m) return 0;
+      const r = m.rows[row] ?? m.rows[0];
+      return (r.foot - r.top + 1) * this.scale;
+    }
+
     has(name) {
       return Boolean(this.anims[name]);
     }
