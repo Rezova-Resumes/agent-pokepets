@@ -879,6 +879,10 @@ async function playEvolution(e) {
   lastActiveAt = Date.now();
   if (onDesktop) oneShot = false; // the scene replaces whatever the pet was doing, and its onDone
   const [from, to] = await Promise.all([loadPortrait(e.fromId, pet?.shiny), loadPortrait(e.toId, pet?.shiny)]);
+  eventCards = eventCards.filter((c) => c.soonUid !== e.uid); // "about to evolve" is now
+  // The pet swells by up to 12% as it glows; keep the cards clear of it.
+  const clearCards = () => animate && root.style.setProperty("--wild-h", `${Math.ceil(actor.box().h * 1.15)}px`);
+  clearCards();
   const card = pushEventCard({ title: `What? ${e.fromName} is evolving!`, line: "", action: "party", pictured: true, portrait: from }, null);
   if (animate && actor.has("Charge")) {
     actor.play("Charge", { row: 0, loop: false, restart: true });
@@ -891,6 +895,7 @@ async function playEvolution(e) {
     await sleep(1500);
   }
   if (onDesktop) await loadPetSprite(e.toId, pet?.shiny);
+  clearCards();
   bounce.classList.remove("evolving");
   cry("game", e.toId);
   updateEventCard(card, { title: `Evolved into ${e.toName}!`, line: `From ${e.fromName}`, portrait: to ?? from, isNew: e.isNew });
@@ -903,6 +908,7 @@ async function playEvolution(e) {
     if (!dragging && actor.has("Pose")) actor.play("Pose", { row: 0, loop: false, restart: true });
   }
   await sleep(1200);
+  root.style.removeProperty("--wild-h");
 }
 
 function showFloat(text, kind = "level") {
@@ -925,7 +931,7 @@ function playLevelUp(e) {
   const next = pet.nextEvolution;
   const into = next.length === 1 ? next[0].name : "You pick what it becomes";
   loadPortrait(pet.formId, pet.shiny).then((portrait) =>
-    pushEventCard({ title: `${pet.name} is about to evolve`, line: `${into} · Lv ${pet.evolvesAt}`, action: "party", pictured: true, portrait }, 9000));
+    pushEventCard({ title: `${pet.name} is about to evolve`, line: `${into} · Lv ${pet.evolvesAt}`, action: "party", pictured: true, portrait, soonUid: pet.uid }, 9000));
 }
 
 async function drain() {
