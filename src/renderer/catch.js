@@ -174,5 +174,49 @@ window.CatchScene = (() => {
     return canvas;
   }
 
-  return { play, reset, portrait, ballImage };
+  /** The ball that stands for a waiting wild Pokémon. `drop` lets it fall in and wobble once. */
+  function ballIcon({ rare = false, drop = false } = {}) {
+    const icon = document.createElement("span");
+    icon.className = "wild-ball";
+    icon.classList.toggle("rare", rare);
+    icon.setAttribute("aria-hidden", "true");
+    const ball = ballImage();
+    ball.className = "tile-ball";
+    if (drop) {
+      ball.classList.add("arrive");
+      // Without the class, moving the card in the stack can't drop the ball in again.
+      ball.addEventListener("animationend", () => ball.classList.remove("arrive"));
+    }
+    icon.append(ball, document.createElement("i"), document.createElement("i"));
+    return icon;
+  }
+
+  // Resting on the ball shows the Pokémon's silhouette. The pause keeps it a choice: crossing the
+  // ball on the way to something else gives nothing away.
+  const PEEK_DELAY_MS = 400;
+  let peekIcon = null;
+  let peekTimer = null;
+
+  /** The pointer is on this icon now (null for none). `option` is the Pokémon to show, if any. */
+  function peek(icon, option) {
+    if (icon === peekIcon) return;
+    clearTimeout(peekTimer);
+    peekIcon?.classList.remove("peek");
+    peekIcon = icon;
+    if (icon && option) peekTimer = setTimeout(() => showSilhouette(icon, option), PEEK_DELAY_MS);
+  }
+
+  async function showSilhouette(icon, { speciesId, shiny }) {
+    if (!icon.querySelector(".shape")) {
+      const meta = await window.PmdActor.loadMeta(speciesId, "Idle", Boolean(shiny)).catch(() => null);
+      if (!meta?.url || icon.querySelector(".shape")) return;
+      const shape = portrait(meta, 42);
+      shape.className = "shape";
+      icon.prepend(shape);
+      void shape.offsetWidth; // so the first peek fades in too
+    }
+    if (icon === peekIcon) icon.classList.add("peek");
+  }
+
+  return { play, reset, portrait, ballImage, ballIcon, peek };
 })();

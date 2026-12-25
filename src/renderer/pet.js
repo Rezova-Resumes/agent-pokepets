@@ -322,17 +322,13 @@ function visibleItems() {
 }
 
 function buildEncounterCard() {
-  const ball = CatchScene.ballImage();
-  ball.className = "tile-ball arrive";
   const el = PP.el(
     "button",
     { class: "card encounter-card", type: "button" },
-    PP.el("span", { class: "glyph", "aria-hidden": "true" }, ball, PP.el("i"), PP.el("i")),
+    CatchScene.ballIcon({ drop: true }),
     PP.el("span", { class: "text" }, PP.el("span", { class: "title" }), PP.el("span", { class: "line" })),
     PP.el("span", { class: "encounter-action" }),
   );
-  // Without the class, moving the card in the stack can't drop the ball in again.
-  ball.addEventListener("animationend", () => ball.classList.remove("arrive"));
   el.addEventListener("click", async () => {
     const item = itemsById.get(el.dataset.id);
     if (!item || openingEncounter) return;
@@ -354,33 +350,6 @@ function buildEncounterCard() {
     }
   });
   return el;
-}
-
-// Resting on the waiting tile's ball shows the Pokémon's silhouette. The pause keeps it a choice:
-// crossing the tile on the way to another card gives nothing away.
-const PEEK_DELAY_MS = 400;
-let peekGlyph = null;
-let peekTimer = null;
-
-function setPeek(glyph) {
-  if (glyph === peekGlyph) return;
-  clearTimeout(peekTimer);
-  peekGlyph?.classList.remove("peek");
-  peekGlyph = glyph;
-  const item = glyph && itemsById.get(glyph.closest(".card").dataset.id);
-  if (item?.peek) peekTimer = setTimeout(() => showSilhouette(glyph, item.peek), PEEK_DELAY_MS);
-}
-
-async function showSilhouette(glyph, { speciesId, shiny }) {
-  if (!glyph.querySelector(".silhouette")) {
-    const meta = await PmdActor.loadMeta(speciesId, "Idle", Boolean(shiny)).catch(() => null);
-    if (!meta?.url || glyph.querySelector(".silhouette")) return;
-    const shape = CatchScene.portrait(meta, 42);
-    shape.className = "silhouette";
-    glyph.prepend(shape);
-    void shape.offsetWidth; // so the first peek fades in too
-  }
-  if (glyph === peekGlyph) glyph.classList.add("peek");
 }
 
 function buildCard() {
@@ -486,7 +455,7 @@ function updateCard(el, item, isNew) {
     line.textContent = item.notice || item.line;
     line.hidden = !line.textContent;
     line.classList.toggle("open-error", Boolean(item.notice));
-    el.classList.toggle("rare", Boolean(item.rare));
+    el.querySelector(".wild-ball").classList.toggle("rare", Boolean(item.rare));
     // Fetched now, so the peek and the start of the catch don't wait for a download.
     if (isNew && item.peek) PmdActor.loadMeta(item.peek.speciesId, "Idle", Boolean(item.peek.shiny)).catch(() => {});
     el.querySelector(".encounter-action").textContent = item.speciesId === null ? "Choose" : "Catch";
@@ -977,13 +946,14 @@ function setHover(pet, any) {
 }
 
 function hoverAt(point) {
-  if (pressing || dragging) return setPeek(null);
+  if (pressing || dragging) return CatchScene.peek(null);
   const t = point && document.elementFromPoint(point.x, point.y);
   // #hit is a fixed box that ignores hover transforms and sprite swaps, so the edge can't flicker.
   const onPet = Boolean(t?.closest("#hit") || t?.closest("#wild"));
   const onTray = Boolean(t?.closest(".card:not(.leave)") || t?.closest("#more"));
   setHover(onPet, onPet || onTray);
-  setPeek(t?.closest(".encounter-card:not(.leave) .glyph") ?? null);
+  const ball = t?.closest(".encounter-card:not(.leave) .wild-ball") ?? null;
+  CatchScene.peek(ball, ball && itemsById.get(ball.closest(".card").dataset.id)?.peek);
 }
 
 if (api.platform === "win32" || api.platform === "linux") {
