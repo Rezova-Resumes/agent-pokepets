@@ -113,7 +113,7 @@ const pick = (...names) => names.find((n) => actor.has(n));
 
 /** One-off animation (Hop on finish, Hurt on failure), then back to the base animation. */
 function playOnce(name, row = 0) {
-  if (motion() === "still" || dragging || !name || !actor.has(name)) return;
+  if (motion() === "still" || dragging || playingEncounter || !name || !actor.has(name)) return;
   oneShot = true;
   actor.play(name, { row, loop: false, restart: true, onDone: () => {
     oneShot = false;
@@ -186,7 +186,7 @@ function frameLoop(t) {
   const dt = lastFrame ? Math.min(100, t - lastFrame) : 16;
   lastFrame = t;
   const now = Date.now();
-  if (state && !dragging && !oneShot && motion() !== "still") {
+  if (state && !dragging && !oneShot && !playingEncounter && motion() !== "still") {
     const mood = activity();
     // Needs you: hop now and then to get your attention.
     if (mood === "waiting" && now > nextHopAt) {
@@ -296,8 +296,13 @@ function pendingEncounterItem() {
     status: "event",
     encounterId: first.id,
     speciesId: first.options.length === 1 ? first.options[0].speciesId : null,
-    title: pending.length === 1 ? "Wild Pokémon is waiting" : `${pending.length} encounters waiting`,
-    line: encounterNotice?.id === first.id ? encounterNotice.message : "",
+    title: "Wild Pokémon",
+    line: pending.length > 1 ? `${pending.length - 1} more waiting` : "",
+    notice: encounterNotice?.id === first.id ? encounterNotice.message : "",
+    // The tile keeps the species secret (no name or level: rare ones come at higher levels).
+    // Hovering the ball shows its shape; with a choice to make, the panel shows them all.
+    peek: first.options.length === 1 ? first.options[0] : null,
+    rare: state.game.rareEncounter,
   };
 }
 
@@ -317,13 +322,17 @@ function visibleItems() {
 }
 
 function buildEncounterCard() {
+  const ball = CatchScene.ballImage();
+  ball.className = "tile-ball arrive";
   const el = PP.el(
     "button",
     { class: "card encounter-card", type: "button" },
-    PP.el("span", { class: "glyph", "aria-hidden": "true" }),
+    PP.el("span", { class: "glyph", "aria-hidden": "true" }, ball, PP.el("i"), PP.el("i")),
     PP.el("span", { class: "text" }, PP.el("span", { class: "title" }), PP.el("span", { class: "line" })),
     PP.el("span", { class: "encounter-action" }),
   );
+  // Without the class, moving the card in the stack can't drop the ball in again.
+  ball.addEventListener("animationend", () => ball.classList.remove("arrive"));
   el.addEventListener("click", async () => {
     const item = itemsById.get(el.dataset.id);
     if (!item || openingEncounter) return;
@@ -345,6 +354,33 @@ function buildEncounterCard() {
     }
   });
   return el;
+}
+
+// Resting on the waiting tile's ball shows the Pokémon's silhouette. The pause keeps it a choice:
+// crossing the tile on the way to another card gives nothing away.
+const PEEK_DELAY_MS = 400;
+let peekGlyph = null;
+let peekTimer = null;
+
+function setPeek(glyph) {
+  if (glyph === peekGlyph) return;
+  clearTimeout(peekTimer);
+  peekGlyph?.classList.remove("peek");
+  peekGlyph = glyph;
+  const item = glyph && itemsById.get(glyph.closest(".card").dataset.id);
+  if (item?.peek) peekTimer = setTimeout(() => showSilhouette(glyph, item.peek), PEEK_DELAY_MS);
+}
+
+async function showSilhouette(glyph, { speciesId, shiny }) {
+  if (!glyph.querySelector(".silhouette")) {
+    const meta = await PmdActor.loadMeta(speciesId, "Idle", Boolean(shiny)).catch(() => null);
+    if (!meta?.url || glyph.querySelector(".silhouette")) return;
+    const shape = CatchScene.portrait(meta, 42);
+    shape.className = "silhouette";
+    glyph.prepend(shape);
+    void shape.offsetWidth; // so the first peek fades in too
+  }
+  if (glyph === peekGlyph) glyph.classList.add("peek");
 }
 
 function buildCard() {
@@ -371,7 +407,9 @@ function buildCard() {
       else api.dismissSession(item.id);
       return;
     }
-    if (item.kind === "event") {
+    if (item.action === "skip") {
+      skipCatch?.();
+    } else if (item.kind === "event") {
       removeEventCard(item.id);
       api.togglePanel(item.action === "party" ? "party" : "agents");
     } else if (item.kind === "group") {
@@ -422,6 +460,22 @@ function updateSubagents(el, { subagentCount: count, subagentProgress: progress 
   if (summary.length) el.setAttribute("aria-label", summary.join(", "));
 }
 
+/** A catch's card starts with the waiting tile's ball, then shows the Pokémon once it has loaded. */
+function updateCatchPicture(el, portrait) {
+  const glyph = el.querySelector(".glyph");
+  if (!el.classList.contains("has-portrait")) {
+    el.classList.add("has-portrait");
+    const ball = CatchScene.ballImage();
+    ball.className = "tile-ball";
+    glyph.replaceChildren(ball);
+  }
+  if (portrait && !glyph.querySelector(".picture")) {
+    const picture = CatchScene.portrait(portrait, 42);
+    picture.className = "picture";
+    glyph.replaceChildren(picture);
+  }
+}
+
 function updateCard(el, item, isNew) {
   const prevStatus = el.dataset.status;
   el.dataset.id = item.id;
@@ -429,14 +483,18 @@ function updateCard(el, item, isNew) {
   if (item.kind === "encounter") {
     el.querySelector(".title").textContent = item.title;
     const line = el.querySelector(".line");
-    line.textContent = item.line;
-    line.hidden = !item.line;
+    line.textContent = item.notice || item.line;
+    line.hidden = !line.textContent;
+    line.classList.toggle("open-error", Boolean(item.notice));
+    el.classList.toggle("rare", Boolean(item.rare));
+    // Fetched now, so the peek and the start of the catch don't wait for a download.
+    if (isNew && item.peek) PmdActor.loadMeta(item.peek.speciesId, "Idle", Boolean(item.peek.shiny)).catch(() => {});
     el.querySelector(".encounter-action").textContent = item.speciesId === null ? "Choose" : "Catch";
     el.disabled = openingEncounter;
     return;
   }
   el.style.setProperty("--tone", TONE[item.status] ?? TONE.working);
-  el.title = item.openError ?? (item.kind === "event" ? "" : item.kind === "group" ? "Show each thread" : "Open thread");
+  el.title = item.openError ?? (item.kind === "event" ? item.hint ?? "" : item.kind === "group" ? "Show each thread" : "Open thread");
   const title = el.querySelector(".title");
   const line = el.querySelector(".line");
   line.classList.toggle("open-error", Boolean(item.openError));
@@ -449,7 +507,10 @@ function updateCard(el, item, isNew) {
       line.classList.add("tick");
     }
   }
-  el.querySelector(".when").textContent = item.when ?? "";
+  el.querySelector(".when").textContent = item.isNew ? "New" : item.when ?? "";
+  el.classList.toggle("is-new", Boolean(item.isNew));
+  el.classList.toggle("landed", Boolean(item.landed));
+  if (item.wild) updateCatchPicture(el, item.portrait);
   updateSubagents(el.querySelector(".subagents"), item);
   const agents = item.agents ?? (item.agent ? [item.agent] : []);
   const dots = el.querySelector(".agents");
@@ -478,8 +539,16 @@ function renderCards() {
   const keep = new Set(items.map((i) => i.id));
   const box = cardsEl.getBoundingClientRect();
 
+  // A catch's card takes the waiting tile's place without either one animating.
+  const takesOver = items.some((i) => i.wild && !cardEls.has(i.id));
+
   for (const [id, el] of cardEls) {
     if (keep.has(id)) continue;
+    if (takesOver && el.classList.contains("encounter-card")) {
+      el.remove();
+      cardEls.delete(id);
+      continue;
+    }
     const r = first.get(id) ?? el.getBoundingClientRect();
     el.style.top = `${r.top - box.top}px`;
     el.classList.remove("enter", "flash");
@@ -500,7 +569,7 @@ function renderCards() {
       el.addEventListener("animationend", (e) => {
         if (e.animationName.startsWith("card-in")) el.classList.remove("enter");
       });
-      el.classList.add("enter");
+      if (!item.wild) el.classList.add("enter");
       el.style.setProperty("--delay", `${entering++ * 45}ms`);
       cardEls.set(item.id, el);
     }
@@ -556,8 +625,14 @@ function pushEventCard(card, ms = 7000) {
   const id = `evt:${++eventSeq}`;
   eventCards = [{ id, kind: "event", status: "event", dismissable: true, ...card }, ...eventCards].slice(0, 2);
   renderCards();
-  setTimeout(() => removeEventCard(id), ms);
+  if (ms !== null) setTimeout(() => removeEventCard(id), ms);
   return id;
+}
+
+/** Changes an event card in place. Does nothing if it was dismissed. */
+function updateEventCard(id, patch) {
+  eventCards = eventCards.map((c) => (c.id === id ? { ...c, ...patch } : c));
+  renderCards();
 }
 
 function removeEventCard(id) {
@@ -676,26 +751,61 @@ const WILD_REVEALS = {
   "ultra-beast": { label: "Ultra Beast", variants: ["wormhole", "glitch"] },
 };
 
+const ballEls = {
+  ball: $("ball"),
+  arc: $("ball-arc"),
+  body: $("ball-body"),
+  base: $("ball-base"),
+  lid: $("ball-lid"),
+  glow: $("ball-glow"),
+  shadow: $("ball-shadow"),
+  ring: $("ball-ring"),
+  stars: document.querySelectorAll("#ball > i"),
+  wild: $("wild-body"),
+};
+const SKIP_GUARD_MS = 600; // a double-click on Catch isn't a skip
+let skipCatch = null; // jumps to the result while a catch is playing
+
 async function playEncounter(e) {
   const wild = $("wild");
-  const ball = $("ball");
   lastActiveAt = Date.now();
+  oneShot = false; // the scene replaces whatever the pet was doing, and its onDone
+  // Up before the sprite has loaded, so the waiting tile turns into this card with no gap.
+  const card = pushEventCard({ title: "Wild Pokémon", line: "", action: "skip", wild: true }, null);
   const wbox = await wildActor.setSpecies(e.speciesId, e.shiny, scaleFor, fallbackUrl(e.speciesId, e.shiny));
-  const still = motion() === "still";
+  const still = motion() === "still" || matchMedia("(prefers-reduced-motion: reduce)").matches;
   // Face each other, spaced by the width of those sideways poses.
   const left = root.dataset.side === "left";
   const petRow = left ? 6 : 2;
   const wildRow = left ? 2 : 6;
   const wildHalf = wbox ? wildActor.halfWidth(wildRow) : 40;
-  root.style.setProperty("--wild-off", `${Math.round(actor.halfWidth(petRow) + 12 + wildHalf)}px`);
+  const wildHeight = wbox ? Math.max(wbox.h, wildActor.bodyHeight(wildRow)) : 60;
+  const wildOff = Math.round(actor.halfWidth(petRow) + 12 + wildHalf);
+  root.style.setProperty("--wild-off", `${wildOff}px`);
+  root.style.setProperty("--wild-h", `${wildHeight}px`); // the cards clear the taller of the two
   wildActor.play("Idle", { row: wildRow });
   wildActor.freeze(still);
-  actor.play("Idle", { row: petRow, speed: 0.6 });
-  const title = e.shiny ? `✨ A shiny ${e.name} appeared!` : `A wild ${e.name} appeared!`;
+  const facePet = () => actor.play("Idle", { row: petRow, speed: 0.6 });
+  facePet();
+
+  const started = Date.now();
+  let skip;
+  const skipped = new Promise((resolve) => (skip = () => resolve(false)));
+  const wait = (ms) => Promise.race([skipped, sleep(ms).then(() => true)]);
+  skipCatch = () => {
+    if (Date.now() - started > SKIP_GUARD_MS) skip();
+  };
+
+  const name = `${e.shiny ? "shiny " : ""}${e.name}`;
   const reveal = WILD_REVEALS[e.rarity];
   const line = [`Lv ${e.level}`, reveal?.label, e.shiny && `1 in ${e.odds ?? 20}`].filter(Boolean).join(" · ");
-  const card = pushEventCard({ title, line, action: "party" }, 4200);
-  const animateReveal = reveal && wbox && !still && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  updateEventCard(card, {
+    title: `${e.shiny ? "✨ " : ""}A ${e.shiny ? "" : "wild "}${name} appeared!`,
+    line,
+    hint: "Skip to the result",
+    portrait: wbox ? wildActor.anims.Idle : null,
+  });
+  const animateReveal = reveal && wbox && !still;
   if (animateReveal) {
     const { variants } = reveal;
     wild.dataset.arrival = variants[Math.floor(Math.random() * variants.length)];
@@ -703,38 +813,51 @@ async function playEncounter(e) {
     wild.style.setProperty("--wild-width", `${wildHalf * 2}px`);
     wild.style.setProperty("--wild-height", `${wbox.h}px`);
   }
-  wild.classList.remove("hidden", "caught");
+  wild.classList.remove("hidden");
   cry("game", e.speciesId);
   wild.classList.toggle("shiny", Boolean(e.shiny));
-  if (e.shiny && !still) {
-    $("sparkle").classList.remove("hidden");
-    setTimeout(() => $("sparkle").classList.add("hidden"), 2800);
-  }
-  if (!still) {
-    await sleep(animateReveal ? WILD_REVEAL_MS : 700);
-    if (actor.has("Attack")) {
-      actor.play("Attack", { row: petRow, loop: false, restart: true, onDone: () => actor.play("Idle", { row: petRow, speed: 0.6 }) });
-      await sleep(Math.min(900, actor.duration("Attack")));
-      wildActor.play(wildActor.has("Hurt") ? "Hurt" : "Idle", { row: wildRow, loop: false, restart: true, onDone: () => wildActor.play("Idle", { row: wildRow }) });
+  if (e.shiny && !still) $("sparkle").classList.remove("hidden");
+
+  const hideWild = () => {
+    wild.classList.add("hidden");
+    $("sparkle").classList.add("hidden");
+    delete wild.dataset.arrival;
+  };
+  try {
+    if (still) {
+      await wait(1800);
+    } else if (await wait(animateReveal ? WILD_REVEAL_MS + 150 : 700)) {
+      const ballSize = 11 * Math.round(pixelScale() * 0.6);
+      await CatchScene.play(ballEls, {
+        from: { x: (left ? 1 : -1) * (wildOff - actor.halfWidth(petRow) * 0.7), y: -actor.box().h * 0.45 },
+        wildHeight,
+        ballSize,
+        wobbles: reveal || e.shiny ? 3 : 2,
+        rare: Boolean(reveal || e.shiny),
+        wait,
+        target: () => cardEls.get(card)?.querySelector(".glyph"),
+        // Charge stays on the spot; Attack lunges on top of the wild Pokémon.
+        onThrow: () => actor.play("Charge", { row: petRow, loop: false, restart: true, onDone: () => actor.play("Idle", { row: petRow, still: true }) }),
+        onCaught: hideWild,
+      });
     }
-    await sleep(500);
-    ball.classList.remove("hidden");
-    ball.className = "throw";
-    await sleep(420);
-    wild.classList.add("caught");
-    await sleep(380);
-    wild.classList.add("hidden");
-    ball.className = "shake";
-    await sleep(1500);
-  } else {
-    await sleep(2500);
-    wild.classList.add("hidden");
+  } finally {
+    skipCatch = null;
+    hideWild();
+    CatchScene.reset(ballEls);
+    root.style.removeProperty("--wild-h");
   }
-  delete wild.dataset.arrival;
-  ball.className = "hidden";
-  hop();
-  removeEventCard(card);
-  pushEventCard({ title: `Gotcha! ${e.shiny ? "Shiny " : ""}${e.name} was caught!`, line: "Added to your party", action: "party" }, 6000);
+  // A pose, not a hop: hopping covers the card that says what you caught.
+  if (!still && !dragging && actor.has("Pose")) actor.play("Pose", { row: left ? 7 : 1, loop: false, restart: true });
+  updateEventCard(card, {
+    title: `Gotcha! ${e.shiny ? "Shiny " : ""}${e.name}`,
+    line: "Added to your party",
+    action: "party",
+    hint: "",
+    isNew: e.isNew,
+    landed: !still,
+  });
+  setTimeout(() => removeEventCard(card), 6000);
   await sleep(1200);
 }
 
@@ -789,7 +912,6 @@ async function drain() {
       const e = queue.shift();
       if (e.type === "encounter") {
         playingEncounter = true;
-        renderCards();
         try {
           await playEncounter(e);
         } finally {
@@ -855,12 +977,13 @@ function setHover(pet, any) {
 }
 
 function hoverAt(point) {
-  if (pressing || dragging) return;
+  if (pressing || dragging) return setPeek(null);
   const t = point && document.elementFromPoint(point.x, point.y);
   // #hit is a fixed box that ignores hover transforms and sprite swaps, so the edge can't flicker.
   const onPet = Boolean(t?.closest("#hit") || t?.closest("#wild"));
   const onTray = Boolean(t?.closest(".card:not(.leave)") || t?.closest("#more"));
   setHover(onPet, onPet || onTray);
+  setPeek(t?.closest(".encounter-card:not(.leave) .glyph") ?? null);
 }
 
 if (api.platform === "win32" || api.platform === "linux") {

@@ -291,6 +291,7 @@ function view() {
         return { list: game.PERKS.map((p) => ({ ...p, unlocked: stars >= p.stars })), next: game.perksFor(stars).next };
       })(),
       pendingEncounters: g.pendingEncounters ?? [],
+      rareEncounter: game.isRareEncounter(g.pendingEncounters?.[0], POKEDEX),
       dexCaught: g.dex.caught.length,
       dexTotal: POKEDEX.length,
       caught: g.dex.caught,
