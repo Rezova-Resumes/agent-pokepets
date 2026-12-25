@@ -83,18 +83,30 @@ function renderEncounterBanner() {
   const all = state.game.pendingEncounters;
   const pending = all[0];
   const notice = pending && encounterNotice?.id === pending.id ? encounterNotice.message : null;
-  const key = pending ? JSON.stringify([pending.id, pending.options, notice, all.length]) : null;
+  const rare = Boolean(state.game.rareEncounter);
+  const key = pending ? JSON.stringify([pending.id, pending.options, notice, all.length, rare]) : null;
   updateBanner(banner, key, () => {
     const { id, options } = pending;
     const single = options.length === 1;
+    const more = all.length > 1 ? `${all.length - 1} more waiting` : null;
     banner.classList.toggle("inline", single);
+    // One Pokémon stays a secret, like the desktop tile: a ball, no name or level.
+    if (single) {
+      const ball = CatchScene.ballIcon({ rare });
+      ball.addEventListener("pointerenter", () => CatchScene.peek(ball, options[0]));
+      ball.addEventListener("pointerleave", () => CatchScene.peek(null));
+      return [
+        ball,
+        el("div", { class: "wild-text" },
+          el("p", {}, "Wild Pokémon"),
+          notice ? el("small", { role: "status", class: "more-pending warn" }, notice) : more && el("small", { class: "more-pending" }, more),
+        ),
+        el("button", { class: "btn catch", dataset: { key: "catch" }, onclick: () => catchEncounter(id, options[0]) }, "Catch"),
+      ];
+    }
     return [
-      el("p", {}, single ? "A wild Pokémon is waiting" : `${options.length} wild Pokémon appeared! Catch one:`),
-      single ? el("button", {
-        class: "btn primary",
-        dataset: { key: "catch" },
-        onclick: () => catchEncounter(id, options[0]),
-      }, "Catch") : el(
+      el("p", {}, `${options.length} wild Pokémon appeared! Catch one:`),
+      el(
         "div",
         { class: "wild-choices" },
         options.map((o, i) => {
@@ -111,7 +123,7 @@ function renderEncounterBanner() {
         }),
       ),
       ...(notice ? [el("small", { role: "status", class: "more-pending warn" }, notice)] : []),
-      ...(all.length > 1 ? [el("small", { class: "more-pending" }, `${all.length - 1} more waiting`)] : []),
+      ...(more ? [el("small", { class: "more-pending" }, more)] : []),
     ];
   });
   // Busy buttons stay focusable (a disabled one would drop focus); catchEncounter ignores them.

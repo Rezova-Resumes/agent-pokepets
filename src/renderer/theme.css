@@ -24,6 +24,8 @@
   --dot-working: var(--blue); /* the Working status dot on session cards */
   --breathe-low: 0.35; /* the Working dot's dimmest point as it breathes */
   --warn-on-tint: #92400e; /* --warn on a tinted surface such as a banner */
+  --catch: #c02f14; /* the Catch button; white text on it passes 4.5:1 */
+  --silhouette: brightness(0); /* filter that turns a sprite into its shape */
   --green: #22a559;
   --red: #e5484d;
 }
@@ -48,6 +50,7 @@
     --dot-working: #5b9bff;
     --breathe-low: 0.55;
     --warn-on-tint: #fbbf24;
+    --silhouette: brightness(0) invert(0.85);
   }
 }
 * {
@@ -75,4 +78,71 @@ img.sprite-px,
 }
 .hidden {
   display: none !important;
+}
+
+/* ---- a waiting wild Pokémon's ball, on the desktop tile and the panel's banner (catch.js) ---- */
+.wild-ball {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+}
+.wild-ball canvas {
+  grid-area: 1 / 1;
+  image-rendering: pixelated;
+}
+.tile-ball {
+  width: 33px;
+  height: 33px;
+  transition: opacity 200ms ease, transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.tile-ball.arrive {
+  animation: ball-arrive 1.3s ease-in-out;
+}
+@keyframes ball-arrive {
+  0% { transform: translateY(-14px); }
+  18% { transform: none; }
+  30% { transform: rotate(-20deg); }
+  42% { transform: rotate(13deg); }
+  52%, 64% { transform: none; }
+  76% { transform: rotate(20deg); }
+  88% { transform: rotate(-13deg); }
+}
+.wild-ball .shape {
+  opacity: 0;
+  transform: scale(0.5);
+  filter: var(--silhouette);
+  transition: opacity 200ms ease, transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.wild-ball.peek .shape {
+  opacity: 1;
+  transform: none;
+}
+.wild-ball.peek .tile-ball {
+  opacity: 0;
+  transform: scale(0.4);
+}
+/* A shiny or a legendary is waiting: two sparkles, without saying which. */
+.wild-ball i {
+  display: none;
+  position: absolute;
+  background: #f2b61f;
+  clip-path: polygon(50% 0, 64% 36%, 100% 50%, 64% 64%, 50% 100%, 36% 64%, 0 50%, 36% 36%);
+}
+.wild-ball.rare i {
+  display: block;
+}
+.wild-ball i:first-of-type {
+  top: 1px;
+  right: 0;
+  width: 13px;
+  height: 13px;
+}
+.wild-ball i:last-of-type {
+  top: 9px;
+  left: 1px;
+  width: 9px;
+  height: 9px;
 }

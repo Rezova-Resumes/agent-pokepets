@@ -107,13 +107,23 @@ html:not([data-platform="darwin"]) .overlay {
   flex-wrap: wrap;
   gap: 6px;
 }
-/* One message and one button: keep them on a single line. */
-.banner.inline {
+/* A wild Pokémon: the same white card, ball and red Catch as the desktop tile. */
+#encounter-banner {
+  background: var(--card);
+}
+#encounter-banner.inline {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px 10px;
+  gap: 10px;
+  padding: 5px 11px 5px 7px;
+}
+/* The choices sit on that card, so they need their own shade to read as buttons. */
+#encounter-banner .wild {
+  background: var(--chip);
+}
+.wild-text {
+  flex: 1;
+  min-width: 0;
 }
 /* A catch in progress: the buttons stay focusable but look and act inert. The :hover keeps this
    above .btn:hover and .wild:hover, which come later. */
@@ -132,12 +142,9 @@ html:not([data-platform="darwin"]) .overlay {
   outline: 2px solid var(--blue);
   outline-offset: 2px;
 }
-.banner.inline p {
-  margin: 0;
-}
+.banner.inline p,
 .banner.inline .more-pending {
-  flex-basis: 100%;
-  margin-top: 0;
+  margin: 0;
 }
 
 /* ---- tabs ---- */
@@ -662,6 +669,13 @@ footer .t3-status.on .dot {
 .btn.primary {
   background: var(--blue-strong);
   color: white;
+}
+.btn.catch {
+  padding: 7px 12px;
+  border-radius: 9px;
+  background: var(--catch);
+  color: white;
+  font-weight: 650;
 }
 .btn:disabled {
   opacity: 0.45;
