@@ -38,7 +38,7 @@ The usage files PokePets creates contain IDs, token counts, timestamps and any r
 
 ## Game
 
-- Pick a starter. The pet on your desktop earns 1 XP per 25,000 tokens. Level = ∛XP, so Lv 16 ≈ 102M tokens and Lv 36 ≈ 1.17B.
+- Pick a starter. The pet on your desktop earns 1 XP per 5,000 tokens. Level = ∛XP, so Lv 16 ≈ 20M tokens and Lv 36 ≈ 233M.
 - Bonus XP: every run that finishes (its card turns green) adds 0.5% of the current level, for up to 20 runs a day. The first finished run of each day also adds 1% per day of your streak, up to 7%; a day without one starts the streak over. Bonuses are shares of a level, so they count the same at Lv 60 as at Lv 10, and they never bring encounters (only tokens do). Subagent cards and failed runs don't count.
 - In the last 1M tokens before a wild encounter, grass rustles beside the pet.
 - A wild encounter is saved every 100M tokens, from all nine generations (the 974 with PMD sprites). The waiting card keeps the species secret; two gold sparkles mean it's rare, and resting the pointer on the ball shows its silhouette. Click **Catch** on the card to watch the catch (click again to skip to the result), or **Choose** if you have multiple Pokémon to pick from. 1 in 20 is shiny.
