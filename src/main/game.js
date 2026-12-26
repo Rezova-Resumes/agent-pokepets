@@ -108,8 +108,18 @@ function evolutionOptions(pet, pokedex, state) {
   return evolutionTargets(pet, pokedex, state).filter((e) => e.level <= level);
 }
 
+/** How far a pet is from its next evolution (the earliest, if it branches). Null if it has none. */
+function evolutionProgress(pet, pokedex, state) {
+  const targets = evolutionTargets(pet, pokedex, state);
+  if (!targets.length) return null;
+  const level = Math.min(...targets.map((e) => e.level));
+  const need = xpForLevel(level);
+  return { level, xpLeft: Math.max(0, need - pet.xp), progress: Math.min(1, pet.xp / need) };
+}
+
 function applyEvolution(state, pet, targetId, pokedex, events) {
   const fromId = pet.speciesId;
+  const isNew = !state.dex.caught.includes(targetId);
   pet.speciesId = targetId;
   pet.evolvedAt = Date.now();
   delete pet.awaitingChoice;
@@ -117,7 +127,7 @@ function applyEvolution(state, pet, targetId, pokedex, events) {
   recordCatch(state, targetId);
   state.log.push({ type: "evolved", uid: pet.uid, fromId, toId: targetId, at: pet.evolvedAt });
   if (state.log.length > 200) state.log.splice(0, state.log.length - 200);
-  events.push({ type: "evolved", uid: pet.uid, fromId, toId: targetId, fromName: byId(pokedex, fromId)?.name, toName: byId(pokedex, targetId)?.name });
+  events.push({ type: "evolved", uid: pet.uid, fromId, toId: targetId, fromName: byId(pokedex, fromId)?.name, toName: byId(pokedex, targetId)?.name, isNew });
 }
 
 /** Auto-evolves single-path species; flags branching ones for a choice. Loops for multi-stage jumps. */
@@ -501,5 +511,6 @@ module.exports = {
   retargetEncounters,
   rollEncounter,
   isRareEncounter,
+  evolutionProgress,
   encounterPool,
 };

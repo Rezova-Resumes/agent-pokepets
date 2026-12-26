@@ -442,6 +442,24 @@ test("a waiting encounter is rare when any option is shiny or legendary", () => 
   assert.equal(game.isRareEncounter(undefined, POKEDEX), false);
 });
 
+test("evolution progress counts XP to the next evolution and stops at the last form", () => {
+  const s = starter(4);
+  const pet = game.equipped(s);
+  assert.deepEqual(game.evolutionProgress(pet, POKEDEX, s), { level: 16, xpLeft: 4096 - 125, progress: 125 / 4096 });
+  pet.speciesId = 133; // Eevee: the earliest of its branches
+  assert.equal(game.evolutionProgress(pet, POKEDEX, s).level, 22);
+  pet.speciesId = 6;
+  assert.equal(game.evolutionProgress(pet, POKEDEX, s), null);
+});
+
+test("evolving says whether the new form is new to the Pokédex", () => {
+  const s = starter(4);
+  const evolved = () => game.addTokens(s, (4096 - game.equipped(s).xp) * settings.tokensPerXp, ctx()).find((e) => e.type === "evolved");
+  assert.equal(evolved().isNew, true);
+  Object.assign(game.equipped(s), { speciesId: 4, xp: 125 });
+  assert.equal(evolved().isNew, false);
+});
+
 test("a catch says whether the species is new to the Pokédex", () => {
   const s = starter(1);
   const option = (shiny) => ({ speciesId: 25, name: "Pikachu", level: 12, shiny });

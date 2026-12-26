@@ -236,6 +236,10 @@ function speciesName(id) {
   return POKEDEX[id - 1]?.name ?? `#${id}`;
 }
 
+// Pokémon whose evolution choice was put off with "Not now". Both windows stop asking until the
+// next launch; the choice stays available in Party.
+const evolveLater = new Set();
+
 function petView(pet, gameState) {
   const level = game.levelForXp(pet.xp);
   const floor = game.xpForLevel(level);
@@ -243,6 +247,7 @@ function petView(pet, gameState) {
   const species = POKEDEX[pet.speciesId - 1];
   const targets = game.evolutionTargets(pet, POKEDEX, gameState);
   const options = targets.filter((target) => target.level <= level);
+  const evolution = game.evolutionProgress(pet, POKEDEX, gameState);
   return {
     uid: pet.uid,
     speciesId: pet.speciesId,
@@ -261,6 +266,10 @@ function petView(pet, gameState) {
     forms: game.formsOf(pet.speciesId, POKEDEX).map((id) => ({ id, name: speciesName(id) })),
     everstone: pet.everstone,
     awaitingChoice: Boolean(pet.awaitingChoice && options.length),
+    evolveLater: evolveLater.has(pet.uid),
+    evolvesAt: evolution?.level ?? null,
+    evolutionProgress: evolution?.progress ?? null,
+    tokensToEvolution: evolution ? Math.ceil(evolution.xpLeft * settings().tokensPerXp) : null,
     options: options.map((o) => ({ id: o.id, name: speciesName(o.id), method: o.method })),
     nextEvolution: targets.map((e) => ({ id: e.id, name: speciesName(e.id), level: e.level, method: e.method })),
     origin: pet.origin,
@@ -1083,6 +1092,10 @@ function registerIpc() {
   handle("evolve", (uid, target) => {
     handleGameEvents(game.evolve(gameStore.data, String(uid), Number(target), { pokedex: POKEDEX }));
     gameStore.save();
+    broadcast();
+  });
+  handle("evolve-later", (uid) => {
+    evolveLater.add(String(uid));
     broadcast();
   });
   handle("choose-encounter", (id, speciesId, shiny) => {
