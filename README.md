@@ -171,7 +171,7 @@ For **T3 Code threads**, choose **Connect** under **Settings → Quick Chat** (*
 
 **What runs in the background?** The app checks T3 every two seconds and scans usage logs every 20 seconds. To stop monitoring, quit from the Poké Ball menu. If enabled, turn off **Wake with agents** to keep the app closed.
 
-**How do I level up?** Your active Pokémon earns 1 XP per 25,000 tokens by default. Every 100 million tokens brings a wild encounter. Adjust the thresholds in Settings, or switch Pokémon in **Party** to train another one. [See evolution rules and bonuses](docs/user-guide.md#game).
+**How do I level up?** Your active Pokémon earns 1 XP per 5,000 tokens by default. Every 100 million tokens brings a wild encounter. Adjust the thresholds in Settings, or switch Pokémon in **Party** to train another one. [See evolution rules and bonuses](docs/user-guide.md#game).
 
 **Will my version look like this?** The demo and screenshots use sample data from the development branch. Check the [release notes](https://github.com/Rezova-Resumes/agent-pokepets/releases/latest) for what’s available in your build. Appshots require macOS 14 or later.
 

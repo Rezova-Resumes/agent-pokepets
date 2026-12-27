@@ -142,7 +142,7 @@ const DEFAULT_SETTINGS = {
   sources: { t3: true, claude: true, codex: true, antigravity: true, copilot: true, cursor: true, opencode: true, kiro: true, junie: true, devin: true, cline: true, pi: true },
   readyRetentionMin: 60,
   encounterEvery: 100_000_000,
-  tokensPerXp: 25_000,
+  tokensPerXp: 5_000,
   notifications: "off", // "off" | "needs-you" | "all"
   sounds: "off", // the pet's cry: "off" | "needs-you" | "all" (also catches and evolutions)
   soundVolume: 0.6,

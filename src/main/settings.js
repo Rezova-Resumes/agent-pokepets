@@ -2,7 +2,7 @@
 // Pure helpers for settings.json: value normalization and version migrations, kept out of
 // main.js so they can be tested without Electron.
 
-const SETTINGS_VERSION = 4;
+const SETTINGS_VERSION = 5;
 const NOTIFY_MODES = ["off", "needs-you", "all"];
 
 /** "off" | "needs-you" | "all". Before v4 this was a boolean covering every alert. */
@@ -22,6 +22,9 @@ function migrateSettings(data) {
   if (from < 3) data.dragStyle = "walk";
   // v4: notifications split into "needs you" and "all"; on meant every alert.
   if (from < 4) data.notifications = normalizeNotifications(data.notifications);
+  // v5: leveling is five times faster, so evolving a catch takes about as long as meeting the next
+  // one. A rate you picked yourself stays; levels already earned aren't touched.
+  if (from < 5 && data.tokensPerXp === 25_000) data.tokensPerXp = 5_000;
   data.settingsVersion = SETTINGS_VERSION;
   return true;
 }

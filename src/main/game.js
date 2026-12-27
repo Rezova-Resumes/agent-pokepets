@@ -3,7 +3,7 @@
 // can be unit-tested and persisted as JSON.
 //
 // - XP: the equipped pet earns 1 XP per `tokensPerXp` tokens. Level = floor(cbrt(XP)) (the games'
-//   "medium fast" curve), so Lv 16 ≈ 102M tokens and Lv 36 ≈ 1.17B at the default 25k/XP.
+//   "medium fast" curve), so Lv 16 ≈ 20M tokens and Lv 36 ≈ 233M at the default 5k/XP.
 // - Encounters: one every `encounterEvery` lifetime tokens, from all generations (Pokémon with
 //   PMD sprites only). Regular and shiny encounters each use their own unique pool first.
 // - Evolutions: level-based ones happen at their game level. Stone/trade/friendship evolutions

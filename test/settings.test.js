@@ -19,6 +19,19 @@ test("older settings get every earlier migration", () => {
   assert.deepEqual(v1, { notifications: "all", showSubagents: false, dragStyle: "walk", settingsVersion: SETTINGS_VERSION });
 });
 
+test("the old default leveling rate moves to the faster one once; a rate you chose stays", () => {
+  const old = { settingsVersion: 4, tokensPerXp: 25_000 };
+  migrateSettings(old);
+  assert.equal(old.tokensPerXp, 5_000);
+  old.tokensPerXp = 25_000; // set back by hand after the update
+  assert.equal(migrateSettings(old), false);
+  assert.equal(old.tokensPerXp, 25_000);
+
+  const chosen = { settingsVersion: 4, tokensPerXp: 40_000 };
+  migrateSettings(chosen);
+  assert.equal(chosen.tokensPerXp, 40_000);
+});
+
 test("current settings are left alone", () => {
   const cur = { settingsVersion: SETTINGS_VERSION, notifications: "needs-you", dragStyle: "held" };
   assert.equal(migrateSettings(cur), false);
