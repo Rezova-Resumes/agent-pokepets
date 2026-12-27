@@ -79,6 +79,10 @@ img.sprite-px,
 .hidden {
   display: none !important;
 }
+/* A picture that hasn't downloaded yet: keep its space, without the browser's broken-image box. */
+img:not([src]) {
+  visibility: hidden;
+}
 
 /* ---- a waiting wild Pokémon's ball, on the desktop tile and the panel's banner (catch.js) ---- */
 .wild-ball {
