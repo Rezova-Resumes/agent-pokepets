@@ -156,4 +156,4 @@ Move the inner folder that contains the executable, including all the files besi
 
 ## More screenshots
 
-<img src="screenshots/party.png" width="310" alt="Party showing Charmeleon with a wild encounter waiting."> <img src="screenshots/pokedex.png" width="310" alt="Pokédex showing caught Pokémon and silhouettes of missing species.">
+<img src="screenshots/party.png" width="310" alt="Party showing Charmeleon two levels from Charizard, what each Pokémon evolves into and when, and a wild encounter waiting."> <img src="screenshots/pokedex.png" width="310" alt="Pokédex showing caught Pokémon and silhouettes of missing species.">
