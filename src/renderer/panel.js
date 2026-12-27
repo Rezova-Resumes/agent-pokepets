@@ -365,8 +365,7 @@ function monCard(p, { selected, equipped }) {
     equipped ? el("span", { class: "flag" }, "Out") : null,
     img,
     el("span", { class: "n" }, p.name),
-    el("span", { class: "l" }, `Lv ${p.level}`, p.shiny ? el("span", { title: "Shiny", "aria-label": "Shiny" }, " ✨") : null),
-    evolveMeter(p),
+    ...monLevel(p),
   );
   const favorite = el(
     "button",
@@ -385,15 +384,16 @@ function monCard(p, { selected, equipped }) {
   return el("li", { class: "party-card" }, card, favorite);
 }
 
-/** How close a Pokémon is to evolving, on its Party card. */
-function evolveMeter(p) {
+/** A Party card's level line, and a bar towards its next evolution if it has one: "Lv 7 → 16". */
+function monLevel(p) {
   const text = nextEvolutionText(p);
-  if (!text) return el("span", { class: "evolve-meter none" }, el("span", { class: "track" }), el("small", {}, p.evolvesAt != null ? "Everstone" : p.forms.length > 1 ? "Fully evolved" : "Doesn’t evolve"));
-  const ready = p.level >= p.evolvesAt;
-  return el("span", { class: `evolve-meter${ready ? " ready" : ""}`, title: text },
-    el("span", { class: "track" }, el("i", { style: `width:${Math.round(p.evolutionProgress * 100)}%` })),
-    el("small", {}, ready ? "Ready to evolve" : `Evolves at ${p.evolvesAt}`),
-  );
+  const ready = text && p.level >= p.evolvesAt;
+  return [
+    el("span", { class: `l${ready ? " ready" : ""}`, title: text },
+      ready ? "Ready to evolve" : text ? `Lv ${p.level} → ${p.evolvesAt}` : `Lv ${p.level}`,
+      p.shiny ? el("span", { title: "Shiny", "aria-label": "Shiny" }, " ✨") : null),
+    el("span", { class: `evolve-bar${ready ? " ready" : ""}` }, text ? el("i", { style: `width:${Math.round(p.evolutionProgress * 100)}%` }) : null),
+  ];
 }
 
 function partyButton(uid, action) {
@@ -506,13 +506,9 @@ function renderPartySummary(p, equippedUid) {
   const opts = { animated: false, shiny: p.shiny };
   if (sprite.dataset.want !== `${p.formId}:${JSON.stringify(opts)}`) setSprite(sprite, p.formId, opts);
   $("party-summary-name").textContent = p.name;
-  const evolution = nextEvolutionText(p);
-  $("party-summary-meta").textContent = [
-    p.nickname && p.species,
-    `Lv ${p.level}`,
-    evolution,
-    evolution && p.tokensToEvolution > 0 && `${fmtTokens(p.tokensToEvolution)} to go`,
-  ].filter(Boolean).join(" · ");
+  // The header already shows this for the Pokémon that's out.
+  const evolution = p.uid !== equippedUid && nextEvolutionText(p);
+  $("party-summary-meta").textContent = [p.nickname && p.species, `Lv ${p.level}`, evolution].filter(Boolean).join(" · ");
 
   const equip = $("party-equip");
   const onDesktop = p.uid === equippedUid;

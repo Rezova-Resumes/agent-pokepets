@@ -488,7 +488,7 @@ footer .t3-status.on .dot {
   font-size: 12px;
 }
 #party-collection {
-  max-height: 258px; /* two rows */
+  max-height: 238px; /* two rows */
   overflow-y: auto;
   scrollbar-gutter: stable;
   scrollbar-width: thin;
@@ -515,7 +515,7 @@ footer .t3-status.on .dot {
   align-items: center;
   justify-content: flex-end;
   width: 100%;
-  height: 122px; /* room for the evolution bar */
+  height: 112px; /* room for the evolution bar */
   border: 1px solid var(--line);
 }
 .party-card .mon[aria-pressed="true"] {
@@ -641,37 +641,29 @@ footer .t3-status.on .dot {
   color: white;
   font-weight: 650;
 }
-.evolve-meter {
-  display: block;
-  margin: 4px 8px 0;
-  color: var(--fg-2);
+.mon .l.ready {
+  color: var(--ok);
+  font-weight: 650;
 }
-.evolve-meter .track {
-  display: block;
+.evolve-bar {
+  flex: none;
+  width: calc(100% - 20px);
   height: 3px;
+  margin: 4px auto 2px;
   border-radius: 2px;
   background: var(--chip);
   overflow: hidden;
 }
-.evolve-meter i {
+.evolve-bar:empty {
+  background: none; /* keeps names level with the cards that have a bar */
+}
+.evolve-bar i {
   display: block;
   height: 100%;
   border-radius: 2px;
   background: var(--blue);
 }
-.evolve-meter small {
-  display: block;
-  margin-top: 2px;
-  font-size: 10px;
-}
-.evolve-meter.none .track {
-  visibility: hidden; /* keeps names level with the cards that have a bar */
-}
-.evolve-meter.ready {
-  color: var(--ok);
-  font-weight: 650;
-}
-.evolve-meter.ready i {
+.evolve-bar.ready i {
   background: var(--green);
 }
 .detail-card {

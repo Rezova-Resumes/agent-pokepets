@@ -879,7 +879,6 @@ async function playEvolution(e) {
   lastActiveAt = Date.now();
   if (onDesktop) oneShot = false; // the scene replaces whatever the pet was doing, and its onDone
   const [from, to] = await Promise.all([loadPortrait(e.fromId, pet?.shiny), loadPortrait(e.toId, pet?.shiny)]);
-  eventCards = eventCards.filter((c) => c.soonUid !== e.uid); // "about to evolve" is now
   // The pet swells by up to 12% as it glows; keep the cards clear of it.
   const clearCards = () => animate && root.style.setProperty("--wild-h", `${Math.ceil(actor.box().h * 1.15)}px`);
   clearCards();
@@ -926,12 +925,6 @@ function showFloat(text, kind = "level") {
 function playLevelUp(e) {
   showFloat(`Lv ${e.to}!`, "level");
   hop();
-  const pet = state.game.pets.find((p) => p.uid === e.uid);
-  if (!pet || pet.everstone || e.to !== pet.evolvesAt - 1) return;
-  const next = pet.nextEvolution;
-  const into = next.length === 1 ? next[0].name : "You pick what it becomes";
-  loadPortrait(pet.formId, pet.shiny).then((portrait) =>
-    pushEventCard({ title: `${pet.name} is about to evolve`, line: `${into} · Lv ${pet.evolvesAt}`, action: "party", pictured: true, portrait, soonUid: pet.uid }, 9000));
 }
 
 async function drain() {
