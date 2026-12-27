@@ -101,10 +101,10 @@ test("PMD caches confirmed misses and distinguishes a retryable shiny fallback f
   assert.equal(fetch.mock.callCount(), requests);
 });
 
-function renderer(api, name) {
+function renderer(api, name, globals = { setTimeout, clearTimeout }) {
   const window = { pokepets: api };
   const filename = path.join(__dirname, "../src/renderer", `${name}.js`);
-  vm.runInNewContext(fs.readFileSync(filename, "utf8"), { window }, { filename });
+  vm.runInNewContext(fs.readFileSync(filename, "utf8"), { window, ...globals }, { filename });
   return window;
 }
 
@@ -122,6 +122,44 @@ test("renderer evicts rejected sprites, preserves the animated-to-still fallback
   for (let i = 0; i < 3; i++) await PP.setSprite(img, 1, { animated: true });
   assert.equal(img.src, "file:///still.png");
   assert.deepEqual([animatedRequests, stillRequests], [2, 1]);
+});
+
+test("renderer retries a sprite that failed to download while its image still wants it", async () => {
+  let timers = [];
+  let requests = 0;
+  let answer = () => { throw new Error("HTTP 503"); };
+  const { PP } = renderer({ sprite: async () => { requests++; return answer(); } }, "common", {
+    setTimeout: (fn, ms) => { const t = { fn, ms }; timers.push(t); return t; },
+    clearTimeout: (t) => { timers = timers.filter((x) => x !== t); },
+  });
+  const image = () => ({ dataset: {}, isConnected: true, classList: { add() {}, remove() {} }, removeAttribute() { delete this.src; } });
+  const retry = async () => { timers.shift().fn(); await new Promise(setImmediate); };
+
+  const img = image();
+  await PP.setSprite(img, 1, { animated: false });
+  assert.equal(img.src, undefined);
+  await PP.setSprite(img, 1, { animated: false });
+  assert.equal(timers.length, 1, "one waiting retry per image, however often it renders");
+  const first = timers[0].ms;
+  await retry();
+  assert.ok(timers[0].ms > first, "waits longer each time");
+  answer = () => "file:///1.png";
+  await retry();
+  assert.equal(img.src, "file:///1.png");
+  assert.deepEqual([requests, timers.length], [4, 0]);
+
+  // Not for an image that was removed or moved on to another Pokémon, or a sprite that doesn't exist.
+  answer = () => { throw new Error("HTTP 503"); };
+  const removed = image();
+  const reused = image();
+  await PP.setSprite(removed, 2, { animated: false });
+  await PP.setSprite(reused, 3, { animated: false });
+  removed.isConnected = false;
+  answer = () => null;
+  await PP.setSprite(reused, 4, { animated: false });
+  requests = 0;
+  await retry(); // the reused image's was dropped when it moved on
+  assert.deepEqual([requests, timers.length], [0, 0]);
 });
 
 test("pet actor displays a still while PMD is unavailable and retries in the same renderer", async () => {

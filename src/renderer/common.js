@@ -65,11 +65,23 @@ window.PP = (() => {
     return spriteCache.get(key);
   }
 
-  /** Sets an <img> to a sprite, ignoring stale results if called again quickly. */
-  async function setSprite(img, id, opts) {
+  // Waits before asking again for a sprite that failed to download; the last one repeats.
+  const SPRITE_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 60_000, 300_000];
+  const spriteRetries = new WeakMap(); // image -> its one waiting retry
+
+  /**
+   * Sets an <img> to a sprite, ignoring stale results if called again quickly. A failed download is
+   * retried for as long as the image is on the page and still wants that sprite.
+   */
+  async function setSprite(img, id, opts, attempt = 0) {
     const token = `${id}:${JSON.stringify(opts)}`;
     img.dataset.want = token;
-    const url = await sprite(id, opts).catch(() => null);
+    clearTimeout(spriteRetries.get(img));
+    let failed = false;
+    const url = await sprite(id, opts).catch(() => {
+      failed = true;
+      return null;
+    });
     if (img.dataset.want !== token) return;
     if (url) {
       if (opts?.pixelScale) {
@@ -90,6 +102,14 @@ window.PP = (() => {
     } else {
       img.removeAttribute("src");
       img.classList.add("missing");
+      if (failed) {
+        const wait = SPRITE_RETRY_MS[Math.min(attempt, SPRITE_RETRY_MS.length - 1)];
+        clearTimeout(spriteRetries.get(img));
+        const timer = setTimeout(() => {
+          if (img.isConnected && img.dataset.want === token) setSprite(img, id, opts, attempt + 1);
+        }, wait * (1 + Math.random() / 2)); // spread out, so a full Party doesn't ask all at once
+        spriteRetries.set(img, timer);
+      }
     }
   }
 

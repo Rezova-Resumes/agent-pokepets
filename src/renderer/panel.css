@@ -42,6 +42,10 @@ html:not([data-platform="darwin"]) .overlay {
 }
 .avatar img {
   flex: none;
+  /* stills and big Pokémon are larger than the box */
+  max-width: 64px;
+  max-height: 64px;
+  object-fit: contain;
 }
 .trainer-info {
   flex: 1;
@@ -548,9 +552,6 @@ footer .t3-status.on .dot {
   image-rendering: auto;
   filter: var(--silhouette);
   opacity: 0.4;
-}
-.party-card .mon .into:not([src]) {
-  visibility: hidden; /* still downloading */
 }
 .party-heart {
   right: 4px;
