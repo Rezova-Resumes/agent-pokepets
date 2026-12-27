@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld("pokepets", {
   chooseStarter: (id) => call("choose-starter", id),
   equip: (uid) => call("equip", uid),
   evolve: (uid, target) => call("evolve", uid, target),
+  evolveLater: (uid) => call("evolve-later", uid),
   updatePet: (uid, patch) => call("update-pet", uid, patch),
   setForm: (uid, formId) => call("set-form", uid, formId),
   chooseEncounter: (id, speciesId, shiny) => call("choose-encounter", id, speciesId, shiny),

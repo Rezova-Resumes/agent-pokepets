@@ -7,7 +7,6 @@ const $ = (id) => document.getElementById(id);
 
 let state = null;
 let tab = "agents";
-let bannerDismissed = new Set();
 let catchingEncounter = false;
 let encounterNotice = null;
 const STAR_RULES = "Each Pokémon you catch is worth 1 star, its first evolution +1 and its second evolution +2";
@@ -27,6 +26,7 @@ function renderHeader() {
     $("xp-fill").style.width = "0%";
     $("xp-text").textContent = "";
     $("encounter-text").textContent = "";
+    $("evolve-next").classList.add("hidden");
     return;
   }
   setSprite($("hero-sprite"), pet.formId, { animated: state.settings.animation !== "still", shiny: pet.shiny, pixelScale: 1 });
@@ -35,12 +35,32 @@ function renderHeader() {
   $("xp-fill").style.width = `${Math.round(pet.progress * 100)}%`;
   $("xp-text").textContent = pet.level >= 100 ? "Max level" : `${fmtTokens(pet.tokensToNextLevel)} tokens to Lv ${pet.level + 1}`;
   $("encounter-text").textContent = `Encounter in ${fmtTokens(g.tokensToEncounter)}`;
+  renderNextEvolution(pet);
   const next = g.perks.next;
   $("stars").textContent = `★ ${g.stars}`;
   $("stars").title = next
     ? `Trainer stars. ${next.stars - g.stars} more to unlock: ${next.label}.\n${STAR_RULES}.`
     : "Trainer stars. All perks unlocked.";
   $("encounter-text").title = `One wild Pokémon every ${fmtTokens(g.encounterEvery)} tokens`;
+}
+
+/** What a pet turns into next and when: "Charizard at Lv 36". Null if it won't evolve. */
+function nextEvolutionText(p) {
+  if (p.evolvesAt == null || p.everstone) return null;
+  const into = p.nextEvolution.length === 1 ? p.nextEvolution[0].name : `${p.nextEvolution.length} choices`;
+  return p.level >= p.evolvesAt ? `Ready to evolve: ${into}` : `${into} at Lv ${p.evolvesAt}`;
+}
+
+function renderNextEvolution(pet) {
+  const row = $("evolve-next");
+  const text = nextEvolutionText(pet);
+  row.classList.toggle("hidden", !text);
+  if (!text) return;
+  const img = row.querySelector("img");
+  const single = pet.nextEvolution.length === 1;
+  img.classList.toggle("hidden", !single);
+  if (single) setSprite(img, pet.nextEvolution[0].id, { animated: false, shiny: pet.shiny });
+  row.querySelector("span").textContent = pet.tokensToEvolution > 0 ? `${text} · ${fmtTokens(pet.tokensToEvolution)} to go` : text;
 }
 
 async function catchEncounter(id, option) {
@@ -132,16 +152,18 @@ function renderEncounterBanner() {
 
 function renderEvolutionBanner() {
   const banner = $("evolve-banner");
-  const pet = state.game.pets.find((p) => p.awaitingChoice && !p.everstone && !bannerDismissed.has(p.uid));
-  const key = pet ? JSON.stringify([pet.uid, pet.name, pet.options]) : null;
+  const pet = state.game.pets.find((p) => p.awaitingChoice && !p.everstone && !p.evolveLater);
+  const key = pet ? JSON.stringify([pet.uid, pet.name, pet.shiny, pet.options]) : null;
   updateBanner(banner, key, () => [
-    el("p", {}, `${pet.name} is ready to evolve! Pick one:`),
-    el(
-      "div",
-      { class: "choices" },
-      pet.options.map((o) => el("button", { class: "btn primary", dataset: { key: `evolve:${o.id}` }, onclick: () => api.evolve(pet.uid, o.id) }, o.name)),
-      el("button", { class: "btn", dataset: { key: "not-now" }, onclick: () => (bannerDismissed.add(pet.uid), renderEvolutionBanner()) }, "Not now"),
+    el("div", { class: "evolve-head" },
+      el("p", {}, `${pet.name} can evolve! Pick one:`),
+      el("button", { class: "link", dataset: { key: "not-now" }, title: "Pick later in Party", onclick: () => api.evolveLater(pet.uid) }, "Not now"),
     ),
+    el("div", { class: `wild-choices${pet.options.length > 3 ? " many" : ""}` }, pet.options.map((o) => {
+      const img = el("img", { alt: "", draggable: "false", class: "sprite-px" });
+      setSprite(img, o.id, { animated: false, shiny: pet.shiny });
+      return el("button", { class: "wild", dataset: { key: `evolve:${o.id}` }, "aria-label": `Evolve into ${o.name}`, onclick: () => api.evolve(pet.uid, o.id) }, img, el("span", { class: "n" }, o.name));
+    })),
   ]);
 }
 
@@ -343,7 +365,7 @@ function monCard(p, { selected, equipped }) {
     equipped ? el("span", { class: "flag" }, "Out") : null,
     img,
     el("span", { class: "n" }, p.name),
-    el("span", { class: "l" }, `Lv ${p.level}`, p.shiny ? el("span", { title: "Shiny", "aria-label": "Shiny" }, " ✨") : null),
+    monLevel(p),
   );
   const favorite = el(
     "button",
@@ -362,13 +384,28 @@ function monCard(p, { selected, equipped }) {
   return el("li", { class: "party-card" }, card, favorite);
 }
 
+/** A Party card's level line. If it can evolve: its level, the shape of what it becomes and at what level. */
+function monLevel(p) {
+  const text = nextEvolutionText(p);
+  const ready = text && p.level >= p.evolvesAt;
+  const shiny = p.shiny ? el("span", { title: "Shiny", "aria-label": "Shiny" }, "✨") : null;
+  if (ready) return el("span", { class: "l ready", title: text }, "Ready to evolve", shiny);
+  if (!text) return el("span", { class: "l" }, `Lv ${p.level}`, shiny);
+  let into = el("b", {}, "?"); // you pick
+  if (p.nextEvolution.length === 1) {
+    into = el("img", { class: "into", alt: "", draggable: "false" });
+    setSprite(into, p.nextEvolution[0].id, { animated: false });
+  }
+  return el("span", { class: "l", title: text }, `Lv ${p.level}`, shiny, "→", into, String(p.evolvesAt));
+}
+
 function partyButton(uid, action) {
   return $("party-grid").querySelector(`[data-uid="${CSS.escape(uid)}"][data-action="${action}"]`);
 }
 
 function renderPartyGrid(pets, selected, equippedUid) {
   const key = JSON.stringify([selected?.uid, equippedUid, pets.map((p) => [
-    p.uid, p.name, p.level, p.formId, p.shiny, p.favorite, savingFavorites.has(p.uid),
+    p.uid, p.name, p.level, p.formId, p.shiny, p.favorite, savingFavorites.has(p.uid), p.everstone, p.evolvesAt, p.nextEvolution.map((e) => e.id),
   ])]);
   if (key === partyGridKey) return;
   partyGridKey = key;
@@ -472,7 +509,9 @@ function renderPartySummary(p, equippedUid) {
   const opts = { animated: false, shiny: p.shiny };
   if (sprite.dataset.want !== `${p.formId}:${JSON.stringify(opts)}`) setSprite(sprite, p.formId, opts);
   $("party-summary-name").textContent = p.name;
-  $("party-summary-meta").textContent = `${p.nickname ? `${p.species} · ` : ""}Lv ${p.level}`;
+  // The header already shows this for the Pokémon that's out.
+  const evolution = p.uid !== equippedUid && nextEvolutionText(p);
+  $("party-summary-meta").textContent = [p.nickname && p.species, `Lv ${p.level}`, evolution].filter(Boolean).join(" · ");
 
   const equip = $("party-equip");
   const onDesktop = p.uid === equippedUid;
@@ -1527,7 +1566,6 @@ api.onPanelTab((t) => {
 // A sheet is a detour: the panel opens on the tabs again next time.
 document.addEventListener("visibilitychange", () => document.hidden && Sheets.close());
 api.onGameEvent((e) => {
-  if (e.type === "evolution-choice") bannerDismissed.delete(e.uid);
 });
 api.state().then((s) => render(s));
 api.onState((s) => render(s));
