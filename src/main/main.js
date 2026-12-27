@@ -247,7 +247,7 @@ function petView(pet, gameState) {
   const species = POKEDEX[pet.speciesId - 1];
   const targets = game.evolutionTargets(pet, POKEDEX, gameState);
   const options = targets.filter((target) => target.level <= level);
-  const evolution = game.evolutionProgress(pet, POKEDEX, gameState);
+  const evolution = game.evolutionAhead(pet, POKEDEX, gameState);
   return {
     uid: pet.uid,
     speciesId: pet.speciesId,
@@ -268,7 +268,6 @@ function petView(pet, gameState) {
     awaitingChoice: Boolean(pet.awaitingChoice && options.length),
     evolveLater: evolveLater.has(pet.uid),
     evolvesAt: evolution?.level ?? null,
-    evolutionProgress: evolution?.progress ?? null,
     tokensToEvolution: evolution ? Math.ceil(evolution.xpLeft * settings().tokensPerXp) : null,
     options: options.map((o) => ({ id: o.id, name: speciesName(o.id), method: o.method })),
     nextEvolution: targets.map((e) => ({ id: e.id, name: speciesName(e.id), level: e.level, method: e.method })),

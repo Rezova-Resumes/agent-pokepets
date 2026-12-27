@@ -109,12 +109,11 @@ function evolutionOptions(pet, pokedex, state) {
 }
 
 /** How far a pet is from its next evolution (the earliest, if it branches). Null if it has none. */
-function evolutionProgress(pet, pokedex, state) {
+function evolutionAhead(pet, pokedex, state) {
   const targets = evolutionTargets(pet, pokedex, state);
   if (!targets.length) return null;
   const level = Math.min(...targets.map((e) => e.level));
-  const need = xpForLevel(level);
-  return { level, xpLeft: Math.max(0, need - pet.xp), progress: Math.min(1, pet.xp / need) };
+  return { level, xpLeft: Math.max(0, xpForLevel(level) - pet.xp) };
 }
 
 function applyEvolution(state, pet, targetId, pokedex, events) {
@@ -511,6 +510,6 @@ module.exports = {
   retargetEncounters,
   rollEncounter,
   isRareEncounter,
-  evolutionProgress,
+  evolutionAhead,
   encounterPool,
 };

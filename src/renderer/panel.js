@@ -365,7 +365,7 @@ function monCard(p, { selected, equipped }) {
     equipped ? el("span", { class: "flag" }, "Out") : null,
     img,
     el("span", { class: "n" }, p.name),
-    ...monLevel(p),
+    monLevel(p),
   );
   const favorite = el(
     "button",
@@ -384,16 +384,19 @@ function monCard(p, { selected, equipped }) {
   return el("li", { class: "party-card" }, card, favorite);
 }
 
-/** A Party card's level line, and a bar towards its next evolution if it has one: "Lv 7 → 16". */
+/** A Party card's level line. If it can evolve: its level, the shape of what it becomes and at what level. */
 function monLevel(p) {
   const text = nextEvolutionText(p);
   const ready = text && p.level >= p.evolvesAt;
-  return [
-    el("span", { class: `l${ready ? " ready" : ""}`, title: text },
-      ready ? "Ready to evolve" : text ? `Lv ${p.level} → ${p.evolvesAt}` : `Lv ${p.level}`,
-      p.shiny ? el("span", { title: "Shiny", "aria-label": "Shiny" }, " ✨") : null),
-    el("span", { class: `evolve-bar${ready ? " ready" : ""}` }, text ? el("i", { style: `width:${Math.round(p.evolutionProgress * 100)}%` }) : null),
-  ];
+  const shiny = p.shiny ? el("span", { title: "Shiny", "aria-label": "Shiny" }, "✨") : null;
+  if (ready) return el("span", { class: "l ready", title: text }, "Ready to evolve", shiny);
+  if (!text) return el("span", { class: "l" }, `Lv ${p.level}`, shiny);
+  let into = el("b", {}, "?"); // you pick
+  if (p.nextEvolution.length === 1) {
+    into = el("img", { class: "into", alt: "", draggable: "false" });
+    setSprite(into, p.nextEvolution[0].id, { animated: false });
+  }
+  return el("span", { class: "l", title: text }, `Lv ${p.level}`, shiny, "→", into, String(p.evolvesAt));
 }
 
 function partyButton(uid, action) {
@@ -402,7 +405,7 @@ function partyButton(uid, action) {
 
 function renderPartyGrid(pets, selected, equippedUid) {
   const key = JSON.stringify([selected?.uid, equippedUid, pets.map((p) => [
-    p.uid, p.name, p.level, p.formId, p.shiny, p.favorite, savingFavorites.has(p.uid), p.everstone, p.evolvesAt, Math.round((p.evolutionProgress ?? 0) * 100),
+    p.uid, p.name, p.level, p.formId, p.shiny, p.favorite, savingFavorites.has(p.uid), p.everstone, p.evolvesAt, p.nextEvolution.map((e) => e.id),
   ])]);
   if (key === partyGridKey) return;
   partyGridKey = key;

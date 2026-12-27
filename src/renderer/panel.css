@@ -515,7 +515,7 @@ footer .t3-status.on .dot {
   align-items: center;
   justify-content: flex-end;
   width: 100%;
-  height: 112px; /* room for the evolution bar */
+  height: 112px;
   border: 1px solid var(--line);
 }
 .party-card .mon[aria-pressed="true"] {
@@ -530,6 +530,27 @@ footer .t3-status.on .dot {
   width: 66px;
   height: 66px;
   margin: 0 auto -3px;
+}
+.party-card .mon .l {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  white-space: nowrap;
+}
+/* What it evolves into. The sprite's frame is mostly empty, so it overlaps its neighbours. */
+.party-card .mon .into {
+  width: 34px;
+  height: 34px;
+  margin: -4px -6px -6px;
+  image-rendering: auto;
+  filter: var(--silhouette);
+  opacity: 0.4;
+}
+.party-card .mon .into:not([src]) {
+  visibility: hidden; /* still downloading */
 }
 .party-heart {
   right: 4px;
@@ -644,27 +665,6 @@ footer .t3-status.on .dot {
 .mon .l.ready {
   color: var(--ok);
   font-weight: 650;
-}
-.evolve-bar {
-  flex: none;
-  width: calc(100% - 20px);
-  height: 3px;
-  margin: 4px auto 2px;
-  border-radius: 2px;
-  background: var(--chip);
-  overflow: hidden;
-}
-.evolve-bar:empty {
-  background: none; /* keeps names level with the cards that have a bar */
-}
-.evolve-bar i {
-  display: block;
-  height: 100%;
-  border-radius: 2px;
-  background: var(--blue);
-}
-.evolve-bar.ready i {
-  background: var(--green);
 }
 .detail-card {
   margin-top: 10px;

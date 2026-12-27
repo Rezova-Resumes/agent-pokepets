@@ -442,14 +442,14 @@ test("a waiting encounter is rare when any option is shiny or legendary", () => 
   assert.equal(game.isRareEncounter(undefined, POKEDEX), false);
 });
 
-test("evolution progress counts XP to the next evolution and stops at the last form", () => {
+test("the evolution ahead counts XP to the next evolution and stops at the last form", () => {
   const s = starter(4);
   const pet = game.equipped(s);
-  assert.deepEqual(game.evolutionProgress(pet, POKEDEX, s), { level: 16, xpLeft: 4096 - 125, progress: 125 / 4096 });
+  assert.deepEqual(game.evolutionAhead(pet, POKEDEX, s), { level: 16, xpLeft: 4096 - 125 });
   pet.speciesId = 133; // Eevee: the earliest of its branches
-  assert.equal(game.evolutionProgress(pet, POKEDEX, s).level, 22);
+  assert.equal(game.evolutionAhead(pet, POKEDEX, s).level, 22);
   pet.speciesId = 6;
-  assert.equal(game.evolutionProgress(pet, POKEDEX, s), null);
+  assert.equal(game.evolutionAhead(pet, POKEDEX, s), null);
 });
 
 test("evolving says whether the new form is new to the Pokédex", () => {
